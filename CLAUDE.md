@@ -1,0 +1,113 @@
+# CLAUDE.md
+
+Guidance for agents working in this repository. Read `README.md` for what the
+project is; this file is about how to work in it.
+
+## Language
+
+**Everything committed to this repo is written in English** — code, comments,
+doc comments, commit messages, Markdown, and **test function names**. No
+exceptions, including in `tests/` directories, which are easy to miss when
+sweeping the tree.
+
+The user converses in French. That does not change what goes in the files.
+
+## Commands
+
+```sh
+cargo test --all                              # 90 tests today, all must pass
+cargo clippy --all-targets --all-features     # must be warning-free
+cargo fmt --all                               # must be clean
+cargo check -p m6809 --no-default-features    # no_std must keep building
+```
+
+Run all four before declaring a change done. The last one is the one people
+forget: `m6809` is `no_std` and it stays that way.
+
+## Invariants — do not break these without discussing it first
+
+**`m6809` knows nothing about the TO7/70.** No machine-specific address, no
+peripheral, no `to7` import. It talks to the world only through `Bus`.
+
+**`Bus::read` takes `&mut self`.** Reading a PIA register acknowledges an
+interrupt; reads have side effects. Do not "simplify" this to `&self`.
+
+**`m6809` is `no_std`.** No `std`, no `alloc` outside the `std` feature gate.
+`FlatBus` is the only `std`-gated item and it is a test utility.
+
+**`unsafe` is forbidden** at the workspace level. There is no reason for a
+6809 emulator to need it.
+
+**Indexed decoding stays pure.** `indexed::decode` takes a postbyte plus two
+operand bytes and returns an `IndexMode`. It touches neither CPU nor bus.
+`Cpu::eval_indexed` is where side effects live. Execution and the disassembler
+must consume the same decoder so they cannot diverge.
+
+**Everything counts its cycles**, even where nothing consumes them yet. TO7
+sound comes from a 1-bit DAC toggled by the CPU: without cycle timestamps on
+writes, the waveform cannot be reconstructed.
+
+**No dependencies without asking.** The crate has zero today. That is a
+feature.
+
+## Source of truth for 6809 behaviour
+
+When an instruction's semantics or flag behaviour is in question, consult in
+this order and say which one you used:
+
+1. **Motorola MC6809 / MC6809E datasheet** — documented semantics and the
+   cycle tables.
+2. **[hoglet67/6809Decoder wiki](https://github.com/hoglet67/6809Decoder/wiki/Undocumented-6809-Behaviours)**
+   — what the silicon actually does where the datasheet is silent or wrong.
+   Notably: `H` is left *unchanged* by `ASL`, `ASR`, `CMP`, `NEG`, `SBC` and
+   `SUB` even though the datasheet calls it undefined; `SEX` leaves `V` alone.
+3. **[raybellis/usim](https://github.com/raybellis/usim)** (C++, MPL-2.0) or
+   MAME's `m6809` — oracles for differential testing, not authorities.
+4. **[6809.uk](https://6809.uk/)** — an online assembler and single-stepper.
+   Useful for building test cases fast. It is a workbench, not an oracle: it
+   documents neither cycles nor undefined opcodes, so cross-check anything
+   touching flags against the datasheet.
+
+Never invent flag behaviour from what seems reasonable. If you cannot find it,
+say so rather than guessing.
+
+## Testing
+
+There is **no ready-made 6809 test suite** — no `SingleStepTests` JSON set, no
+ZEXALL equivalent. Everything here is built by hand from the datasheet, so the
+tests are the only safety net. Treat them accordingly.
+
+- Unit tests live in a `mod tests` next to the code; cross-module behaviour
+  goes in `crates/m6809/tests/`.
+- Name a test after the behaviour it pins down, not the function it calls.
+- Every new instruction needs flag tests, including the boundary cases
+  (`$7F`/`$80` for `V`, zero results, carry in and out).
+- Exhaustive loops over all 256 opcodes or postbytes are cheap and have already
+  caught real bugs. Prefer them to hand-picked samples where possible.
+- A cycle count copied from the datasheet belongs in a test, with the table
+  reference in a comment.
+- For anything computing flags, write the test's expectation as an independent
+  *definition* rather than a second copy of the implementation — e.g. signed
+  overflow is "the exact result does not fit in an `i8`", not a repeat of the
+  XOR expression. Then run it over the whole input space. See `alu`'s tests.
+
+## Conventions
+
+- Instruction dispatch is an explicit `match` over all 256 opcodes per page,
+  each arm one line delegating to a helper. **Do not** generate it with a macro
+  or a build script: being able to grep for `0x6E` is worth more than the
+  saved typing.
+- A parallel `OPCODES: [OpInfo; 256]` data table feeds the disassembler and the
+  test generator, and is checked against the `match`.
+- Undocumented opcodes are not implemented. Trap and log them.
+- ROMs are not redistributable and are never committed. They go in `roms/`,
+  which is gitignored.
+
+## Known open questions
+
+- `$8F` (extended mode without indirection) is decoded as `Invalid` but still
+  consumes its two operand bytes. Some emulators treat it as a non-indirect
+  extended mode. Revisit if a trace diverges there.
+- Whether cycle accuracy needs to go finer than instruction-level is not
+  settled. The `step() -> cycles` shape keeps both options open; do not add
+  anything that closes one off.

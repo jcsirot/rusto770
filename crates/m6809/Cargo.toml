@@ -1,0 +1,19 @@
+[package]
+name = "m6809"
+description = "Motorola MC6809 / MC6809E CPU emulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["std"]
+# `std` is used only by the test and trace utilities.
+# The CPU core is `no_std` so it stays usable in wasm and on embedded targets.
+std = []
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,6 @@
+# Pinned to the MSRV declared in Cargo.toml (`rust-version`), so the local
+# build actually checks that MSRV instead of assuming it.
+# Bump it together with `workspace.package.rust-version`.
+[toolchain]
+channel = "1.85"
+components = ["rustfmt", "clippy"]

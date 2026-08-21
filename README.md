@@ -1,0 +1,80 @@
+# rusto770
+
+A Thomson TO7/70 emulator written in Rust.
+
+## Status
+
+Early, but walking. Addressing-mode decoding is complete, and the whole
+regular 8-bit block runs: `NOP`, `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`,
+`SUB`, `SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four
+addressing modes — 87 of the 256 page-1 opcodes. Everything else traps.
+
+| Component | Status |
+|---|---|
+| Indexed addressing modes | ✅ decoded, evaluated, tested |
+| Registers and CC | ✅ |
+| 6809 instruction set | 🚧 8-bit load/store/ALU (87/256 page-1 opcodes) |
+| Interrupts | ⬜ |
+| TO7/70 bus | ⬜ |
+| Video | ⬜ |
+| Keyboard, cassette, sound | ⬜ |
+| Frontend | ⬜ |
+
+## Layout
+
+```
+crates/
+  m6809/      the CPU alone, knows nothing about the TO7/70
+```
+
+Coming: `to7-core` (bus, memory, video, PIA), `to7-desktop` (winit + pixels +
+cpal), `to7-tools` (test generator, trace comparator, disassembler).
+
+The `m6809` crate is `no_std` by design: the `std` feature only serves the test
+utilities. That keeps the door open to WebAssembly.
+
+## Architecture decisions
+
+**The CPU talks to the world only through the `Bus` trait.** It is generic over
+it, hence monomorphized, hence the indirection costs nothing at runtime.
+`Bus::read` takes `&mut self`: reading a PIA register acknowledges an
+interrupt, reads have side effects and the type ought to say so.
+
+**Indexed decoding is pure and separate from evaluation.** `indexed::decode`
+turns a postbyte into an `IndexMode` without touching the CPU; `Cpu::eval_indexed`
+then applies the side effects. The disassembler will consume the same decoder as
+execution, which keeps the two from diverging.
+
+**The ALU is pure and tested against an independent reference.** `alu::add8`
+and `alu::sub8` take values and return values; their unit tests re-derive every
+flag from its definition (does the exact result fit in an `i8`? did the unsigned
+sum exceed 255?) and compare over all 131072 input combinations. The fast
+implementation is opaque; the reference is obviously correct; agreement over the
+whole space is the proof.
+
+**Everything counts its cycles from the start**, even though the main loop does
+nothing with them yet. TO7 sound comes out of a 1-bit DAC toggled by hand by the
+CPU: without cycle timestamps on the writes, no correct waveform reconstruction
+is possible.
+
+## References
+
+- Motorola MC6809 / MC6809E datasheet — the documented semantics.
+- [Undocumented 6809 behaviours](https://github.com/hoglet67/6809Decoder/wiki/Undocumented-6809-Behaviours)
+  (David Banks) — what the silicon actually does. Established by logic-analyzer
+  capture.
+- [DCMOTO](http://dcmoto.free.fr/) — the reference Thomson emulator, and its
+  debugger, for trace comparison.
+- [6809.uk](https://6809.uk/) — online assembler and single-stepper, handy for
+  building test cases. To be cross-checked against the datasheet: it documents
+  neither cycles nor undefined opcodes.
+- [raybellis/usim](https://github.com/raybellis/usim) — a 6809 core in C++ under
+  MPL-2.0, a candidate oracle for differential testing.
+
+There is **no** `SingleStepTests`-style JSON test suite for the 6809, nor any
+equivalent to ZEXALL. This project's test suite is built by hand, from the
+datasheet.
+
+## License
+
+MIT or Apache-2.0, at your option.

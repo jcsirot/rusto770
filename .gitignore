@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+
+# Thomson ROMs are not redistributable: drop them here by hand.
+/roms/*
+!/roms/README.md
+
+# IDE
+/.idea/
+
+# macOS
+.DS_Store
