@@ -4,21 +4,10 @@
 //! accounting, PC advance — using instructions whose flag rules are not open to
 //! interpretation. Arithmetic comes later, on top of a base that is known good.
 
-use m6809::{Bus, Ccr, Cpu, FlatBus, Mnemonic, Page, Trap, lookup};
+mod common;
 
-/// Sets up a CPU with a program at `$1000` and PC pointing at it.
-fn setup(program: &[u8]) -> (Cpu, FlatBus) {
-    let mut bus = FlatBus::new();
-    bus.load(0x1000, program);
-    let mut cpu = Cpu::new();
-    cpu.pc = 0x1000;
-    (cpu, bus)
-}
-
-/// Runs one instruction, asserting it did not trap.
-fn step(cpu: &mut Cpu, bus: &mut FlatBus) -> u8 {
-    cpu.step(bus).expect("should not trap")
-}
+use common::{load_asm, load_hex, step};
+use m6809::{Bus, Ccr, Mnemonic, Page, Trap, lookup};
 
 /// The trap an unimplemented page 1 opcode produces.
 fn illegal(opcode: u8) -> Trap {
@@ -32,7 +21,7 @@ fn illegal(opcode: u8) -> Trap {
 
 #[test]
 fn nop_advances_pc_and_burns_two_cycles() {
-    let (mut cpu, mut bus) = setup(&[0x12]);
+    let (mut cpu, mut bus) = load_hex(&[0x12]);
     let before = cpu;
     assert_eq!(step(&mut cpu, &mut bus), 2);
     assert_eq!(cpu.pc, 0x1001);
@@ -47,7 +36,7 @@ fn nop_advances_pc_and_burns_two_cycles() {
 
 #[test]
 fn lda_immediate() {
-    let (mut cpu, mut bus) = setup(&[0x86, 0x42]);
+    let (mut cpu, mut bus) = load_hex(&[0x86, 0x42]);
     assert_eq!(step(&mut cpu, &mut bus), 2);
     assert_eq!(cpu.a, 0x42);
     assert_eq!(cpu.pc, 0x1002);
@@ -55,7 +44,7 @@ fn lda_immediate() {
 
 #[test]
 fn lda_direct_uses_dp_as_the_high_byte() {
-    let (mut cpu, mut bus) = setup(&[0x96, 0x34]);
+    let (mut cpu, mut bus) = load_hex(&[0x96, 0x34]);
     cpu.dp = 0x12;
     bus.load(0x1234, &[0x42]);
     assert_eq!(step(&mut cpu, &mut bus), 4);
@@ -65,7 +54,7 @@ fn lda_direct_uses_dp_as_the_high_byte() {
 
 #[test]
 fn lda_extended() {
-    let (mut cpu, mut bus) = setup(&[0xB6, 0x20, 0x00]);
+    let (mut cpu, mut bus) = load_hex(&[0xB6, 0x20, 0x00]);
     bus.load(0x2000, &[0x42]);
     assert_eq!(step(&mut cpu, &mut bus), 5);
     assert_eq!(cpu.a, 0x42);
@@ -75,14 +64,14 @@ fn lda_extended() {
 #[test]
 fn lda_indexed_adds_the_postbyte_cycles() {
     // LDA ,X — base 4, plus 0 for the no-offset postbyte.
-    let (mut cpu, mut bus) = setup(&[0xA6, 0x84]);
+    let (mut cpu, mut bus) = load_hex(&[0xA6, 0x84]);
     cpu.x = 0x2000;
     bus.load(0x2000, &[0x42]);
     assert_eq!(step(&mut cpu, &mut bus), 4);
     assert_eq!(cpu.a, 0x42);
 
     // LDA [$1000,X] — base 4, plus 7 for a 16-bit indirect offset.
-    let (mut cpu, mut bus) = setup(&[0xA6, 0x99, 0x10, 0x00]);
+    let (mut cpu, mut bus) = load_hex(&[0xA6, 0x99, 0x10, 0x00]);
     cpu.x = 0x2000;
     bus.load(0x3000, &[0x40, 0x00]);
     bus.load(0x4000, &[0x42]);
@@ -94,7 +83,7 @@ fn lda_indexed_adds_the_postbyte_cycles() {
 #[test]
 fn lda_indexed_applies_the_postbyte_side_effect() {
     // LDA ,X+ must leave X incremented.
-    let (mut cpu, mut bus) = setup(&[0xA6, 0x80]);
+    let (mut cpu, mut bus) = load_hex(&[0xA6, 0x80]);
     cpu.x = 0x2000;
     bus.load(0x2000, &[0x42]);
     step(&mut cpu, &mut bus);
@@ -106,24 +95,24 @@ fn lda_indexed_applies_the_postbyte_side_effect() {
 
 #[test]
 fn lda_sets_negative_from_bit_7() {
-    let (mut cpu, mut bus) = setup(&[0x86, 0x80]);
+    let (mut cpu, mut bus) = load_hex(&[0x86, 0x80]);
     step(&mut cpu, &mut bus);
     assert!(cpu.cc.negative());
     assert!(!cpu.cc.zero());
 
-    let (mut cpu, mut bus) = setup(&[0x86, 0x7F]);
+    let (mut cpu, mut bus) = load_hex(&[0x86, 0x7F]);
     step(&mut cpu, &mut bus);
     assert!(!cpu.cc.negative());
 }
 
 #[test]
 fn lda_sets_zero_only_for_zero() {
-    let (mut cpu, mut bus) = setup(&[0x86, 0x00]);
+    let (mut cpu, mut bus) = load_hex(&[0x86, 0x00]);
     step(&mut cpu, &mut bus);
     assert!(cpu.cc.zero());
     assert!(!cpu.cc.negative());
 
-    let (mut cpu, mut bus) = setup(&[0x86, 0x01]);
+    let (mut cpu, mut bus) = load_hex(&[0x86, 0x01]);
     step(&mut cpu, &mut bus);
     assert!(!cpu.cc.zero());
 }
@@ -131,7 +120,7 @@ fn lda_sets_zero_only_for_zero() {
 #[test]
 fn lda_always_clears_overflow() {
     for value in [0x00u8, 0x7F, 0x80, 0xFF] {
-        let (mut cpu, mut bus) = setup(&[0x86, value]);
+        let (mut cpu, mut bus) = load_hex(&[0x86, value]);
         cpu.cc.set(Ccr::V);
         step(&mut cpu, &mut bus);
         assert!(!cpu.cc.overflow(), "value {value:#04X}");
@@ -141,13 +130,13 @@ fn lda_always_clears_overflow() {
 #[test]
 fn lda_leaves_carry_and_half_carry_alone() {
     for value in [0x00u8, 0xFF] {
-        let (mut cpu, mut bus) = setup(&[0x86, value]);
+        let (mut cpu, mut bus) = load_hex(&[0x86, value]);
         cpu.cc.set(Ccr::C | Ccr::H);
         step(&mut cpu, &mut bus);
         assert!(cpu.cc.carry(), "value {value:#04X}");
         assert!(cpu.cc.contains(Ccr::H), "value {value:#04X}");
 
-        let (mut cpu, mut bus) = setup(&[0x86, value]);
+        let (mut cpu, mut bus) = load_hex(&[0x86, value]);
         cpu.cc.clear(Ccr::C | Ccr::H);
         step(&mut cpu, &mut bus);
         assert!(!cpu.cc.carry(), "value {value:#04X}");
@@ -159,7 +148,7 @@ fn lda_leaves_carry_and_half_carry_alone() {
 
 #[test]
 fn ldb_targets_b_and_leaves_a_alone() {
-    let (mut cpu, mut bus) = setup(&[0xC6, 0x42]);
+    let (mut cpu, mut bus) = load_hex(&[0xC6, 0x42]);
     cpu.a = 0x99;
     assert_eq!(step(&mut cpu, &mut bus), 2);
     assert_eq!(cpu.b, 0x42);
@@ -176,14 +165,14 @@ fn ldb_mirrors_lda_across_every_mode() {
         (&[0xB6, 0x20, 0x00], &[0xF6, 0x20, 0x00]),
     ];
     for (a_prog, b_prog) in programs {
-        let (mut a_cpu, mut a_bus) = setup(a_prog);
+        let (mut a_cpu, mut a_bus) = load_hex(a_prog);
         a_cpu.dp = 0x12;
         a_cpu.x = 0x2000;
         a_bus.load(0x1234, &[0x42]);
         a_bus.load(0x2000, &[0x42]);
         let a_cycles = step(&mut a_cpu, &mut a_bus);
 
-        let (mut b_cpu, mut b_bus) = setup(b_prog);
+        let (mut b_cpu, mut b_bus) = load_hex(b_prog);
         b_cpu.dp = 0x12;
         b_cpu.x = 0x2000;
         b_bus.load(0x1234, &[0x42]);
@@ -201,7 +190,7 @@ fn ldb_mirrors_lda_across_every_mode() {
 
 #[test]
 fn sta_direct_writes_memory() {
-    let (mut cpu, mut bus) = setup(&[0x97, 0x34]);
+    let (mut cpu, mut bus) = load_hex(&[0x97, 0x34]);
     cpu.dp = 0x12;
     cpu.a = 0x42;
     assert_eq!(step(&mut cpu, &mut bus), 4);
@@ -211,7 +200,7 @@ fn sta_direct_writes_memory() {
 
 #[test]
 fn sta_extended_writes_memory() {
-    let (mut cpu, mut bus) = setup(&[0xB7, 0x20, 0x00]);
+    let (mut cpu, mut bus) = load_hex(&[0xB7, 0x20, 0x00]);
     cpu.a = 0x42;
     assert_eq!(step(&mut cpu, &mut bus), 5);
     assert_eq!(bus.read(0x2000), 0x42);
@@ -220,7 +209,7 @@ fn sta_extended_writes_memory() {
 #[test]
 fn stb_indexed_applies_the_postbyte_side_effect() {
     // STB ,X+ — the classic write-and-walk.
-    let (mut cpu, mut bus) = setup(&[0xE7, 0x80]);
+    let (mut cpu, mut bus) = load_hex(&[0xE7, 0x80]);
     cpu.x = 0x2000;
     cpu.b = 0x42;
     assert_eq!(step(&mut cpu, &mut bus), 6); // base 4 + 2 for ,R+
@@ -230,7 +219,7 @@ fn stb_indexed_applies_the_postbyte_side_effect() {
 
 #[test]
 fn sta_sets_flags_from_the_stored_value() {
-    let (mut cpu, mut bus) = setup(&[0x97, 0x00]);
+    let (mut cpu, mut bus) = load_hex(&[0x97, 0x00]);
     cpu.a = 0x00;
     cpu.cc.set(Ccr::V);
     step(&mut cpu, &mut bus);
@@ -238,7 +227,7 @@ fn sta_sets_flags_from_the_stored_value() {
     assert!(!cpu.cc.negative());
     assert!(!cpu.cc.overflow());
 
-    let (mut cpu, mut bus) = setup(&[0x97, 0x00]);
+    let (mut cpu, mut bus) = load_hex(&[0x97, 0x00]);
     cpu.a = 0x80;
     step(&mut cpu, &mut bus);
     assert!(cpu.cc.negative());
@@ -248,10 +237,10 @@ fn sta_sets_flags_from_the_stored_value() {
 #[test]
 fn store_has_no_immediate_form() {
     // $87 would be "STA immediate" if the regular pattern held. It does not.
-    let (mut cpu, mut bus) = setup(&[0x87, 0x42]);
+    let (mut cpu, mut bus) = load_hex(&[0x87, 0x42]);
     assert_eq!(cpu.step(&mut bus), Err(illegal(0x87)));
 
-    let (mut cpu, mut bus) = setup(&[0xC7, 0x42]);
+    let (mut cpu, mut bus) = load_hex(&[0xC7, 0x42]);
     assert_eq!(cpu.step(&mut bus), Err(illegal(0xC7)));
 }
 
@@ -259,18 +248,24 @@ fn store_has_no_immediate_form() {
 
 #[test]
 fn a_load_followed_by_a_store_round_trips() {
-    // LDA #$42 ; STA $2000
-    let (mut cpu, mut bus) = setup(&[0x86, 0x42, 0xB7, 0x20, 0x00]);
+    let (mut cpu, mut bus, program) = load_asm(
+        r"
+        org   $1000
+        lda   #$42
+        sta   $2000
+done:
+",
+    );
     step(&mut cpu, &mut bus);
     step(&mut cpu, &mut bus);
     assert_eq!(bus.read(0x2000), 0x42);
-    assert_eq!(cpu.pc, 0x1005);
+    assert_eq!(cpu.pc, program.symbol("done").unwrap());
     assert_eq!(cpu.cycles, 7); // 2 + 5
 }
 
 #[test]
 fn an_unimplemented_opcode_traps_with_its_own_byte() {
-    let (mut cpu, mut bus) = setup(&[0x00]);
+    let (mut cpu, mut bus) = load_hex(&[0x00]);
     assert_eq!(cpu.step(&mut bus), Err(illegal(0x00)));
     // PC has already moved past the opcode: the trap is a report, not a rewind.
     assert_eq!(cpu.pc, 0x1001);
@@ -285,7 +280,7 @@ fn an_unimplemented_opcode_names_the_page_it_came_from() {
         (&[0x10, 0x00][..], Page::Two),
         (&[0x11, 0x00][..], Page::Three),
     ] {
-        let (mut cpu, mut bus) = setup(program);
+        let (mut cpu, mut bus) = load_hex(program);
         assert_eq!(
             cpu.step(&mut bus),
             Err(Trap::IllegalOpcode { page, opcode: 0x00 }),
@@ -310,7 +305,7 @@ fn the_table_and_the_dispatcher_agree_on_every_opcode() {
             // decides, and that is what the page 2 loop below covers.
             continue;
         }
-        let (mut cpu, mut bus) = setup(&[opcode, 0x00, 0x00, 0x00]);
+        let (mut cpu, mut bus) = load_hex(&[opcode, 0x00, 0x00, 0x00]);
         let dispatched = cpu.step(&mut bus).is_ok();
         let in_table = info.mnemonic != Mnemonic::Illegal;
         assert_eq!(
@@ -324,7 +319,7 @@ fn the_table_and_the_dispatcher_agree_on_every_opcode() {
 fn the_table_and_the_dispatcher_agree_on_the_prefixed_pages() {
     for (prefix, page) in [(0x10u8, Page::Two), (0x11, Page::Three)] {
         for opcode in 0x00u8..=0xFF {
-            let (mut cpu, mut bus) = setup(&[prefix, opcode, 0x00, 0x00]);
+            let (mut cpu, mut bus) = load_hex(&[prefix, opcode, 0x00, 0x00]);
             let dispatched = cpu.step(&mut bus).is_ok();
             let in_table = lookup(page, opcode).mnemonic != Mnemonic::Illegal;
             assert_eq!(
@@ -344,7 +339,7 @@ fn no_implemented_opcode_undercharges_cycles() {
         if !info.is_implemented() || info.mnemonic == Mnemonic::Prefix {
             continue;
         }
-        let (mut cpu, mut bus) = setup(&[opcode, 0x00, 0x00, 0x00]);
+        let (mut cpu, mut bus) = load_hex(&[opcode, 0x00, 0x00, 0x00]);
         let cycles = step(&mut cpu, &mut bus);
         assert!(
             cycles >= info.cycles,

@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 229 tests today, all must pass
+cargo test --all                              # 227 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -82,10 +82,17 @@ tests are the only safety net. Treat them accordingly.
 - Unit tests live in a `mod tests` next to the code; cross-module behaviour
   goes in `crates/m6809/tests/`.
 - Program-shaped tests are written in assembly, with `asm6809`, not in hex.
-  Hex and a comment saying what it means are two claims that never meet. The
-  existing hex tests in `branches.rs`, `stack.rs` and `arithmetic.rs` are
-  known-good and are deliberately left as they are; `asm6809`'s own suite
-  checks that assembling them reproduces their bytes exactly.
+  Hex and a comment saying what it means are two claims that never meet. What
+  keeps its bytes is a test whose subject *is* a byte — an opcode, a postbyte,
+  an illegal encoding — because rewriting `&[0x86, 0x42]` as `lda #$42` hides
+  the very thing under test behind the assembler's own opcode lookup. In
+  doubt: if the test would still make sense with a different opcode of the
+  same behaviour, it belongs in assembly. `asm6809`'s own suite keeps the
+  programs that were migrated honest, by checking that assembling them
+  reproduces the known-good bytes exactly.
+- Shared test helpers live in `crates/m6809/tests/common/mod.rs`:
+  `load_hex`, `load_asm`, `step`, `run_until` and `read_bytes`. They leave
+  every register at zero except `PC` — `stack.rs` sets `S` and `U` itself.
 - Name a test after the behaviour it pins down, not the function it calls.
 - Every new instruction needs flag tests, including the boundary cases
   (`$7F`/`$80` for `V`, zero results, carry in and out).
