@@ -10,20 +10,29 @@
 //! off the stack. If only one test in this file survives, it should be that
 //! one.
 
+mod common;
+
+use asm6809::Assembled;
+use common::{load_asm, load_hex, read_bytes, run_until, step};
 use m6809::{Bus, Ccr, Cpu, CpuState, FlatBus, vectors};
 
+/// `load_hex` plus the two stack pointers every test in this file assumes.
+///
+/// The shared helpers leave both at zero on purpose — see `common` — so this
+/// is where the S and U stacks of `$4000` and `$5000` come from.
 fn setup(program: &[u8]) -> (Cpu, FlatBus) {
-    let mut bus = FlatBus::new();
-    bus.load(0x1000, program);
-    let mut cpu = Cpu::new();
-    cpu.pc = 0x1000;
+    let (mut cpu, bus) = load_hex(program);
     cpu.s = 0x4000;
     cpu.u = 0x5000;
     (cpu, bus)
 }
 
-fn step(cpu: &mut Cpu, bus: &mut FlatBus) -> u8 {
-    cpu.step(bus).expect("should not trap")
+/// The same, for a program written in assembly.
+fn setup_asm(source: &str) -> (Cpu, FlatBus, Assembled) {
+    let (mut cpu, bus, program) = load_asm(source);
+    cpu.s = 0x4000;
+    cpu.u = 0x5000;
+    (cpu, bus, program)
 }
 
 /// Every register holding a value that can be told apart from every other.
@@ -35,10 +44,6 @@ fn fill_registers(cpu: &mut Cpu) {
     cpu.y = 0x3344;
     cpu.u = 0x1122;
     cpu.cc = Ccr(0xAB);
-}
-
-fn read_bytes(bus: &mut FlatBus, addr: u16, len: u16) -> Vec<u8> {
-    (0..len).map(|i| bus.read(addr.wrapping_add(i))).collect()
 }
 
 // ============================================================== the layout
@@ -210,50 +215,71 @@ fn jsr_stacks_the_return_address_and_rts_takes_it_back() {
 
 #[test]
 fn bsr_and_lbsr_stack_the_same_way_a_jsr_does() {
-    // BSR +$10 from $1002 lands at $1012.
-    let (mut cpu, mut bus) = setup(&[0x8D, 0x10]);
-    bus.load(0x1012, &[0x39]);
-    assert_eq!(step(&mut cpu, &mut bus), 7);
-    assert_eq!(cpu.pc, 0x1012);
-    assert_eq!(read_bytes(&mut bus, 0x3FFE, 2), vec![0x10, 0x02]);
-    step(&mut cpu, &mut bus);
-    assert_eq!(cpu.pc, 0x1002);
+    // BSR: one signed byte of displacement, so the subroutine has to be near.
+    let (mut cpu, mut bus, program) = setup_asm(
+        r"
+        org   $1000
+        bsr   sub
+back:   nop
 
-    // LBSR reaches further and costs more.
-    let (mut cpu, mut bus) = setup(&[0x17, 0x10, 0x00]);
-    bus.load(0x2003, &[0x39]);
-    assert_eq!(step(&mut cpu, &mut bus), 9);
-    assert_eq!(cpu.pc, 0x2003);
-    assert_eq!(read_bytes(&mut bus, 0x3FFE, 2), vec![0x10, 0x03]);
+sub:    rts
+",
+    );
+    let back = program.symbol("back").unwrap();
+    assert_eq!(step(&mut cpu, &mut bus), 7);
+    assert_eq!(cpu.pc, program.symbol("sub").unwrap());
+    assert_eq!(read_bytes(&mut bus, 0x3FFE, 2), back.to_be_bytes().to_vec());
     step(&mut cpu, &mut bus);
-    assert_eq!(cpu.pc, 0x1003);
+    assert_eq!(cpu.pc, back);
+
+    // LBSR reaches further and costs more: a whole page away, and 9 cycles.
+    let (mut cpu, mut bus, program) = setup_asm(
+        r"
+        org   $1000
+        lbsr  sub
+back:   nop
+
+        org   $2000
+sub:    rts
+",
+    );
+    let back = program.symbol("back").unwrap();
+    assert_eq!(step(&mut cpu, &mut bus), 9);
+    assert_eq!(cpu.pc, program.symbol("sub").unwrap());
+    assert_eq!(read_bytes(&mut bus, 0x3FFE, 2), back.to_be_bytes().to_vec());
+    step(&mut cpu, &mut bus);
+    assert_eq!(cpu.pc, back);
 }
 
 #[test]
 fn calls_nest_and_unwind_in_order() {
-    //   $1000  BSR  $1010     8D 0E
-    //   $1002  (return here)
-    //   $1010  BSR  $1020     8D 0E
-    //   $1012  RTS            39
-    //   $1020  RTS            39
-    let (mut cpu, mut bus) = setup(&[0x8D, 0x0E]);
-    bus.load(0x1010, &[0x8D, 0x0E, 0x39]);
-    bus.load(0x1020, &[0x39]);
+    let (mut cpu, mut bus, program) = setup_asm(
+        r"
+        org   $1000
+        bsr   outer
+back:   nop
+
+outer:  bsr   inner
+unwind: rts
+
+inner:  rts
+",
+    );
 
     step(&mut cpu, &mut bus); // outer call
-    assert_eq!(cpu.pc, 0x1010);
+    assert_eq!(cpu.pc, program.symbol("outer").unwrap());
     assert_eq!(cpu.s, 0x3FFE);
 
     step(&mut cpu, &mut bus); // inner call
-    assert_eq!(cpu.pc, 0x1020);
+    assert_eq!(cpu.pc, program.symbol("inner").unwrap());
     assert_eq!(cpu.s, 0x3FFC, "two frames deep");
 
     step(&mut cpu, &mut bus); // inner return
-    assert_eq!(cpu.pc, 0x1012);
+    assert_eq!(cpu.pc, program.symbol("unwind").unwrap());
     assert_eq!(cpu.s, 0x3FFE);
 
     step(&mut cpu, &mut bus); // outer return
-    assert_eq!(cpu.pc, 0x1002);
+    assert_eq!(cpu.pc, program.symbol("back").unwrap());
     assert_eq!(cpu.s, 0x4000);
 }
 
@@ -277,29 +303,26 @@ fn jmp_moves_pc_without_touching_the_stack() {
 /// exists.
 #[test]
 fn a_subroutine_preserves_the_registers_it_saved() {
-    //   $1000  LDA  #$42     86 42
-    //   $1002  LDB  #$99     C6 99
-    //   $1004  BSR  $100A    8D 04
-    //   $1006  (return here)
-    //   $100A  PSHS A,B      34 06
-    //   $100C  LDA  #$00     86 00
-    //   $100E  LDB  #$00     C6 00
-    //   $1010  PULS A,B      35 06
-    //   $1012  RTS           39
-    let (mut cpu, mut bus) = setup(&[0x86, 0x42, 0xC6, 0x99, 0x8D, 0x04]);
-    bus.load(
-        0x100A,
-        &[0x34, 0x06, 0x86, 0x00, 0xC6, 0x00, 0x35, 0x06, 0x39],
+    let (mut cpu, mut bus, program) = setup_asm(
+        r"
+        org   $1000
+        lda   #$42
+        ldb   #$99
+        bsr   sub
+back:   nop
+
+sub:    pshs  a,b
+        lda   #$00
+        ldb   #$00
+        puls  a,b
+        rts
+",
     );
+    let back = program.symbol("back").unwrap();
 
-    for _ in 0..100 {
-        if cpu.pc == 0x1006 {
-            break;
-        }
-        step(&mut cpu, &mut bus);
-    }
+    run_until(&mut cpu, &mut bus, back);
 
-    assert_eq!(cpu.pc, 0x1006, "the subroutine returned");
+    assert_eq!(cpu.pc, back, "the subroutine returned");
     assert_eq!(cpu.a, 0x42, "A survived");
     assert_eq!(cpu.b, 0x99, "B survived");
     assert_eq!(cpu.s, 0x4000, "and the stack is balanced");
@@ -354,11 +377,24 @@ fn swi2_and_swi3_stack_everything_but_mask_nothing() {
 
 #[test]
 fn rti_after_swi_restores_the_machine_exactly() {
-    let (mut cpu, mut bus) = setup(&[0x3F]);
+    // Two locations and a vector: the caller, the handler, and the `$FFFA`
+    // word that connects them.
+    let (mut cpu, mut bus, program) = setup_asm(
+        r"
+        org   $1000
+        swi
+back:   nop
+
+        org   $E000
+handler:
+        rti
+
+        org   $FFFA
+        fdb   handler
+",
+    );
     fill_registers(&mut cpu);
     cpu.cc = Ccr(0x00);
-    bus.load(vectors::SWI, &[0xE0, 0x00]);
-    bus.load(0xE000, &[0x3B]); // RTI
 
     let before = cpu;
     step(&mut cpu, &mut bus); // SWI
@@ -371,7 +407,11 @@ fn rti_after_swi_restores_the_machine_exactly() {
     assert_eq!(cpu.y, before.y);
     assert_eq!(cpu.u, before.u);
     assert_eq!(cpu.s, before.s, "the stack is balanced");
-    assert_eq!(cpu.pc, 0x1001, "back to the instruction after the SWI");
+    assert_eq!(
+        cpu.pc,
+        program.symbol("back").unwrap(),
+        "back to the instruction after the SWI"
+    );
     // Not quite `before.cc`: E stays set, because that is what was stacked.
     assert_eq!(cpu.cc.bits(), 0x80);
 }
