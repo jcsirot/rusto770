@@ -15,5 +15,12 @@ std = []
 
 [dependencies]
 
+[dev-dependencies]
+# A dev-dependency cycle: `asm6809` depends on this crate. Cargo allows it --
+# dev-dependencies are not part of the normal build graph -- and it is what
+# lets the assembler live outside `m6809`, which keeps `m6809` dependency-free
+# and `no_std`.
+asm6809 = { path = "../asm6809" }
+
 [lints]
 workspace = true
