@@ -92,6 +92,94 @@ pub enum Mnemonic {
     Sync,
 }
 
+impl Mnemonic {
+    /// The assembler spelling of this mnemonic, or `None` for the two variants
+    /// that are not instructions.
+    ///
+    /// It is always the variant name uppercased. Written out by hand rather
+    /// than derived, for the same reason the dispatcher is: one line per
+    /// instruction, greppable, and impossible to get subtly wrong in bulk.
+    ///
+    /// This is the single source of truth for the spelling — the assembler
+    /// looks mnemonics up by it, and the disassembler will print from it.
+    #[must_use]
+    pub const fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Illegal | Self::Prefix => None,
+            Self::Nop => Some("NOP"),
+            Self::Lda => Some("LDA"),
+            Self::Ldb => Some("LDB"),
+            Self::Sta => Some("STA"),
+            Self::Stb => Some("STB"),
+            Self::Adca => Some("ADCA"),
+            Self::Adcb => Some("ADCB"),
+            Self::Adda => Some("ADDA"),
+            Self::Addb => Some("ADDB"),
+            Self::Anda => Some("ANDA"),
+            Self::Andb => Some("ANDB"),
+            Self::Bita => Some("BITA"),
+            Self::Bitb => Some("BITB"),
+            Self::Cmpa => Some("CMPA"),
+            Self::Cmpb => Some("CMPB"),
+            Self::Eora => Some("EORA"),
+            Self::Eorb => Some("EORB"),
+            Self::Ora => Some("ORA"),
+            Self::Orb => Some("ORB"),
+            Self::Sbca => Some("SBCA"),
+            Self::Sbcb => Some("SBCB"),
+            Self::Suba => Some("SUBA"),
+            Self::Subb => Some("SUBB"),
+            Self::Bra => Some("BRA"),
+            Self::Brn => Some("BRN"),
+            Self::Bhi => Some("BHI"),
+            Self::Bls => Some("BLS"),
+            Self::Bcc => Some("BCC"),
+            Self::Bcs => Some("BCS"),
+            Self::Bne => Some("BNE"),
+            Self::Beq => Some("BEQ"),
+            Self::Bvc => Some("BVC"),
+            Self::Bvs => Some("BVS"),
+            Self::Bpl => Some("BPL"),
+            Self::Bmi => Some("BMI"),
+            Self::Bge => Some("BGE"),
+            Self::Blt => Some("BLT"),
+            Self::Bgt => Some("BGT"),
+            Self::Ble => Some("BLE"),
+            Self::Lbra => Some("LBRA"),
+            Self::Lbrn => Some("LBRN"),
+            Self::Lbhi => Some("LBHI"),
+            Self::Lbls => Some("LBLS"),
+            Self::Lbcc => Some("LBCC"),
+            Self::Lbcs => Some("LBCS"),
+            Self::Lbne => Some("LBNE"),
+            Self::Lbeq => Some("LBEQ"),
+            Self::Lbvc => Some("LBVC"),
+            Self::Lbvs => Some("LBVS"),
+            Self::Lbpl => Some("LBPL"),
+            Self::Lbmi => Some("LBMI"),
+            Self::Lbge => Some("LBGE"),
+            Self::Lblt => Some("LBLT"),
+            Self::Lbgt => Some("LBGT"),
+            Self::Lble => Some("LBLE"),
+            Self::Jmp => Some("JMP"),
+            Self::Jsr => Some("JSR"),
+            Self::Bsr => Some("BSR"),
+            Self::Lbsr => Some("LBSR"),
+            Self::Rts => Some("RTS"),
+            Self::Rti => Some("RTI"),
+            Self::Pshs => Some("PSHS"),
+            Self::Puls => Some("PULS"),
+            Self::Pshu => Some("PSHU"),
+            Self::Pulu => Some("PULU"),
+            Self::Swi => Some("SWI"),
+            Self::Swi2 => Some("SWI2"),
+            Self::Swi3 => Some("SWI3"),
+            Self::Cwai => Some("CWAI"),
+            Self::Sync => Some("SYNC"),
+        }
+    }
+}
+
 /// How an instruction finds its operand.
 ///
 /// This is the descriptive form, used by the table and the disassembler. The
@@ -491,6 +579,55 @@ const fn build_page3() -> [OpInfo; 256] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_two_non_instructions_have_no_name() {
+        assert_eq!(Mnemonic::Illegal.name(), None);
+        assert_eq!(Mnemonic::Prefix.name(), None);
+        for page in [&OPCODES, &OPCODES_PAGE2, &OPCODES_PAGE3] {
+            for info in page {
+                if info.is_implemented() && info.mnemonic != Mnemonic::Prefix {
+                    assert!(info.mnemonic.name().is_some(), "{:?}", info.mnemonic);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_is_uppercase_and_never_empty() {
+        for page in [&OPCODES, &OPCODES_PAGE2, &OPCODES_PAGE3] {
+            for info in page {
+                let Some(name) = info.mnemonic.name() else {
+                    continue;
+                };
+                assert!(!name.is_empty(), "{:?}", info.mnemonic);
+                assert!(
+                    name.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
+                    "{name} is not the uppercased variant name"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn two_mnemonics_never_share_a_name() {
+        // The assembler resolves a mnemonic by its spelling, so a collision
+        // would silently make one of the two unreachable.
+        let mut seen: Vec<(&str, Mnemonic)> = Vec::new();
+        for page in [&OPCODES, &OPCODES_PAGE2, &OPCODES_PAGE3] {
+            for info in page {
+                let Some(name) = info.mnemonic.name() else {
+                    continue;
+                };
+                if let Some(&(_, other)) = seen.iter().find(|(n, _)| *n == name) {
+                    assert_eq!(other, info.mnemonic, "{name} names two mnemonics");
+                } else {
+                    seen.push((name, info.mnemonic));
+                }
+            }
+        }
+    }
 
     #[test]
     fn unimplemented_opcodes_are_illegal() {

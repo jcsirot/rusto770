@@ -23,6 +23,8 @@ read-modify-write block (`NEG`, `INC`, `ROL`…), the register transfers (`TFR`,
 | 6809 instruction set | 🚧 8-bit ALU, branches, stack and subroutines (138 opcodes) |
 | Multi-page opcode decoding | ✅ all three pages |
 | Interrupts | 🚧 `SWI`/`RTI` done; no hardware lines yet |
+| Assembler (for tests) | ✅ every implemented opcode, two passes |
+| Disassembler | ⬜ |
 | TO7/70 bus | ⬜ |
 | Video | ⬜ |
 | Keyboard, cassette, sound | ⬜ |
@@ -33,6 +35,7 @@ read-modify-write block (`NEG`, `INC`, `ROL`…), the register transfers (`TFR`,
 ```
 crates/
   m6809/      the CPU alone, knows nothing about the TO7/70
+  asm6809/    a small 6809 assembler, so tests can be read
 ```
 
 Coming: `to7-core` (bus, memory, video, PIA), `to7-desktop` (winit + pixels +
@@ -70,6 +73,34 @@ second copy of the flag formula. Every signed branch is run over all 65536
 operand pairs and checked against Rust's own `i8` ordering; the unsigned ones
 against `u8` ordering. That catches both a wrong flag and a condition reading
 the right flag the wrong way round.
+
+**The assembler is a test tool, and it lives outside the CPU.** A program
+written as `&[0xD6, 0x01, 0xDB, 0x03, ...]` and a comment saying what it means
+are two independent claims with nothing confronting them, so `asm6809` exists
+to let a CPU test be read:
+
+```
+        org   $1000
+        lda   #$00
+        ldb   #$04
+loop:   adda  ,x+
+        subb  #$01
+        bne   loop
+done:
+```
+
+It is a separate crate because `m6809` keeps zero dependencies and stays
+`no_std`, while the assembler uses `logos` for its lexer. `m6809` dev-depends
+on it in turn — a cycle Cargo allows, because dev-dependencies are not part of
+the normal build graph.
+
+Opcode selection is a **reverse lookup of the same opcode table the dispatcher
+uses**, so the assembler can only emit instructions the emulator implements:
+`leax ,x` is an unknown mnemonic today rather than bytes that trap at run time.
+And it never guesses a size from a symbol — the widest form is the default and
+`<` is the only thing that narrows it — which makes assembly a single
+deterministic pass over sizes, with no convergence loop for a test to depend
+on.
 
 **A round-trip test cannot check a stacking order.** `PSHS` and `PULS` share a
 register order, and so do the interrupt sequence and `RTI`: two mistakes that

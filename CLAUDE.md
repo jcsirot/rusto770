@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 144 tests today, all must pass
+cargo test --all                              # 229 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -47,8 +47,10 @@ must consume the same decoder so they cannot diverge.
 sound comes from a 1-bit DAC toggled by the CPU: without cycle timestamps on
 writes, the waveform cannot be reconstructed.
 
-**No dependencies without asking.** The crate has zero today. That is a
-feature.
+**No dependencies without asking.** `m6809` has zero, and that is a feature.
+`asm6809` has exactly one, `logos`, for its lexer; it also dev-depends the
+other way round, which is a cycle Cargo allows and which is what keeps `m6809`
+itself clean.
 
 ## Source of truth for 6809 behaviour
 
@@ -79,6 +81,11 @@ tests are the only safety net. Treat them accordingly.
 
 - Unit tests live in a `mod tests` next to the code; cross-module behaviour
   goes in `crates/m6809/tests/`.
+- Program-shaped tests are written in assembly, with `asm6809`, not in hex.
+  Hex and a comment saying what it means are two claims that never meet. The
+  existing hex tests in `branches.rs`, `stack.rs` and `arithmetic.rs` are
+  known-good and are deliberately left as they are; `asm6809`'s own suite
+  checks that assembling them reproduces their bytes exactly.
 - Name a test after the behaviour it pins down, not the function it calls.
 - Every new instruction needs flag tests, including the boundary cases
   (`$7F`/`$80` for `V`, zero results, carry in and out).

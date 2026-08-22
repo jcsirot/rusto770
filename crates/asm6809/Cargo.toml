@@ -1,0 +1,15 @@
+[package]
+name = "asm6809"
+description = "A small 6809 assembler, for writing m6809 tests in assembly"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+m6809 = { path = "../m6809" }
+logos = "0.15"
+
+[lints]
+workspace = true
