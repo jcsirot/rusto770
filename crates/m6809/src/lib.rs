@@ -13,14 +13,21 @@
 //! * [`indexed`] — indexed mode decoding, pure and stateless.
 //! * [`cpu`] — the CPU state and effective address computation.
 //! * [`opcodes`] — the opcode table, as data.
+//! * [`stack`] — the push/pull register set and its stacking order.
 //! * [`exec`] — the dispatcher and the instructions themselves.
 //!
 //! # Status
 //!
 //! Address decoding is complete and tested. The whole regular 8-bit block
 //! runs: `NOP`, `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`, `SUB`, `SBC`,
-//! `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four modes.
-//! Everything else traps as [`Trap::IllegalOpcode`].
+//! `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four modes;
+//! every branch, short and long; and the whole stack and subroutine group —
+//! `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`, `RTI`,
+//! `SWI`/`SWI2`/`SWI3`, `CWAI` and `SYNC`. Everything else traps as
+//! [`Trap::IllegalOpcode`].
+//!
+//! The hardware interrupt lines are not implemented yet, so nothing wakes a
+//! CPU stopped by `CWAI` or `SYNC`.
 //!
 //! # Example
 //!
@@ -51,13 +58,17 @@ pub mod exec;
 pub mod flags;
 pub mod indexed;
 pub mod opcodes;
+pub mod stack;
 
 pub use alu::Alu8;
 pub use bus::Bus;
 #[cfg(feature = "std")]
 pub use bus::FlatBus;
-pub use cpu::{Cpu, vectors};
+pub use cpu::{Cpu, CpuState, vectors};
 pub use exec::Trap;
 pub use flags::Ccr;
 pub use indexed::{IndexMode, IndexReg, Indexed};
-pub use opcodes::{AddrMode, MemMode, Mnemonic, OPCODES, OpInfo, Src8};
+pub use opcodes::{
+    AddrMode, MemMode, Mnemonic, OPCODES, OPCODES_PAGE2, OPCODES_PAGE3, OpInfo, Page, Src8, lookup,
+};
+pub use stack::{PUSH_ORDER, RegisterSet, StackReg, StackedReg};

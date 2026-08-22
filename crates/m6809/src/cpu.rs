@@ -16,6 +16,28 @@ pub mod vectors {
     pub const RESET: u16 = 0xFFFE;
 }
 
+/// What the CPU is doing between instructions.
+///
+/// `CWAI` and `SYNC` both stop fetching until an interrupt arrives. They are
+/// not the same stop: `CWAI` has already stacked the machine state and will
+/// vector when the interrupt comes, while `SYNC` has stacked nothing and may
+/// simply resume at the next instruction.
+///
+/// Nothing wakes either state yet — the interrupt lines are not implemented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CpuState {
+    /// Fetching and executing normally.
+    #[default]
+    Running,
+    /// Stopped by `CWAI`. The machine state is already on the S stack, so the
+    /// interrupt that wakes it must not stack it again.
+    Waiting,
+    /// Stopped by `SYNC`, waiting for an interrupt line to go low. If the
+    /// interrupt turns out to be masked, execution resumes at the next
+    /// instruction instead of vectoring.
+    Synced,
+}
+
 /// The complete state of an MC6809.
 ///
 /// A and B are stored separately rather than as a 16-bit D: 8-bit accesses
@@ -47,6 +69,8 @@ pub struct Cpu {
     /// 1 MHz. It is the reference clock for the whole machine: it is what
     /// timestamps the writes to the audio DAC.
     pub cycles: u64,
+    /// Whether the CPU is running or stopped by `CWAI` / `SYNC`.
+    pub state: CpuState,
 }
 
 impl Default for Cpu {
@@ -73,6 +97,7 @@ impl Cpu {
             dp: 0,
             cc: Ccr::RESET,
             cycles: 0,
+            state: CpuState::Running,
         }
     }
 
@@ -81,6 +106,7 @@ impl Cpu {
     pub fn reset<B: Bus>(&mut self, bus: &mut B) {
         self.dp = 0;
         self.cc.set(Ccr::F | Ccr::I);
+        self.state = CpuState::Running;
         self.pc = bus.read_u16(vectors::RESET);
     }
 

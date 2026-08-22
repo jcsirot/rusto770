@@ -4,7 +4,7 @@
 //! accounting, PC advance — using instructions whose flag rules are not open to
 //! interpretation. Arithmetic comes later, on top of a base that is known good.
 
-use m6809::{Bus, Ccr, Cpu, FlatBus, Mnemonic, OPCODES, Trap};
+use m6809::{Bus, Ccr, Cpu, FlatBus, Mnemonic, Page, Trap, lookup};
 
 /// Sets up a CPU with a program at `$1000` and PC pointing at it.
 fn setup(program: &[u8]) -> (Cpu, FlatBus) {
@@ -18,6 +18,14 @@ fn setup(program: &[u8]) -> (Cpu, FlatBus) {
 /// Runs one instruction, asserting it did not trap.
 fn step(cpu: &mut Cpu, bus: &mut FlatBus) -> u8 {
     cpu.step(bus).expect("should not trap")
+}
+
+/// The trap an unimplemented page 1 opcode produces.
+fn illegal(opcode: u8) -> Trap {
+    Trap::IllegalOpcode {
+        page: Page::One,
+        opcode,
+    }
 }
 
 // ---------------------------------------------------------------------- NOP
@@ -241,10 +249,10 @@ fn sta_sets_flags_from_the_stored_value() {
 fn store_has_no_immediate_form() {
     // $87 would be "STA immediate" if the regular pattern held. It does not.
     let (mut cpu, mut bus) = setup(&[0x87, 0x42]);
-    assert_eq!(cpu.step(&mut bus), Err(Trap::IllegalOpcode(0x87)));
+    assert_eq!(cpu.step(&mut bus), Err(illegal(0x87)));
 
     let (mut cpu, mut bus) = setup(&[0xC7, 0x42]);
-    assert_eq!(cpu.step(&mut bus), Err(Trap::IllegalOpcode(0xC7)));
+    assert_eq!(cpu.step(&mut bus), Err(illegal(0xC7)));
 }
 
 // -------------------------------------------------------- round trip & traps
@@ -263,16 +271,26 @@ fn a_load_followed_by_a_store_round_trips() {
 #[test]
 fn an_unimplemented_opcode_traps_with_its_own_byte() {
     let (mut cpu, mut bus) = setup(&[0x00]);
-    assert_eq!(cpu.step(&mut bus), Err(Trap::IllegalOpcode(0x00)));
+    assert_eq!(cpu.step(&mut bus), Err(illegal(0x00)));
     // PC has already moved past the opcode: the trap is a report, not a rewind.
     assert_eq!(cpu.pc, 0x1001);
 }
 
 #[test]
-fn the_page_prefixes_are_not_implemented_yet() {
-    for prefix in [0x10u8, 0x11] {
-        let (mut cpu, mut bus) = setup(&[prefix, 0x86, 0x42]);
-        assert_eq!(cpu.step(&mut bus), Err(Trap::IllegalOpcode(prefix)));
+fn an_unimplemented_opcode_names_the_page_it_came_from() {
+    // The same byte means three different things depending on the prefix, so
+    // a trap that only reported the byte would be ambiguous.
+    for (program, page) in [
+        (&[0x00u8, 0x00][..], Page::One),
+        (&[0x10, 0x00][..], Page::Two),
+        (&[0x11, 0x00][..], Page::Three),
+    ] {
+        let (mut cpu, mut bus) = setup(program);
+        assert_eq!(
+            cpu.step(&mut bus),
+            Err(Trap::IllegalOpcode { page, opcode: 0x00 }),
+            "program {program:02X?}"
+        );
     }
 }
 
@@ -286,13 +304,34 @@ fn the_page_prefixes_are_not_implemented_yet() {
 #[test]
 fn the_table_and_the_dispatcher_agree_on_every_opcode() {
     for opcode in 0x00u8..=0xFF {
+        let info = lookup(Page::One, opcode);
+        if info.mnemonic == Mnemonic::Prefix {
+            // A prefix on its own is not an instruction; the byte after it
+            // decides, and that is what the page 2 loop below covers.
+            continue;
+        }
         let (mut cpu, mut bus) = setup(&[opcode, 0x00, 0x00, 0x00]);
         let dispatched = cpu.step(&mut bus).is_ok();
-        let in_table = OPCODES[opcode as usize].mnemonic != Mnemonic::Illegal;
+        let in_table = info.mnemonic != Mnemonic::Illegal;
         assert_eq!(
             dispatched, in_table,
-            "opcode {opcode:#04X}: dispatcher says {dispatched}, table says {in_table}"
+            "page 1 opcode {opcode:#04X}: dispatcher says {dispatched}, table says {in_table}"
         );
+    }
+}
+
+#[test]
+fn the_table_and_the_dispatcher_agree_on_the_prefixed_pages() {
+    for (prefix, page) in [(0x10u8, Page::Two), (0x11, Page::Three)] {
+        for opcode in 0x00u8..=0xFF {
+            let (mut cpu, mut bus) = setup(&[prefix, opcode, 0x00, 0x00]);
+            let dispatched = cpu.step(&mut bus).is_ok();
+            let in_table = lookup(page, opcode).mnemonic != Mnemonic::Illegal;
+            assert_eq!(
+                dispatched, in_table,
+                "{page:?} opcode {opcode:#04X}: dispatcher {dispatched}, table {in_table}"
+            );
+        }
     }
 }
 
@@ -301,8 +340,8 @@ fn the_table_and_the_dispatcher_agree_on_every_opcode() {
 #[test]
 fn no_implemented_opcode_undercharges_cycles() {
     for opcode in 0x00u8..=0xFF {
-        let info = OPCODES[opcode as usize];
-        if !info.is_implemented() {
+        let info = lookup(Page::One, opcode);
+        if !info.is_implemented() || info.mnemonic == Mnemonic::Prefix {
             continue;
         }
         let (mut cpu, mut bus) = setup(&[opcode, 0x00, 0x00, 0x00]);

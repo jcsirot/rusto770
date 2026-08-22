@@ -9,11 +9,17 @@
 //! dispatcher agree on exactly which those are. Adding an instruction means
 //! adding one line here and one arm there; forget either and the test fails.
 
+// The tables are long by nature: one line per opcode, and there are 256 of
+// them per page.
+#![allow(clippy::too_many_lines)]
+
 /// What an opcode does, independent of how it finds its operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mnemonic {
     /// Not implemented, or not a valid 6809 opcode.
     Illegal,
+    /// Not an instruction: a page prefix that selects another opcode table.
+    Prefix,
     Nop,
     Lda,
     Ldb,
@@ -37,6 +43,53 @@ pub enum Mnemonic {
     Sbcb,
     Suba,
     Subb,
+    Bra,
+    Brn,
+    Bhi,
+    Bls,
+    Bcc,
+    Bcs,
+    Bne,
+    Beq,
+    Bvc,
+    Bvs,
+    Bpl,
+    Bmi,
+    Bge,
+    Blt,
+    Bgt,
+    Ble,
+    Lbra,
+    Lbrn,
+    Lbhi,
+    Lbls,
+    Lbcc,
+    Lbcs,
+    Lbne,
+    Lbeq,
+    Lbvc,
+    Lbvs,
+    Lbpl,
+    Lbmi,
+    Lbge,
+    Lblt,
+    Lbgt,
+    Lble,
+    Jmp,
+    Jsr,
+    Bsr,
+    Lbsr,
+    Rts,
+    Rti,
+    Pshs,
+    Puls,
+    Pshu,
+    Pulu,
+    Swi,
+    Swi2,
+    Swi3,
+    Cwai,
+    Sync,
 }
 
 /// How an instruction finds its operand.
@@ -56,6 +109,12 @@ pub enum AddrMode {
     Indexed,
     /// A full 16-bit address follows.
     Extended,
+    /// A signed 8-bit offset from the following instruction.
+    Relative8,
+    /// A signed 16-bit offset from the following instruction.
+    Relative16,
+    /// A postbyte naming a set of registers — see [`crate::stack`].
+    RegisterList,
 }
 
 /// An addressing mode that names a memory location.
@@ -147,19 +206,109 @@ impl OpInfo {
     }
 }
 
-/// The page 1 opcode table — opcodes with no `$10` or `$11` prefix.
+/// Which of the three opcode tables an opcode belongs to.
+///
+/// The 6809 escapes its 256-opcode budget with two prefix bytes. `$10` selects
+/// page 2, `$11` selects page 3; the byte after the prefix is then looked up in
+/// a different table. Cycle counts on pages 2 and 3 include the prefix fetch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    /// No prefix.
+    One,
+    /// Prefixed with `$10`.
+    Two,
+    /// Prefixed with `$11`.
+    Three,
+}
+
+/// Looks an opcode up in the table for its page.
+#[must_use]
+pub const fn lookup(page: Page, opcode: u8) -> OpInfo {
+    match page {
+        Page::One => OPCODES[opcode as usize],
+        Page::Two => OPCODES_PAGE2[opcode as usize],
+        Page::Three => OPCODES_PAGE3[opcode as usize],
+    }
+}
+
+/// The page 1 opcode table — opcodes with no prefix.
 pub static OPCODES: [OpInfo; 256] = build_page1();
 
+/// The page 2 opcode table — opcodes prefixed with `$10`.
+pub static OPCODES_PAGE2: [OpInfo; 256] = build_page2();
+
+/// The page 3 opcode table — opcodes prefixed with `$11`.
+pub static OPCODES_PAGE3: [OpInfo; 256] = build_page3();
+
 const fn build_page1() -> [OpInfo; 256] {
-    use AddrMode::{Direct, Extended, Immediate, Indexed, Inherent};
+    use AddrMode::{
+        Direct, Extended, Immediate, Indexed, Inherent, RegisterList, Relative8, Relative16,
+    };
     use Mnemonic::{
-        Adca, Adcb, Adda, Addb, Anda, Andb, Bita, Bitb, Cmpa, Cmpb, Eora, Eorb, Lda, Ldb, Nop, Ora,
-        Orb, Sbca, Sbcb, Sta, Stb, Suba, Subb,
+        Adca, Adcb, Adda, Addb, Anda, Andb, Bcc, Bcs, Beq, Bge, Bgt, Bhi, Bita, Bitb, Ble, Bls,
+        Blt, Bmi, Bne, Bpl, Bra, Brn, Bsr, Bvc, Bvs, Cmpa, Cmpb, Cwai, Eora, Eorb, Jmp, Jsr, Lbra,
+        Lbsr, Lda, Ldb, Nop, Ora, Orb, Prefix, Pshs, Pshu, Puls, Pulu, Rti, Rts, Sbca, Sbcb, Sta,
+        Stb, Suba, Subb, Swi, Sync,
     };
 
     let mut t = [OpInfo::ILLEGAL; 256];
 
     t[0x12] = OpInfo::new(Nop, Inherent, 2);
+
+    // The two escapes. They cost no cycles of their own: the counts on pages
+    // 2 and 3 already include the prefix fetch.
+    t[0x10] = OpInfo::new(Prefix, Inherent, 0);
+    t[0x11] = OpInfo::new(Prefix, Inherent, 0);
+
+    // Short branches: one signed byte of reach, 3 cycles whether taken or not.
+    // The low nibble is the condition, in the same order as page 2's long
+    // forms.
+    t[0x20] = OpInfo::new(Bra, Relative8, 3);
+    t[0x21] = OpInfo::new(Brn, Relative8, 3);
+    t[0x22] = OpInfo::new(Bhi, Relative8, 3);
+    t[0x23] = OpInfo::new(Bls, Relative8, 3);
+    t[0x24] = OpInfo::new(Bcc, Relative8, 3);
+    t[0x25] = OpInfo::new(Bcs, Relative8, 3);
+    t[0x26] = OpInfo::new(Bne, Relative8, 3);
+    t[0x27] = OpInfo::new(Beq, Relative8, 3);
+    t[0x28] = OpInfo::new(Bvc, Relative8, 3);
+    t[0x29] = OpInfo::new(Bvs, Relative8, 3);
+    t[0x2A] = OpInfo::new(Bpl, Relative8, 3);
+    t[0x2B] = OpInfo::new(Bmi, Relative8, 3);
+    t[0x2C] = OpInfo::new(Bge, Relative8, 3);
+    t[0x2D] = OpInfo::new(Blt, Relative8, 3);
+    t[0x2E] = OpInfo::new(Bgt, Relative8, 3);
+    t[0x2F] = OpInfo::new(Ble, Relative8, 3);
+
+    // The only unconditional long branch on page 1. Its 5 cycles are flat --
+    // unlike the page 2 conditional forms, it has no "not taken" case.
+    t[0x16] = OpInfo::new(Lbra, Relative16, 5);
+
+    // Jumps and subroutine calls.
+    t[0x0E] = OpInfo::new(Jmp, Direct, 3);
+    t[0x6E] = OpInfo::new(Jmp, Indexed, 3);
+    t[0x7E] = OpInfo::new(Jmp, Extended, 4);
+
+    t[0x8D] = OpInfo::new(Bsr, Relative8, 7);
+    t[0x17] = OpInfo::new(Lbsr, Relative16, 9);
+    t[0x9D] = OpInfo::new(Jsr, Direct, 7);
+    t[0xAD] = OpInfo::new(Jsr, Indexed, 7);
+    t[0xBD] = OpInfo::new(Jsr, Extended, 8);
+    t[0x39] = OpInfo::new(Rts, Inherent, 5);
+
+    // Stack instructions. The 5 cycles are the base; each byte actually moved
+    // costs one more, and the dispatcher adds those from the postbyte.
+    t[0x34] = OpInfo::new(Pshs, RegisterList, 5);
+    t[0x35] = OpInfo::new(Puls, RegisterList, 5);
+    t[0x36] = OpInfo::new(Pshu, RegisterList, 5);
+    t[0x37] = OpInfo::new(Pulu, RegisterList, 5);
+
+    // Interrupt-shaped instructions. RTI's 6 cycles are the E-clear case; the
+    // dispatcher adds 9 more when the stacked CC turns out to have E set.
+    t[0x3B] = OpInfo::new(Rti, Inherent, 6);
+    t[0x3F] = OpInfo::new(Swi, Inherent, 19);
+    t[0x3C] = OpInfo::new(Cwai, Immediate, 20);
+    t[0x13] = OpInfo::new(Sync, Inherent, 2);
 
     // The regular block: immediate / direct / indexed / extended, in that
     // order, four opcodes apart in the high nibble. A accumulator at $8x-$Bx,
@@ -290,6 +439,55 @@ const fn build_page1() -> [OpInfo; 256] {
     t
 }
 
+/// Page 2 holds the long conditional branches, and later the 16-bit compares.
+///
+/// The cycle counts include the `$10` prefix fetch. A long conditional branch
+/// costs 5 cycles, or 6 when it is taken -- the extra cycle is added by the
+/// dispatcher, not by this table, because it depends on the flags.
+const fn build_page2() -> [OpInfo; 256] {
+    use AddrMode::{Inherent, Relative16};
+    use Mnemonic::{
+        Lbcc, Lbcs, Lbeq, Lbge, Lbgt, Lbhi, Lble, Lbls, Lblt, Lbmi, Lbne, Lbpl, Lbrn, Lbvc, Lbvs,
+        Swi2,
+    };
+
+    let mut t = [OpInfo::ILLEGAL; 256];
+
+    // $10 $20 does not exist: the unconditional long branch lives on page 1
+    // as $16. The conditional forms start at $21.
+    t[0x21] = OpInfo::new(Lbrn, Relative16, 5);
+    t[0x22] = OpInfo::new(Lbhi, Relative16, 5);
+    t[0x23] = OpInfo::new(Lbls, Relative16, 5);
+    t[0x24] = OpInfo::new(Lbcc, Relative16, 5);
+    t[0x25] = OpInfo::new(Lbcs, Relative16, 5);
+    t[0x26] = OpInfo::new(Lbne, Relative16, 5);
+    t[0x27] = OpInfo::new(Lbeq, Relative16, 5);
+    t[0x28] = OpInfo::new(Lbvc, Relative16, 5);
+    t[0x29] = OpInfo::new(Lbvs, Relative16, 5);
+    t[0x2A] = OpInfo::new(Lbpl, Relative16, 5);
+    t[0x2B] = OpInfo::new(Lbmi, Relative16, 5);
+    t[0x2C] = OpInfo::new(Lbge, Relative16, 5);
+    t[0x2D] = OpInfo::new(Lblt, Relative16, 5);
+    t[0x2E] = OpInfo::new(Lbgt, Relative16, 5);
+    t[0x2F] = OpInfo::new(Lble, Relative16, 5);
+
+    // SWI2 does not mask interrupts, unlike SWI: it is meant to be usable
+    // from inside a handler.
+    t[0x3F] = OpInfo::new(Swi2, Inherent, 20);
+
+    t
+}
+
+/// Page 3 holds `SWI3`, and later the `CMPU` and `CMPS` compares.
+const fn build_page3() -> [OpInfo; 256] {
+    use AddrMode::Inherent;
+    use Mnemonic::Swi3;
+
+    let mut t = [OpInfo::ILLEGAL; 256];
+    t[0x3F] = OpInfo::new(Swi3, Inherent, 20);
+    t
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,9 +496,96 @@ mod tests {
     fn unimplemented_opcodes_are_illegal() {
         assert!(!OPCODES[0x00].is_implemented());
         assert!(!OPCODES[0xFF].is_implemented());
-        // The page prefixes are not decoded yet.
-        assert!(!OPCODES[0x10].is_implemented());
-        assert!(!OPCODES[0x11].is_implemented());
+    }
+
+    #[test]
+    fn both_prefixes_are_registered() {
+        assert_eq!(OPCODES[0x10].mnemonic, Mnemonic::Prefix);
+        assert_eq!(OPCODES[0x11].mnemonic, Mnemonic::Prefix);
+    }
+
+    #[test]
+    fn a_prefix_costs_no_cycles_of_its_own() {
+        // The page 2 and 3 counts already include the prefix fetch, so
+        // charging for `$10` or `$11` as well would double-count it.
+        assert_eq!(OPCODES[0x10].cycles, 0);
+        assert_eq!(OPCODES[0x11].cycles, 0);
+    }
+
+    #[test]
+    fn the_three_software_interrupts_live_on_three_pages() {
+        // Same low byte, three different tables. SWI2 and SWI3 pay one extra
+        // cycle for their prefix fetch.
+        assert_eq!(OPCODES[0x3F].mnemonic, Mnemonic::Swi);
+        assert_eq!(OPCODES[0x3F].cycles, 19);
+        assert_eq!(OPCODES_PAGE2[0x3F].mnemonic, Mnemonic::Swi2);
+        assert_eq!(OPCODES_PAGE2[0x3F].cycles, 20);
+        assert_eq!(OPCODES_PAGE3[0x3F].mnemonic, Mnemonic::Swi3);
+        assert_eq!(OPCODES_PAGE3[0x3F].cycles, 20);
+    }
+
+    #[test]
+    fn datasheet_stack_and_subroutine_cycle_counts() {
+        // The base counts; PSHS/PULS add one per byte and RTI adds nine when
+        // the stacked CC has E set.
+        let cases = [
+            (0x0Eu8, 3), // JMP direct
+            (0x6E, 3),   // JMP indexed
+            (0x7E, 4),   // JMP extended
+            (0x8D, 7),   // BSR
+            (0x17, 9),   // LBSR
+            (0x9D, 7),   // JSR direct
+            (0xAD, 7),   // JSR indexed
+            (0xBD, 8),   // JSR extended
+            (0x39, 5),   // RTS
+            (0x34, 5),   // PSHS
+            (0x35, 5),   // PULS
+            (0x36, 5),   // PSHU
+            (0x37, 5),   // PULU
+            (0x3B, 6),   // RTI, short form
+            (0x3C, 20),  // CWAI
+            (0x13, 2),   // SYNC
+        ];
+        for (opcode, cycles) in cases {
+            assert_eq!(OPCODES[opcode as usize].cycles, cycles, "{opcode:#04X}");
+        }
+    }
+
+    #[test]
+    fn the_branch_conditions_line_up_across_the_two_pages() {
+        // Short `$2x` and long `$10 $2x` encode the same condition in the same
+        // low nibble. Only `$20` differs: the unconditional long branch lives
+        // on page 1 as `$16`.
+        for low in 0x1u8..=0xF {
+            let short = OPCODES[0x20 + low as usize];
+            let long = OPCODES_PAGE2[0x20 + low as usize];
+            assert!(short.is_implemented(), "short {low:#X}");
+            assert!(long.is_implemented(), "long {low:#X}");
+            assert_eq!(short.mode, AddrMode::Relative8);
+            assert_eq!(long.mode, AddrMode::Relative16);
+        }
+        assert!(
+            !OPCODES_PAGE2[0x20].is_implemented(),
+            "$10 $20 does not exist"
+        );
+        assert_eq!(OPCODES[0x16].mnemonic, Mnemonic::Lbra);
+    }
+
+    #[test]
+    fn datasheet_branch_cycle_counts() {
+        // Short branches: 3, taken or not. Long conditional: 5, the sixth
+        // cycle being added by the dispatcher when taken. LBRA: a flat 5.
+        for low in 0x0u8..=0xF {
+            assert_eq!(OPCODES[0x20 + low as usize].cycles, 3, "short {low:#X}");
+        }
+        for low in 0x1u8..=0xF {
+            assert_eq!(
+                OPCODES_PAGE2[0x20 + low as usize].cycles,
+                5,
+                "long {low:#X}"
+            );
+        }
+        assert_eq!(OPCODES[0x16].cycles, 5);
     }
 
     #[test]

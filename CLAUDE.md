@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 90 tests today, all must pass
+cargo test --all                              # 144 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -97,8 +97,17 @@ tests are the only safety net. Treat them accordingly.
   each arm one line delegating to a helper. **Do not** generate it with a macro
   or a build script: being able to grep for `0x6E` is worth more than the
   saved typing.
-- A parallel `OPCODES: [OpInfo; 256]` data table feeds the disassembler and the
-  test generator, and is checked against the `match`.
+- A parallel `OpInfo` table per page feeds the disassembler and the test
+  generator, and is checked against the `match` — see the two
+  `the_table_and_the_dispatcher_agree_*` tests. Adding an instruction means one
+  line in the table and one arm in the dispatcher; forget either and they fail.
+- There are three opcode pages. `$10` escapes to page 2, `$11` to page 3.
+  Cycle counts on pages 2 and 3 include the prefix fetch, so the prefix itself
+  must charge nothing.
+- Where an instruction and its inverse share an order — `PSHS`/`PULS`, the
+  interrupt sequence and `RTI` — a round-trip test proves nothing, because two
+  matching mistakes cancel. Always add one test that reads the raw bytes off
+  the stack with every register holding a distinguishable value.
 - Undocumented opcodes are not implemented. Trap and log them.
 - ROMs are not redistributable and are never committed. They go in `roms/`,
   which is gitignored.

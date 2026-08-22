@@ -4,17 +4,25 @@ A Thomson TO7/70 emulator written in Rust.
 
 ## Status
 
-Early, but walking. Addressing-mode decoding is complete, and the whole
-regular 8-bit block runs: `NOP`, `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`,
-`SUB`, `SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four
-addressing modes — 87 of the 256 page-1 opcodes. Everything else traps.
+It runs subroutines now. Addressing-mode decoding is complete; the whole
+regular 8-bit block works — `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`, `SUB`,
+`SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four
+addressing modes; every branch, short and long; and the whole stack group —
+`JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`, `RTI`,
+`SWI`/`SWI2`/`SWI3`, `CWAI`, `SYNC`. **138 opcodes** across the three
+opcode pages. Everything else traps.
+
+Still missing: the 16-bit block (`LDX`, `LDD`, `ADDD`, `LEAX`…), the
+read-modify-write block (`NEG`, `INC`, `ROL`…), the register transfers (`TFR`,
+`EXG`, `MUL`, `DAA`) and the hardware interrupt lines.
 
 | Component | Status |
 |---|---|
 | Indexed addressing modes | ✅ decoded, evaluated, tested |
 | Registers and CC | ✅ |
-| 6809 instruction set | 🚧 8-bit load/store/ALU (87/256 page-1 opcodes) |
-| Interrupts | ⬜ |
+| 6809 instruction set | 🚧 8-bit ALU, branches, stack and subroutines (138 opcodes) |
+| Multi-page opcode decoding | ✅ all three pages |
+| Interrupts | 🚧 `SWI`/`RTI` done; no hardware lines yet |
 | TO7/70 bus | ⬜ |
 | Video | ⬜ |
 | Keyboard, cassette, sound | ⬜ |
@@ -56,6 +64,18 @@ whole space is the proof.
 nothing with them yet. TO7 sound comes out of a 1-bit DAC toggled by hand by the
 CPU: without cycle timestamps on the writes, no correct waveform reconstruction
 is possible.
+
+**Branch conditions are tested against what a comparison means**, not against a
+second copy of the flag formula. Every signed branch is run over all 65536
+operand pairs and checked against Rust's own `i8` ordering; the unsigned ones
+against `u8` ordering. That catches both a wrong flag and a condition reading
+the right flag the wrong way round.
+
+**A round-trip test cannot check a stacking order.** `PSHS` and `PULS` share a
+register order, and so do the interrupt sequence and `RTI`: two mistakes that
+match cancel out and every round-trip still passes. So one test puts a
+distinguishable value in every register and reads the twelve raw bytes back off
+the stack. It is the only thing standing between us and a symmetric bug.
 
 ## References
 
