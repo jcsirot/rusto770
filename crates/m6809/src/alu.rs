@@ -18,6 +18,12 @@
 //!
 //! On the 6809, subtraction sets C when a **borrow** was needed — C is not
 //! inverted the way it is on the 6502. `SBC` computes `A − M − C` directly.
+//!
+//! # The 16-bit pair
+//!
+//! [`add16`] and [`sub16`] serve `ADDD`, `SUBD` and the five 16-bit compares.
+//! They take no carry in, because no carry-in form exists: there is no `ADCD`
+//! and no `SBCD` on this CPU. They define no H either — see [`Alu16`].
 
 /// The outcome of an 8-bit ALU operation.
 ///
@@ -115,6 +121,69 @@ const fn logic8(value: u8) -> Alu8 {
         z: value == 0,
         v: false,
         c: None,
+    }
+}
+
+/// The outcome of a 16-bit ALU operation.
+///
+/// Two things differ from [`Alu8`]. There is no `h`: the half carry is a
+/// four-bit notion, it exists so `DAA` can fix up one packed-BCD byte, and
+/// 16-bit arithmetic simply does not define it — the flag is left untouched.
+/// And `c` is a plain `bool` rather than an `Option`: every operation that
+/// goes through here defines the carry, because the 16-bit block has no logic
+/// operations.
+// Four bools in a row is what a flag register is. Clippy's suggestion --
+// a state machine, or two-variant enums -- would describe N, Z, V and C as
+// something they are not.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Alu16 {
+    /// The result. Discarded by the compares, which only want the flags.
+    pub value: u16,
+    /// Negative: bit 15 of the result.
+    pub n: bool,
+    /// Zero.
+    pub z: bool,
+    /// Signed overflow.
+    pub v: bool,
+    /// Carry out, or borrow for subtraction.
+    pub c: bool,
+}
+
+/// `A + M` — the core of `ADDD`.
+#[must_use]
+pub const fn add16(a: u16, m: u16) -> Alu16 {
+    let sum = a as u32 + m as u32;
+    let value = sum as u16;
+
+    Alu16 {
+        value,
+        n: value & 0x8000 != 0,
+        z: value == 0,
+        // Signed overflow: both operands had the same sign and the result has
+        // the other one — the same rule as add8, one bit higher.
+        v: ((a ^ value) & (m ^ value) & 0x8000) != 0,
+        c: sum > 0xFFFF,
+    }
+}
+
+/// `A − M` — the core of `SUBD` and of every 16-bit compare.
+///
+/// Leaves H alone, as [`sub8`] does, and for a stronger reason: here the flag
+/// has no meaning at all.
+#[must_use]
+pub const fn sub16(a: u16, m: u16) -> Alu16 {
+    let value = a.wrapping_sub(m);
+
+    Alu16 {
+        value,
+        n: value & 0x8000 != 0,
+        z: value == 0,
+        // Signed overflow: the operands differed in sign and the result took
+        // the sign of the subtrahend.
+        v: ((a ^ m) & (a ^ value) & 0x8000) != 0,
+        // Borrow, not its complement.
+        c: a < m,
     }
 }
 
@@ -259,5 +328,118 @@ mod tests {
         let r = sub8(0x01, 0x01, true);
         assert_eq!(r.value, 0xFF);
         assert_eq!(r.c, Some(true));
+    }
+
+    // -- the 16-bit pair ---------------------------------------------------
+    //
+    // The exhaustive sweep that validates add8 does not scale: 2^32 pairs is
+    // too many. What replaces it is not a random sample but a structured one.
+    // Every operand value is still exercised — against the nine values where
+    // the sign and carry boundaries live — and those nine are exercised
+    // against each other exhaustively. No PRNG, so a failure reproduces.
+
+    /// The values a 16-bit boundary can sit on: zero and its neighbours, the
+    /// signed limit on both sides, and the unsigned limit.
+    const BOUNDARY: [u16; 9] = [
+        0x0000, 0x0001, 0x0002, 0x7FFE, 0x7FFF, 0x8000, 0x8001, 0xFFFE, 0xFFFF,
+    ];
+
+    /// Reference definition of signed overflow, as for the 8-bit pair: the
+    /// true mathematical result does not fit in an `i16`.
+    fn overflow_add16(a: u16, m: u16) -> bool {
+        let exact = i32::from(a as i16) + i32::from(m as i16);
+        !(-32768..=32767).contains(&exact)
+    }
+
+    fn overflow_sub16(a: u16, m: u16) -> bool {
+        let exact = i32::from(a as i16) - i32::from(m as i16);
+        !(-32768..=32767).contains(&exact)
+    }
+
+    fn check_add16(a: u16, m: u16) {
+        let r = add16(a, m);
+        let exact = u32::from(a) + u32::from(m);
+
+        assert_eq!(r.value, exact as u16, "{a:#06X}+{m:#06X}");
+        assert_eq!(r.c, exact > 0xFFFF, "C for {a:#06X}+{m:#06X}");
+        assert_eq!(r.v, overflow_add16(a, m), "V for {a:#06X}+{m:#06X}");
+        assert_eq!(r.n, (exact as u16) & 0x8000 != 0, "N for {a:#06X}+{m:#06X}");
+        assert_eq!(r.z, exact as u16 == 0, "Z for {a:#06X}+{m:#06X}");
+    }
+
+    fn check_sub16(a: u16, m: u16) {
+        let r = sub16(a, m);
+        let exact = i32::from(a) - i32::from(m);
+
+        assert_eq!(r.value, exact as u16, "{a:#06X}-{m:#06X}");
+        assert_eq!(r.c, exact < 0, "C for {a:#06X}-{m:#06X}");
+        assert_eq!(r.v, overflow_sub16(a, m), "V for {a:#06X}-{m:#06X}");
+        assert_eq!(r.n, (exact as u16) & 0x8000 != 0, "N for {a:#06X}-{m:#06X}");
+        assert_eq!(r.z, exact as u16 == 0, "Z for {a:#06X}-{m:#06X}");
+    }
+
+    #[test]
+    fn the_16_bit_pair_matches_the_reference_on_the_boundary_grid() {
+        for a in BOUNDARY {
+            for m in BOUNDARY {
+                check_add16(a, m);
+                check_sub16(a, m);
+            }
+        }
+    }
+
+    #[test]
+    fn add16_matches_the_reference_for_every_value_against_a_boundary() {
+        for value in 0..=u16::MAX {
+            for boundary in BOUNDARY {
+                check_add16(value, boundary);
+                check_add16(boundary, value);
+            }
+        }
+    }
+
+    #[test]
+    fn sub16_matches_the_reference_for_every_value_against_a_boundary() {
+        for value in 0..=u16::MAX {
+            for boundary in BOUNDARY {
+                check_sub16(value, boundary);
+                check_sub16(boundary, value);
+            }
+        }
+    }
+
+    #[test]
+    fn adding_two_positive_words_can_overflow_into_negative() {
+        let r = add16(0x7FFF, 0x0001);
+        assert_eq!(r.value, 0x8000);
+        assert!(r.v, "32767 + 1 does not fit in an i16");
+        assert!(r.n);
+        assert!(!r.c, "no unsigned carry out of 32767 + 1");
+    }
+
+    #[test]
+    fn the_word_carry_comes_out_of_bit_15() {
+        let r = add16(0xFFFF, 0x0001);
+        assert_eq!(r.value, 0x0000);
+        assert!(r.c);
+        assert!(r.z);
+        assert!(!r.v, "-1 + 1 fits in an i16");
+    }
+
+    #[test]
+    fn subtracting_a_larger_word_sets_the_borrow() {
+        let r = sub16(0x0000, 0x0001);
+        assert_eq!(r.value, 0xFFFF);
+        assert!(r.c, "C is the borrow on the 6809, at 16 bits too");
+        assert!(r.n);
+    }
+
+    #[test]
+    fn equal_words_compare_zero_with_no_borrow() {
+        let r = sub16(0x1234, 0x1234);
+        assert_eq!(r.value, 0x0000);
+        assert!(r.z);
+        assert!(!r.c);
+        assert!(!r.v);
     }
 }

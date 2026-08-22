@@ -43,6 +43,27 @@ pub enum Mnemonic {
     Sbcb,
     Suba,
     Subb,
+    Addd,
+    Subd,
+    Cmpd,
+    Cmps,
+    Cmpu,
+    Cmpx,
+    Cmpy,
+    Ldd,
+    Ldx,
+    Ldy,
+    Lds,
+    Ldu,
+    Std,
+    Stx,
+    Sty,
+    Sts,
+    Stu,
+    Leax,
+    Leay,
+    Leas,
+    Leau,
     Bra,
     Brn,
     Bhi,
@@ -129,6 +150,27 @@ impl Mnemonic {
             Self::Sbcb => Some("SBCB"),
             Self::Suba => Some("SUBA"),
             Self::Subb => Some("SUBB"),
+            Self::Addd => Some("ADDD"),
+            Self::Subd => Some("SUBD"),
+            Self::Cmpd => Some("CMPD"),
+            Self::Cmps => Some("CMPS"),
+            Self::Cmpu => Some("CMPU"),
+            Self::Cmpx => Some("CMPX"),
+            Self::Cmpy => Some("CMPY"),
+            Self::Ldd => Some("LDD"),
+            Self::Ldx => Some("LDX"),
+            Self::Ldy => Some("LDY"),
+            Self::Lds => Some("LDS"),
+            Self::Ldu => Some("LDU"),
+            Self::Std => Some("STD"),
+            Self::Stx => Some("STX"),
+            Self::Sty => Some("STY"),
+            Self::Sts => Some("STS"),
+            Self::Stu => Some("STU"),
+            Self::Leax => Some("LEAX"),
+            Self::Leay => Some("LEAY"),
+            Self::Leas => Some("LEAS"),
+            Self::Leau => Some("LEAU"),
             Self::Bra => Some("BRA"),
             Self::Brn => Some("BRN"),
             Self::Bhi => Some("BHI"),
@@ -239,6 +281,30 @@ impl From<MemMode> for Src8 {
     }
 }
 
+/// Where a 16-bit source operand comes from.
+///
+/// The same four modes as [`Src8`], and a distinct type rather than a shared
+/// one, because the immediate form is two bytes wide here and one byte wide
+/// there. Confusing the two would misplace PC by a byte, which is exactly the
+/// kind of mistake a type can prevent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Src16 {
+    Immediate,
+    Direct,
+    Indexed,
+    Extended,
+}
+
+impl From<MemMode> for Src16 {
+    fn from(m: MemMode) -> Self {
+        match m {
+            MemMode::Direct => Self::Direct,
+            MemMode::Indexed => Self::Indexed,
+            MemMode::Extended => Self::Extended,
+        }
+    }
+}
+
 impl From<MemMode> for AddrMode {
     fn from(m: MemMode) -> Self {
         match m {
@@ -256,6 +322,17 @@ impl From<Src8> for AddrMode {
             Src8::Direct => Self::Direct,
             Src8::Indexed => Self::Indexed,
             Src8::Extended => Self::Extended,
+        }
+    }
+}
+
+impl From<Src16> for AddrMode {
+    fn from(s: Src16) -> Self {
+        match s {
+            Src16::Immediate => Self::Immediate,
+            Src16::Direct => Self::Direct,
+            Src16::Indexed => Self::Indexed,
+            Src16::Extended => Self::Extended,
         }
     }
 }
@@ -333,10 +410,11 @@ const fn build_page1() -> [OpInfo; 256] {
         Direct, Extended, Immediate, Indexed, Inherent, RegisterList, Relative8, Relative16,
     };
     use Mnemonic::{
-        Adca, Adcb, Adda, Addb, Anda, Andb, Bcc, Bcs, Beq, Bge, Bgt, Bhi, Bita, Bitb, Ble, Bls,
-        Blt, Bmi, Bne, Bpl, Bra, Brn, Bsr, Bvc, Bvs, Cmpa, Cmpb, Cwai, Eora, Eorb, Jmp, Jsr, Lbra,
-        Lbsr, Lda, Ldb, Nop, Ora, Orb, Prefix, Pshs, Pshu, Puls, Pulu, Rti, Rts, Sbca, Sbcb, Sta,
-        Stb, Suba, Subb, Swi, Sync,
+        Adca, Adcb, Adda, Addb, Addd, Anda, Andb, Bcc, Bcs, Beq, Bge, Bgt, Bhi, Bita, Bitb, Ble,
+        Bls, Blt, Bmi, Bne, Bpl, Bra, Brn, Bsr, Bvc, Bvs, Cmpa, Cmpb, Cmpx, Cwai, Eora, Eorb, Jmp,
+        Jsr, Lbra, Lbsr, Lda, Ldb, Ldd, Ldu, Ldx, Leas, Leau, Leax, Leay, Nop, Ora, Orb, Prefix,
+        Pshs, Pshu, Puls, Pulu, Rti, Rts, Sbca, Sbcb, Sta, Stb, Std, Stu, Stx, Suba, Subb, Subd,
+        Swi, Sync,
     };
 
     let mut t = [OpInfo::ILLEGAL; 256];
@@ -524,19 +602,78 @@ const fn build_page1() -> [OpInfo; 256] {
     t[0xEB] = OpInfo::new(Addb, Indexed, 4);
     t[0xFB] = OpInfo::new(Addb, Extended, 5);
 
+    // The 16-bit block. It follows the same four-mode layout as the 8-bit one,
+    // one cycle dearer everywhere because there is a second byte to move.
+    // Arithmetic on D at $x3 and $xC; loads and stores of the pointer
+    // registers at $xE and $xF.
+    // SUBD
+    t[0x83] = OpInfo::new(Subd, Immediate, 4);
+    t[0x93] = OpInfo::new(Subd, Direct, 6);
+    t[0xA3] = OpInfo::new(Subd, Indexed, 6);
+    t[0xB3] = OpInfo::new(Subd, Extended, 7);
+    // ADDD
+    t[0xC3] = OpInfo::new(Addd, Immediate, 4);
+    t[0xD3] = OpInfo::new(Addd, Direct, 6);
+    t[0xE3] = OpInfo::new(Addd, Indexed, 6);
+    t[0xF3] = OpInfo::new(Addd, Extended, 7);
+
+    // CMPX. Its page 2 and page 3 twins CMPY, CMPD, CMPU and CMPS sit at the
+    // same offsets one page up.
+    t[0x8C] = OpInfo::new(Cmpx, Immediate, 4);
+    t[0x9C] = OpInfo::new(Cmpx, Direct, 6);
+    t[0xAC] = OpInfo::new(Cmpx, Indexed, 6);
+    t[0xBC] = OpInfo::new(Cmpx, Extended, 7);
+
+    // LDX / STX
+    t[0x8E] = OpInfo::new(Ldx, Immediate, 3);
+    t[0x9E] = OpInfo::new(Ldx, Direct, 5);
+    t[0xAE] = OpInfo::new(Ldx, Indexed, 5);
+    t[0xBE] = OpInfo::new(Ldx, Extended, 6);
+    // No $8F: a store still has nowhere to put its result in immediate mode.
+    t[0x9F] = OpInfo::new(Stx, Direct, 5);
+    t[0xAF] = OpInfo::new(Stx, Indexed, 5);
+    t[0xBF] = OpInfo::new(Stx, Extended, 6);
+
+    // LDD / STD
+    t[0xCC] = OpInfo::new(Ldd, Immediate, 3);
+    t[0xDC] = OpInfo::new(Ldd, Direct, 5);
+    t[0xEC] = OpInfo::new(Ldd, Indexed, 5);
+    t[0xFC] = OpInfo::new(Ldd, Extended, 6);
+    t[0xDD] = OpInfo::new(Std, Direct, 5);
+    t[0xED] = OpInfo::new(Std, Indexed, 5);
+    t[0xFD] = OpInfo::new(Std, Extended, 6);
+
+    // LDU / STU
+    t[0xCE] = OpInfo::new(Ldu, Immediate, 3);
+    t[0xDE] = OpInfo::new(Ldu, Direct, 5);
+    t[0xEE] = OpInfo::new(Ldu, Indexed, 5);
+    t[0xFE] = OpInfo::new(Ldu, Extended, 6);
+    t[0xDF] = OpInfo::new(Stu, Direct, 5);
+    t[0xEF] = OpInfo::new(Stu, Indexed, 5);
+    t[0xFF] = OpInfo::new(Stu, Extended, 6);
+
+    // The four LEA. Indexed only -- computing an effective address is the
+    // whole instruction, so there is no other mode it could have. 4 cycles
+    // plus whatever the postbyte costs.
+    t[0x30] = OpInfo::new(Leax, Indexed, 4);
+    t[0x31] = OpInfo::new(Leay, Indexed, 4);
+    t[0x32] = OpInfo::new(Leas, Indexed, 4);
+    t[0x33] = OpInfo::new(Leau, Indexed, 4);
+
     t
 }
 
-/// Page 2 holds the long conditional branches, and later the 16-bit compares.
+/// Page 2 holds the long conditional branches, `CMPD` and `CMPY`, and the
+/// `Y` and `S` halves of the 16-bit load/store block.
 ///
 /// The cycle counts include the `$10` prefix fetch. A long conditional branch
 /// costs 5 cycles, or 6 when it is taken -- the extra cycle is added by the
 /// dispatcher, not by this table, because it depends on the flags.
 const fn build_page2() -> [OpInfo; 256] {
-    use AddrMode::{Inherent, Relative16};
+    use AddrMode::{Direct, Extended, Immediate, Indexed, Inherent, Relative16};
     use Mnemonic::{
-        Lbcc, Lbcs, Lbeq, Lbge, Lbgt, Lbhi, Lble, Lbls, Lblt, Lbmi, Lbne, Lbpl, Lbrn, Lbvc, Lbvs,
-        Swi2,
+        Cmpd, Cmpy, Lbcc, Lbcs, Lbeq, Lbge, Lbgt, Lbhi, Lble, Lbls, Lblt, Lbmi, Lbne, Lbpl, Lbrn,
+        Lbvc, Lbvs, Lds, Ldy, Sts, Sty, Swi2,
     };
 
     let mut t = [OpInfo::ILLEGAL; 256];
@@ -563,16 +700,62 @@ const fn build_page2() -> [OpInfo; 256] {
     // from inside a handler.
     t[0x3F] = OpInfo::new(Swi2, Inherent, 20);
 
+    // The 16-bit block, second half. Every count below is exactly one more
+    // than its page 1 twin -- CMPD against SUBD, CMPY against CMPX, LDY
+    // against LDX, LDS against LDU -- because it includes the prefix fetch.
+    // CMPD
+    t[0x83] = OpInfo::new(Cmpd, Immediate, 5);
+    t[0x93] = OpInfo::new(Cmpd, Direct, 7);
+    t[0xA3] = OpInfo::new(Cmpd, Indexed, 7);
+    t[0xB3] = OpInfo::new(Cmpd, Extended, 8);
+    // CMPY
+    t[0x8C] = OpInfo::new(Cmpy, Immediate, 5);
+    t[0x9C] = OpInfo::new(Cmpy, Direct, 7);
+    t[0xAC] = OpInfo::new(Cmpy, Indexed, 7);
+    t[0xBC] = OpInfo::new(Cmpy, Extended, 8);
+
+    // LDY / STY
+    t[0x8E] = OpInfo::new(Ldy, Immediate, 4);
+    t[0x9E] = OpInfo::new(Ldy, Direct, 6);
+    t[0xAE] = OpInfo::new(Ldy, Indexed, 6);
+    t[0xBE] = OpInfo::new(Ldy, Extended, 7);
+    t[0x9F] = OpInfo::new(Sty, Direct, 6);
+    t[0xAF] = OpInfo::new(Sty, Indexed, 6);
+    t[0xBF] = OpInfo::new(Sty, Extended, 7);
+
+    // LDS / STS
+    t[0xCE] = OpInfo::new(Lds, Immediate, 4);
+    t[0xDE] = OpInfo::new(Lds, Direct, 6);
+    t[0xEE] = OpInfo::new(Lds, Indexed, 6);
+    t[0xFE] = OpInfo::new(Lds, Extended, 7);
+    t[0xDF] = OpInfo::new(Sts, Direct, 6);
+    t[0xEF] = OpInfo::new(Sts, Indexed, 6);
+    t[0xFF] = OpInfo::new(Sts, Extended, 7);
+
     t
 }
 
-/// Page 3 holds `SWI3`, and later the `CMPU` and `CMPS` compares.
+/// Page 3 holds `SWI3` and the `CMPU` and `CMPS` compares.
 const fn build_page3() -> [OpInfo; 256] {
-    use AddrMode::Inherent;
-    use Mnemonic::Swi3;
+    use AddrMode::{Direct, Extended, Immediate, Indexed, Inherent};
+    use Mnemonic::{Cmps, Cmpu, Swi3};
 
     let mut t = [OpInfo::ILLEGAL; 256];
     t[0x3F] = OpInfo::new(Swi3, Inherent, 20);
+
+    // The two remaining compares, at the same offsets their page 1 and page 2
+    // siblings use, and with the prefix fetch included in the counts.
+    // CMPU
+    t[0x83] = OpInfo::new(Cmpu, Immediate, 5);
+    t[0x93] = OpInfo::new(Cmpu, Direct, 7);
+    t[0xA3] = OpInfo::new(Cmpu, Indexed, 7);
+    t[0xB3] = OpInfo::new(Cmpu, Extended, 8);
+    // CMPS
+    t[0x8C] = OpInfo::new(Cmps, Immediate, 5);
+    t[0x9C] = OpInfo::new(Cmps, Direct, 7);
+    t[0xAC] = OpInfo::new(Cmps, Indexed, 7);
+    t[0xBC] = OpInfo::new(Cmps, Extended, 8);
+
     t
 }
 
@@ -631,8 +814,10 @@ mod tests {
 
     #[test]
     fn unimplemented_opcodes_are_illegal() {
+        // $00 is NEG direct, from a group that is not written yet; $CF would
+        // be "STU immediate" and belongs to no group at all.
         assert!(!OPCODES[0x00].is_implemented());
-        assert!(!OPCODES[0xFF].is_implemented());
+        assert!(!OPCODES[0xCF].is_implemented());
     }
 
     #[test]
@@ -731,6 +916,93 @@ mod tests {
         // regular pattern held. It does not: they are undocumented opcodes.
         assert!(!OPCODES[0x87].is_implemented());
         assert!(!OPCODES[0xC7].is_implemented());
+        // The 16-bit block has the same hole in the same place: $8F, $CF and
+        // their page 2 twins would be "STX/STU/STY/STS immediate".
+        assert!(!OPCODES[0x8F].is_implemented());
+        assert!(!OPCODES[0xCF].is_implemented());
+        assert!(!OPCODES_PAGE2[0x8F].is_implemented());
+        assert!(!OPCODES_PAGE2[0xCF].is_implemented());
+    }
+
+    #[test]
+    fn datasheet_16_bit_cycle_counts() {
+        // MC6809 datasheet, 16-bit block. The four modes sit $10 apart, so
+        // each row below is one instruction across immediate, direct, indexed
+        // and extended -- the stores starting at direct, having no immediate
+        // form.
+        //
+        // Loads: 3 / 5 / 5+ / 6. Stores: 5 / 5+ / 6. Arithmetic and the
+        // compares: 4 / 6 / 6+ / 7.
+        let rows: &[(&[OpInfo; 256], u8, &[u8])] = &[
+            (&OPCODES, 0x8E, &[3, 5, 5, 6]),       // LDX
+            (&OPCODES, 0xCC, &[3, 5, 5, 6]),       // LDD
+            (&OPCODES, 0xCE, &[3, 5, 5, 6]),       // LDU
+            (&OPCODES, 0x9F, &[5, 5, 6]),          // STX, from direct
+            (&OPCODES, 0xDD, &[5, 5, 6]),          // STD
+            (&OPCODES, 0xDF, &[5, 5, 6]),          // STU
+            (&OPCODES, 0x83, &[4, 6, 6, 7]),       // SUBD
+            (&OPCODES, 0xC3, &[4, 6, 6, 7]),       // ADDD
+            (&OPCODES, 0x8C, &[4, 6, 6, 7]),       // CMPX
+            (&OPCODES_PAGE2, 0x8E, &[4, 6, 6, 7]), // LDY
+            (&OPCODES_PAGE2, 0xCE, &[4, 6, 6, 7]), // LDS
+            (&OPCODES_PAGE2, 0x9F, &[6, 6, 7]),    // STY
+            (&OPCODES_PAGE2, 0xDF, &[6, 6, 7]),    // STS
+            (&OPCODES_PAGE2, 0x83, &[5, 7, 7, 8]), // CMPD
+            (&OPCODES_PAGE2, 0x8C, &[5, 7, 7, 8]), // CMPY
+            (&OPCODES_PAGE3, 0x83, &[5, 7, 7, 8]), // CMPU
+            (&OPCODES_PAGE3, 0x8C, &[5, 7, 7, 8]), // CMPS
+        ];
+        for (table, base, counts) in rows {
+            for (i, want) in counts.iter().enumerate() {
+                let opcode = *base as usize + 0x10 * i;
+                let info = table[opcode];
+                assert!(info.is_implemented(), "opcode {opcode:#04X} is missing");
+                assert_eq!(info.cycles, *want, "opcode {opcode:#04X}");
+            }
+        }
+
+        // The four LEA: indexed only, 4 cycles plus the postbyte's own cost.
+        for (opcode, info) in OPCODES.iter().enumerate().skip(0x30).take(4) {
+            assert_eq!(info.cycles, 4, "opcode {opcode:#04X}");
+            assert_eq!(info.mode, AddrMode::Indexed, "opcode {opcode:#04X}");
+        }
+    }
+
+    #[test]
+    fn a_page_2_form_costs_exactly_one_cycle_more_than_its_page_1_twin() {
+        // Y is X one page up, and S is U one page up, at the very same
+        // opcodes. The extra cycle is the prefix fetch and nothing else, so
+        // one loop catches a transcription slip anywhere in the page 2 table.
+        // CMPD against SUBD is the same relation: page 2's $83 twins page 1's.
+        for (opcode, (page1, page2)) in OPCODES.iter().zip(OPCODES_PAGE2.iter()).enumerate() {
+            if !page2.is_implemented() || page2.mode == AddrMode::Relative16 {
+                continue; // the long branches have no page 1 twin at all
+            }
+            assert!(
+                page1.is_implemented(),
+                "page 2 {opcode:#04X} has no page 1 twin"
+            );
+            assert_eq!(page1.mode, page2.mode, "opcode {opcode:#04X}");
+            assert_eq!(
+                page2.cycles,
+                page1.cycles + 1,
+                "opcode {opcode:#04X}: page 2 charges {} against page 1's {}",
+                page2.cycles,
+                page1.cycles
+            );
+        }
+    }
+
+    #[test]
+    fn the_page_3_compares_cost_one_more_than_their_page_1_shape() {
+        // CMPU and CMPS have no page 1 twin of their own, but they share the
+        // shape of every other 16-bit compare: 5 / 7 / 7+ / 8.
+        for base in [0x83usize, 0x8C] {
+            for (i, want) in [5u8, 7, 7, 8].iter().enumerate() {
+                let opcode = base + 0x10 * i;
+                assert_eq!(OPCODES_PAGE3[opcode].cycles, *want, "opcode {opcode:#04X}");
+            }
+        }
     }
 
     #[test]

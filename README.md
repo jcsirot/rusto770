@@ -4,23 +4,25 @@ A Thomson TO7/70 emulator written in Rust.
 
 ## Status
 
-It runs subroutines now. Addressing-mode decoding is complete; the whole
+It moves pointers now. Addressing-mode decoding is complete; the whole
 regular 8-bit block works — `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`, `SUB`,
 `SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four
-addressing modes; every branch, short and long; and the whole stack group —
+addressing modes; every branch, short and long; the whole stack group —
 `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`, `RTI`,
-`SWI`/`SWI2`/`SWI3`, `CWAI`, `SYNC`. **138 opcodes** across the three
+`SWI`/`SWI2`/`SWI3`, `CWAI`, `SYNC`; and the whole 16-bit block — `LDD`,
+`LDX`, `LDY`, `LDU`, `LDS` and their stores, `ADDD`, `SUBD`, the five
+compares, and `LEAX`/`LEAY`/`LEAS`/`LEAU`. **205 opcodes** across the three
 opcode pages. Everything else traps.
 
-Still missing: the 16-bit block (`LDX`, `LDD`, `ADDD`, `LEAX`…), the
-read-modify-write block (`NEG`, `INC`, `ROL`…), the register transfers (`TFR`,
-`EXG`, `MUL`, `DAA`) and the hardware interrupt lines.
+Still missing: the read-modify-write block (`NEG`, `INC`, `ROL`…), the
+register transfers (`TFR`, `EXG`, `MUL`, `DAA`) and the hardware interrupt
+lines.
 
 | Component | Status |
 |---|---|
 | Indexed addressing modes | ✅ decoded, evaluated, tested |
 | Registers and CC | ✅ |
-| 6809 instruction set | 🚧 8-bit ALU, branches, stack and subroutines (138 opcodes) |
+| 6809 instruction set | 🚧 8-bit ALU, branches, stack, subroutines and the 16-bit block (205 opcodes) |
 | Multi-page opcode decoding | ✅ all three pages |
 | Interrupts | 🚧 `SWI`/`RTI` done; no hardware lines yet |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
@@ -61,7 +63,10 @@ and `alu::sub8` take values and return values; their unit tests re-derive every
 flag from its definition (does the exact result fit in an `i8`? did the unsigned
 sum exceed 255?) and compare over all 131072 input combinations. The fast
 implementation is opaque; the reference is obviously correct; agreement over the
-whole space is the proof.
+whole space is the proof. The 16-bit pair cannot be swept exhaustively — 2³²
+pairs is too many — so it is swept structurally instead: every one of the 65536
+operand values against the nine where the sign and carry boundaries live, both
+ways round, plus those nine against each other. Deterministic, no PRNG.
 
 **Everything counts its cycles from the start**, even though the main loop does
 nothing with them yet. TO7 sound comes out of a 1-bit DAC toggled by hand by the

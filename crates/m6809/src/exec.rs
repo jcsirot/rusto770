@@ -6,7 +6,7 @@
 //! the typing it would save.
 //!
 //! There are three pages. Page 1 is unprefixed; `$10` escapes to page 2 and
-//! `$11` would escape to page 3, which is empty for now.
+//! `$11` escapes to page 3.
 //!
 //! Cycle accounting has two halves. The base cost comes from
 //! [`OPCODES`][crate::opcodes::OPCODES]; anything an addressing mode adds on
@@ -16,11 +16,12 @@
 // design — so the line-count lint has nothing useful to say about this module.
 #![allow(clippy::too_many_lines)]
 
-use crate::alu::{self, Alu8};
+use crate::alu::{self, Alu8, Alu16};
 use crate::bus::Bus;
 use crate::cpu::{Cpu, CpuState, vectors};
 use crate::flags::Ccr;
-use crate::opcodes::{MemMode, Page, Src8, lookup};
+use crate::indexed::IndexReg;
+use crate::opcodes::{MemMode, Page, Src8, Src16, lookup};
 use crate::stack::{PUSH_ORDER, RegisterSet, StackReg, StackedReg};
 
 /// Something the CPU cannot carry out.
@@ -44,6 +45,32 @@ pub enum Trap {
 enum Reg8 {
     A,
     B,
+}
+
+/// Which 16-bit register an instruction works on.
+///
+/// `D` is in the list even though the CPU has no such register: it is A and B
+/// read together, and [`Cpu::d`] recomposes it. That is why loads and stores
+/// of `D` need a test of their own — nothing else in the machine writes both
+/// accumulators at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reg16 {
+    D,
+    X,
+    Y,
+    U,
+    S,
+}
+
+/// The three operations of the 16-bit ALU block.
+///
+/// There is no `Adc` or `Sbc` here: the 6809 has no `ADCD` and no `SBCD`, so
+/// nothing ever feeds a carry into 16-bit arithmetic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Alu16Op {
+    Add,
+    Sub,
+    Cmp,
 }
 
 /// The nine operations of the 8-bit ALU block.
@@ -285,6 +312,53 @@ impl Cpu {
             0xEB => self.alu8(bus, Src8::Indexed, Reg8::B, AluOp::Add),
             0xFB => self.alu8(bus, Src8::Extended, Reg8::B, AluOp::Add),
 
+            0x83 => self.alu16(bus, Src16::Immediate, Reg16::D, Alu16Op::Sub),
+            0x93 => self.alu16(bus, Src16::Direct, Reg16::D, Alu16Op::Sub),
+            0xA3 => self.alu16(bus, Src16::Indexed, Reg16::D, Alu16Op::Sub),
+            0xB3 => self.alu16(bus, Src16::Extended, Reg16::D, Alu16Op::Sub),
+
+            0xC3 => self.alu16(bus, Src16::Immediate, Reg16::D, Alu16Op::Add),
+            0xD3 => self.alu16(bus, Src16::Direct, Reg16::D, Alu16Op::Add),
+            0xE3 => self.alu16(bus, Src16::Indexed, Reg16::D, Alu16Op::Add),
+            0xF3 => self.alu16(bus, Src16::Extended, Reg16::D, Alu16Op::Add),
+
+            0x8C => self.alu16(bus, Src16::Immediate, Reg16::X, Alu16Op::Cmp),
+            0x9C => self.alu16(bus, Src16::Direct, Reg16::X, Alu16Op::Cmp),
+            0xAC => self.alu16(bus, Src16::Indexed, Reg16::X, Alu16Op::Cmp),
+            0xBC => self.alu16(bus, Src16::Extended, Reg16::X, Alu16Op::Cmp),
+
+            0x8E => self.ld16(bus, Src16::Immediate, Reg16::X),
+            0x9E => self.ld16(bus, Src16::Direct, Reg16::X),
+            0xAE => self.ld16(bus, Src16::Indexed, Reg16::X),
+            0xBE => self.ld16(bus, Src16::Extended, Reg16::X),
+
+            0x9F => self.st16(bus, MemMode::Direct, Reg16::X),
+            0xAF => self.st16(bus, MemMode::Indexed, Reg16::X),
+            0xBF => self.st16(bus, MemMode::Extended, Reg16::X),
+
+            0xCC => self.ld16(bus, Src16::Immediate, Reg16::D),
+            0xDC => self.ld16(bus, Src16::Direct, Reg16::D),
+            0xEC => self.ld16(bus, Src16::Indexed, Reg16::D),
+            0xFC => self.ld16(bus, Src16::Extended, Reg16::D),
+
+            0xDD => self.st16(bus, MemMode::Direct, Reg16::D),
+            0xED => self.st16(bus, MemMode::Indexed, Reg16::D),
+            0xFD => self.st16(bus, MemMode::Extended, Reg16::D),
+
+            0xCE => self.ld16(bus, Src16::Immediate, Reg16::U),
+            0xDE => self.ld16(bus, Src16::Direct, Reg16::U),
+            0xEE => self.ld16(bus, Src16::Indexed, Reg16::U),
+            0xFE => self.ld16(bus, Src16::Extended, Reg16::U),
+
+            0xDF => self.st16(bus, MemMode::Direct, Reg16::U),
+            0xEF => self.st16(bus, MemMode::Indexed, Reg16::U),
+            0xFF => self.st16(bus, MemMode::Extended, Reg16::U),
+
+            0x30 => self.lea(bus, IndexReg::X),
+            0x31 => self.lea(bus, IndexReg::Y),
+            0x32 => self.lea(bus, IndexReg::S),
+            0x33 => self.lea(bus, IndexReg::U),
+
             _ => {
                 return Err(Trap::IllegalOpcode {
                     page: Page::One,
@@ -321,6 +395,39 @@ impl Cpu {
             // alone, so a handler can use them without locking itself out.
             0x3F => self.software_interrupt(bus, vectors::SWI2, false),
 
+            0x83 => self.alu16(bus, Src16::Immediate, Reg16::D, Alu16Op::Cmp),
+            0x93 => self.alu16(bus, Src16::Direct, Reg16::D, Alu16Op::Cmp),
+            0xA3 => self.alu16(bus, Src16::Indexed, Reg16::D, Alu16Op::Cmp),
+            0xB3 => self.alu16(bus, Src16::Extended, Reg16::D, Alu16Op::Cmp),
+
+            0x8C => self.alu16(bus, Src16::Immediate, Reg16::Y, Alu16Op::Cmp),
+            0x9C => self.alu16(bus, Src16::Direct, Reg16::Y, Alu16Op::Cmp),
+            0xAC => self.alu16(bus, Src16::Indexed, Reg16::Y, Alu16Op::Cmp),
+            0xBC => self.alu16(bus, Src16::Extended, Reg16::Y, Alu16Op::Cmp),
+
+            0x8E => self.ld16(bus, Src16::Immediate, Reg16::Y),
+            0x9E => self.ld16(bus, Src16::Direct, Reg16::Y),
+            0xAE => self.ld16(bus, Src16::Indexed, Reg16::Y),
+            0xBE => self.ld16(bus, Src16::Extended, Reg16::Y),
+
+            0x9F => self.st16(bus, MemMode::Direct, Reg16::Y),
+            0xAF => self.st16(bus, MemMode::Indexed, Reg16::Y),
+            0xBF => self.st16(bus, MemMode::Extended, Reg16::Y),
+
+            // TODO(group E): on real silicon, loading S releases the NMI
+            // inhibit that RESET sets — the CPU refuses NMI until the stack
+            // pointer has been loaded once, so an early NMI cannot push into
+            // nothing. There is no NMI line yet, so there is nothing to
+            // release.
+            0xCE => self.ld16(bus, Src16::Immediate, Reg16::S),
+            0xDE => self.ld16(bus, Src16::Direct, Reg16::S),
+            0xEE => self.ld16(bus, Src16::Indexed, Reg16::S),
+            0xFE => self.ld16(bus, Src16::Extended, Reg16::S),
+
+            0xDF => self.st16(bus, MemMode::Direct, Reg16::S),
+            0xEF => self.st16(bus, MemMode::Indexed, Reg16::S),
+            0xFF => self.st16(bus, MemMode::Extended, Reg16::S),
+
             _ => {
                 return Err(Trap::IllegalOpcode {
                     page: Page::Two,
@@ -338,6 +445,16 @@ impl Cpu {
 
         match opcode {
             0x3F => self.software_interrupt(bus, vectors::SWI3, false),
+
+            0x83 => self.alu16(bus, Src16::Immediate, Reg16::U, Alu16Op::Cmp),
+            0x93 => self.alu16(bus, Src16::Direct, Reg16::U, Alu16Op::Cmp),
+            0xA3 => self.alu16(bus, Src16::Indexed, Reg16::U, Alu16Op::Cmp),
+            0xB3 => self.alu16(bus, Src16::Extended, Reg16::U, Alu16Op::Cmp),
+
+            0x8C => self.alu16(bus, Src16::Immediate, Reg16::S, Alu16Op::Cmp),
+            0x9C => self.alu16(bus, Src16::Direct, Reg16::S, Alu16Op::Cmp),
+            0xAC => self.alu16(bus, Src16::Indexed, Reg16::S, Alu16Op::Cmp),
+            0xBC => self.alu16(bus, Src16::Extended, Reg16::S, Alu16Op::Cmp),
 
             _ => {
                 return Err(Trap::IllegalOpcode {
@@ -391,6 +508,86 @@ impl Cpu {
         if !op.discards_result() {
             self.set_reg8(reg, result.value);
         }
+    }
+
+    // ------------------------------------------------------- the 16-bit block
+
+    /// `LDD`, `LDX`, `LDY`, `LDU` and `LDS`.
+    ///
+    /// The 8-bit rule one bit higher: N from bit 15, Z from the whole word,
+    /// V cleared, C and H untouched.
+    fn ld16<B: Bus>(&mut self, bus: &mut B, src: Src16, reg: Reg16) {
+        let value = self.read_src16(bus, src);
+        self.set_nz16_clear_v(value);
+        self.set_reg16(reg, value);
+    }
+
+    /// `STD`, `STX`, `STY`, `STU` and `STS`.
+    ///
+    /// Takes a [`MemMode`] for the same reason [`Cpu::st8`] does: there is no
+    /// immediate store, `$8F` and `$CF` are not `STX` and `STU`, and the type
+    /// makes writing one impossible.
+    ///
+    /// The register is read **before** the effective address is computed, the
+    /// same order [`Cpu::st8`] uses. It only ever shows in a store whose own
+    /// index register is the one being stored — `STX ,X+` writes the X from
+    /// before the bump, not after. Neither the datasheet nor the
+    /// undocumented-behaviour notes say which the silicon does, so this is a
+    /// choice and not a finding; see the open questions in `CLAUDE.md`. The
+    /// address itself is unambiguous either way: post-increment addresses
+    /// from before the bump.
+    fn st16<B: Bus>(&mut self, bus: &mut B, mode: MemMode, reg: Reg16) {
+        let value = self.reg16(reg);
+        let addr = self.ea_mem(bus, mode);
+        self.set_nz16_clear_v(value);
+        bus.write_u16(addr, value);
+    }
+
+    /// `ADDD`, `SUBD`, and the five 16-bit compares.
+    ///
+    /// No half carry anywhere: H is a four-bit notion and this block does not
+    /// define it, so [`Alu16`] has no field to apply.
+    fn alu16<B: Bus>(&mut self, bus: &mut B, src: Src16, reg: Reg16, op: Alu16Op) {
+        let m = self.read_src16(bus, src);
+        let a = self.reg16(reg);
+
+        let result = match op {
+            Alu16Op::Add => alu::add16(a, m),
+            Alu16Op::Sub | Alu16Op::Cmp => alu::sub16(a, m),
+        };
+
+        self.apply_alu16(result);
+        if op != Alu16Op::Cmp {
+            self.set_reg16(reg, result.value);
+        }
+    }
+
+    /// `LEAX`, `LEAY`, `LEAS` and `LEAU`.
+    ///
+    /// Computes an effective address and puts it in the register, instead of
+    /// loading from it. It is the same [`Cpu::ea_indexed`] every other indexed
+    /// instruction uses, which has two consequences worth knowing:
+    ///
+    /// * the indirect forms work — `LEAX [,X]` loads the address *found*
+    ///   through the pointer, because evaluation already dereferences it;
+    /// * the auto-increment side effects still happen, and are then
+    ///   overwritten. `LEAX ,X+` evaluates to the old X, bumps X by one, then
+    ///   assigns the evaluated address back into X — so X ends where it
+    ///   started. That is what the silicon does, not an accident of ordering.
+    ///
+    /// The flags are the trap in this group, and the reason the rule lives
+    /// here rather than at the four call sites. `LEAX` and `LEAY` set **Z
+    /// only**, from the computed address; `LEAS` and `LEAU` set **nothing at
+    /// all**. It is deliberate: `LEAX -1,X` followed by `BNE` is the idiomatic
+    /// counting loop, so `LEAX` must set Z, while `LEAS` exists to move the
+    /// stack pointer between a comparison and its branch, so it must disturb
+    /// nothing.
+    fn lea<B: Bus>(&mut self, bus: &mut B, reg: IndexReg) {
+        let addr = self.ea_indexed(bus);
+        if matches!(reg, IndexReg::X | IndexReg::Y) {
+            self.cc.set_to(Ccr::Z, addr == 0);
+        }
+        self.set_index_reg(reg, addr);
     }
 
     // --------------------------------------------------- jumps and subroutines
@@ -690,6 +887,18 @@ impl Cpu {
         }
     }
 
+    /// Copies a 16-bit ALU result's flags into CC.
+    ///
+    /// Every flag it carries is defined, so unlike [`Cpu::apply_alu8`] there is
+    /// nothing optional here. H is absent rather than optional: 16-bit
+    /// arithmetic does not define a half carry, so CC keeps the one it had.
+    const fn apply_alu16(&mut self, r: Alu16) {
+        self.cc.set_to(Ccr::N, r.n);
+        self.cc.set_to(Ccr::Z, r.z);
+        self.cc.set_to(Ccr::V, r.v);
+        self.cc.set_to(Ccr::C, r.c);
+    }
+
     /// Reads an 8-bit operand from wherever the addressing mode says it lives.
     fn read_src8<B: Bus>(&mut self, bus: &mut B, src: Src8) -> u8 {
         match src {
@@ -705,6 +914,28 @@ impl Cpu {
             Src8::Extended => {
                 let addr = self.ea_extended(bus);
                 bus.read(addr)
+            }
+        }
+    }
+
+    /// Reads a 16-bit operand from wherever the addressing mode says it lives.
+    ///
+    /// The only difference from [`Cpu::read_src8`] that matters is the
+    /// immediate form: two bytes off the instruction stream, not one.
+    fn read_src16<B: Bus>(&mut self, bus: &mut B, src: Src16) -> u16 {
+        match src {
+            Src16::Immediate => self.fetch_u16(bus),
+            Src16::Direct => {
+                let addr = self.ea_direct(bus);
+                bus.read_u16(addr)
+            }
+            Src16::Indexed => {
+                let addr = self.ea_indexed(bus);
+                bus.read_u16(addr)
+            }
+            Src16::Extended => {
+                let addr = self.ea_extended(bus);
+                bus.read_u16(addr)
             }
         }
     }
@@ -732,10 +963,38 @@ impl Cpu {
         }
     }
 
+    const fn reg16(&self, reg: Reg16) -> u16 {
+        match reg {
+            Reg16::D => self.d(),
+            Reg16::X => self.x,
+            Reg16::Y => self.y,
+            Reg16::U => self.u,
+            Reg16::S => self.s,
+        }
+    }
+
+    const fn set_reg16(&mut self, reg: Reg16, value: u16) {
+        match reg {
+            Reg16::D => self.set_d(value),
+            Reg16::X => self.x = value,
+            Reg16::Y => self.y = value,
+            Reg16::U => self.u = value,
+            Reg16::S => self.s = value,
+        }
+    }
+
     /// The flag rule shared by every 8-bit load, store and transfer: N and Z
     /// from the value, V cleared, C and H untouched.
     const fn set_nz8_clear_v(&mut self, value: u8) {
         self.cc.set_to(Ccr::N, value & 0x80 != 0);
+        self.cc.set_to(Ccr::Z, value == 0);
+        self.cc.clear(Ccr::V);
+    }
+
+    /// The same rule for the 16-bit loads and stores: N from bit 15, Z from
+    /// the whole word, V cleared, C and H untouched.
+    const fn set_nz16_clear_v(&mut self, value: u16) {
+        self.cc.set_to(Ccr::N, value & 0x8000 != 0);
         self.cc.set_to(Ccr::Z, value == 0);
         self.cc.clear(Ccr::V);
     }

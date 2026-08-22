@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 227 tests today, all must pass
+cargo test --all                              # 269 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -131,6 +131,13 @@ tests are the only safety net. Treat them accordingly.
 - `$8F` (extended mode without indirection) is decoded as `Invalid` but still
   consumes its two operand bytes. Some emulators treat it as a non-indirect
   extended mode. Revisit if a trace diverges there.
+- `STX ,X+` and its kin — a 16-bit store whose indexed postbyte auto-modifies
+  the very register being stored — write the register value from *before* the
+  auto-increment. The address is unambiguous, the data is not: the datasheet
+  gives no cycle-level ordering and the 6809Decoder notes do not cover it. No
+  test asserts it. Settle it against MAME or a real machine before anything
+  depends on it.
+
 - Whether cycle accuracy needs to go finer than instruction-level is not
   settled. The `step() -> cycles` shape keeps both options open; do not add
   anything that closes one off.
