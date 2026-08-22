@@ -265,8 +265,9 @@ done:
 
 #[test]
 fn an_unimplemented_opcode_traps_with_its_own_byte() {
-    let (mut cpu, mut bus) = load_hex(&[0x00]);
-    assert_eq!(cpu.step(&mut bus), Err(illegal(0x00)));
+    // $01 is one of the undocumented holes in the read-modify-write block.
+    let (mut cpu, mut bus) = load_hex(&[0x01]);
+    assert_eq!(cpu.step(&mut bus), Err(illegal(0x01)));
     // PC has already moved past the opcode: the trap is a report, not a rewind.
     assert_eq!(cpu.pc, 0x1001);
 }
@@ -276,14 +277,14 @@ fn an_unimplemented_opcode_names_the_page_it_came_from() {
     // The same byte means three different things depending on the prefix, so
     // a trap that only reported the byte would be ambiguous.
     for (program, page) in [
-        (&[0x00u8, 0x00][..], Page::One),
-        (&[0x10, 0x00][..], Page::Two),
-        (&[0x11, 0x00][..], Page::Three),
+        (&[0x01u8, 0x00][..], Page::One),
+        (&[0x10, 0x01][..], Page::Two),
+        (&[0x11, 0x01][..], Page::Three),
     ] {
         let (mut cpu, mut bus) = load_hex(program);
         assert_eq!(
             cpu.step(&mut bus),
-            Err(Trap::IllegalOpcode { page, opcode: 0x00 }),
+            Err(Trap::IllegalOpcode { page, opcode: 0x01 }),
             "program {program:02X?}"
         );
     }

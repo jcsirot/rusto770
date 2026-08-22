@@ -127,15 +127,15 @@ fn an_instruction_is_exactly_as_long_as_its_mode_says() {
 
 #[test]
 fn the_coverage_is_not_accidentally_empty() {
-    // 205 opcodes across the three pages today. The number is allowed to grow;
+    // 260 opcodes across the three pages today. The number is allowed to grow;
     // what would be a bug is the loops above quietly iterating over nothing.
-    assert!(implemented().len() >= 205, "{}", implemented().len());
+    assert!(implemented().len() >= 260, "{}", implemented().len());
 }
 
 #[test]
 fn an_instruction_the_emulator_lacks_is_an_unknown_mnemonic() {
-    // The reverse lookup is the whole vocabulary: `NEG` is not in the table,
+    // The reverse lookup is the whole vocabulary: `MUL` is not in the table,
     // so the assembler cannot produce bytes that would trap at run time.
-    let error = assemble("neg ,x").unwrap_err();
-    assert_eq!(error.message, "unknown mnemonic `NEG`");
+    let error = assemble("mul").unwrap_err();
+    assert_eq!(error.message, "unknown mnemonic `MUL`");
 }

@@ -4,25 +4,27 @@ A Thomson TO7/70 emulator written in Rust.
 
 ## Status
 
-It moves pointers now. Addressing-mode decoding is complete; the whole
-regular 8-bit block works — `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`, `SUB`,
-`SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four
-addressing modes; every branch, short and long; the whole stack group —
+It shifts, counts and clears now. Addressing-mode decoding is complete; the
+whole regular 8-bit block works — `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`,
+`SUB`, `SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all
+four addressing modes; every branch, short and long; the whole stack group —
 `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`, `RTI`,
-`SWI`/`SWI2`/`SWI3`, `CWAI`, `SYNC`; and the whole 16-bit block — `LDD`,
-`LDX`, `LDY`, `LDU`, `LDS` and their stores, `ADDD`, `SUBD`, the five
-compares, and `LEAX`/`LEAY`/`LEAS`/`LEAU`. **205 opcodes** across the three
-opcode pages. Everything else traps.
+`SWI`/`SWI2`/`SWI3`, `CWAI`, `SYNC`; the whole 16-bit block — `LDD`, `LDX`,
+`LDY`, `LDU`, `LDS` and their stores, `ADDD`, `SUBD`, the five compares, and
+`LEAX`/`LEAY`/`LEAS`/`LEAU`; and the whole read-modify-write block — `NEG`,
+`COM`, `LSR`, `ROR`, `ASR`, `ASL`, `ROL`, `DEC`, `INC`, `TST` and `CLR`, on
+either accumulator and on memory. **260 opcodes** across the three opcode
+pages. Everything else traps.
 
-Still missing: the read-modify-write block (`NEG`, `INC`, `ROL`…), the
-register transfers (`TFR`, `EXG`, `MUL`, `DAA`) and the hardware interrupt
+Still missing: the register transfers and the odds and ends (`TFR`, `EXG`,
+`MUL`, `DAA`, `SEX`, `ABX`, `ANDCC`, `ORCC`), and the hardware interrupt
 lines.
 
 | Component | Status |
 |---|---|
 | Indexed addressing modes | ✅ decoded, evaluated, tested |
 | Registers and CC | ✅ |
-| 6809 instruction set | 🚧 8-bit ALU, branches, stack, subroutines and the 16-bit block (205 opcodes) |
+| 6809 instruction set | 🚧 everything but the register transfers (260 opcodes) |
 | Multi-page opcode decoding | ✅ all three pages |
 | Interrupts | 🚧 `SWI`/`RTI` done; no hardware lines yet |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
@@ -63,10 +65,20 @@ and `alu::sub8` take values and return values; their unit tests re-derive every
 flag from its definition (does the exact result fit in an `i8`? did the unsigned
 sum exceed 255?) and compare over all 131072 input combinations. The fast
 implementation is opaque; the reference is obviously correct; agreement over the
-whole space is the proof. The 16-bit pair cannot be swept exhaustively — 2³²
-pairs is too many — so it is swept structurally instead: every one of the 65536
-operand values against the nine where the sign and carry boundaries live, both
-ways round, plus those nine against each other. Deterministic, no PRNG.
+whole space is the proof. The eleven read-modify-write operations get the same
+treatment for free, being functions of a single byte. The 16-bit pair cannot be
+swept exhaustively — 2³² pairs is too many — so it is swept structurally
+instead: every one of the 65536 operand values against the nine where the sign
+and carry boundaries live, both ways round, plus those nine against each other.
+Deterministic, no PRNG.
+
+**Some instructions are defined by an access, not by a result.** `CLR` on
+memory *reads* the location before overwriting it, and on a TO7/70 that read is
+what acknowledges a PIA interrupt — which is why `Bus::read` takes `&mut self`.
+An emulator that treats `CLR` as a pure write passes every value-based test
+there is and then hangs on real software. `tests/common`'s `TracingBus` records
+the sequence of accesses so the tests can assert it; the interrupt vector
+fetches will need the same evidence.
 
 **Everything counts its cycles from the start**, even though the main loop does
 nothing with them yet. TO7 sound comes out of a 1-bit DAC toggled by hand by the

@@ -64,6 +64,39 @@ pub enum Mnemonic {
     Leay,
     Leas,
     Leau,
+    Neg,
+    Nega,
+    Negb,
+    Com,
+    Coma,
+    Comb,
+    Lsr,
+    Lsra,
+    Lsrb,
+    Ror,
+    Rora,
+    Rorb,
+    Asr,
+    Asra,
+    Asrb,
+    Asl,
+    Asla,
+    Aslb,
+    Rol,
+    Rola,
+    Rolb,
+    Dec,
+    Deca,
+    Decb,
+    Inc,
+    Inca,
+    Incb,
+    Tst,
+    Tsta,
+    Tstb,
+    Clr,
+    Clra,
+    Clrb,
     Bra,
     Brn,
     Bhi,
@@ -171,6 +204,39 @@ impl Mnemonic {
             Self::Leay => Some("LEAY"),
             Self::Leas => Some("LEAS"),
             Self::Leau => Some("LEAU"),
+            Self::Neg => Some("NEG"),
+            Self::Nega => Some("NEGA"),
+            Self::Negb => Some("NEGB"),
+            Self::Com => Some("COM"),
+            Self::Coma => Some("COMA"),
+            Self::Comb => Some("COMB"),
+            Self::Lsr => Some("LSR"),
+            Self::Lsra => Some("LSRA"),
+            Self::Lsrb => Some("LSRB"),
+            Self::Ror => Some("ROR"),
+            Self::Rora => Some("RORA"),
+            Self::Rorb => Some("RORB"),
+            Self::Asr => Some("ASR"),
+            Self::Asra => Some("ASRA"),
+            Self::Asrb => Some("ASRB"),
+            Self::Asl => Some("ASL"),
+            Self::Asla => Some("ASLA"),
+            Self::Aslb => Some("ASLB"),
+            Self::Rol => Some("ROL"),
+            Self::Rola => Some("ROLA"),
+            Self::Rolb => Some("ROLB"),
+            Self::Dec => Some("DEC"),
+            Self::Deca => Some("DECA"),
+            Self::Decb => Some("DECB"),
+            Self::Inc => Some("INC"),
+            Self::Inca => Some("INCA"),
+            Self::Incb => Some("INCB"),
+            Self::Tst => Some("TST"),
+            Self::Tsta => Some("TSTA"),
+            Self::Tstb => Some("TSTB"),
+            Self::Clr => Some("CLR"),
+            Self::Clra => Some("CLRA"),
+            Self::Clrb => Some("CLRB"),
             Self::Bra => Some("BRA"),
             Self::Brn => Some("BRN"),
             Self::Bhi => Some("BHI"),
@@ -416,6 +482,13 @@ const fn build_page1() -> [OpInfo; 256] {
         Pshs, Pshu, Puls, Pulu, Rti, Rts, Sbca, Sbcb, Sta, Stb, Std, Stu, Stx, Suba, Subb, Subd,
         Swi, Sync,
     };
+    // The read-modify-write block, kept in its own `use` so the list above
+    // stays the one that was there before it arrived.
+    use Mnemonic::{
+        Asl, Asla, Aslb, Asr, Asra, Asrb, Clr, Clra, Clrb, Com, Coma, Comb, Dec, Deca, Decb, Inc,
+        Inca, Incb, Lsr, Lsra, Lsrb, Neg, Nega, Negb, Rol, Rola, Rolb, Ror, Rora, Rorb, Tst, Tsta,
+        Tstb,
+    };
 
     let mut t = [OpInfo::ILLEGAL; 256];
 
@@ -652,6 +725,87 @@ const fn build_page1() -> [OpInfo; 256] {
     t[0xEF] = OpInfo::new(Stu, Indexed, 5);
     t[0xFF] = OpInfo::new(Stu, Extended, 6);
 
+    // The read-modify-write block. Eleven operations, five forms each, and
+    // the map is uniform: the low nibble picks the operation and the high
+    // nibble the form -- $0x direct, $4x on A, $5x on B, $6x indexed,
+    // $7x extended -- so every row below is one operation read downwards.
+    // $xE is JMP, and $x1, $x2, $x5 and $xB are undocumented.
+    // NEG
+    t[0x00] = OpInfo::new(Neg, Direct, 6);
+    t[0x40] = OpInfo::new(Nega, Inherent, 2);
+    t[0x50] = OpInfo::new(Negb, Inherent, 2);
+    t[0x60] = OpInfo::new(Neg, Indexed, 6);
+    t[0x70] = OpInfo::new(Neg, Extended, 7);
+
+    // COM
+    t[0x03] = OpInfo::new(Com, Direct, 6);
+    t[0x43] = OpInfo::new(Coma, Inherent, 2);
+    t[0x53] = OpInfo::new(Comb, Inherent, 2);
+    t[0x63] = OpInfo::new(Com, Indexed, 6);
+    t[0x73] = OpInfo::new(Com, Extended, 7);
+
+    // LSR
+    t[0x04] = OpInfo::new(Lsr, Direct, 6);
+    t[0x44] = OpInfo::new(Lsra, Inherent, 2);
+    t[0x54] = OpInfo::new(Lsrb, Inherent, 2);
+    t[0x64] = OpInfo::new(Lsr, Indexed, 6);
+    t[0x74] = OpInfo::new(Lsr, Extended, 7);
+
+    // ROR
+    t[0x06] = OpInfo::new(Ror, Direct, 6);
+    t[0x46] = OpInfo::new(Rora, Inherent, 2);
+    t[0x56] = OpInfo::new(Rorb, Inherent, 2);
+    t[0x66] = OpInfo::new(Ror, Indexed, 6);
+    t[0x76] = OpInfo::new(Ror, Extended, 7);
+
+    // ASR
+    t[0x07] = OpInfo::new(Asr, Direct, 6);
+    t[0x47] = OpInfo::new(Asra, Inherent, 2);
+    t[0x57] = OpInfo::new(Asrb, Inherent, 2);
+    t[0x67] = OpInfo::new(Asr, Indexed, 6);
+    t[0x77] = OpInfo::new(Asr, Extended, 7);
+
+    // ASL
+    t[0x08] = OpInfo::new(Asl, Direct, 6);
+    t[0x48] = OpInfo::new(Asla, Inherent, 2);
+    t[0x58] = OpInfo::new(Aslb, Inherent, 2);
+    t[0x68] = OpInfo::new(Asl, Indexed, 6);
+    t[0x78] = OpInfo::new(Asl, Extended, 7);
+
+    // ROL
+    t[0x09] = OpInfo::new(Rol, Direct, 6);
+    t[0x49] = OpInfo::new(Rola, Inherent, 2);
+    t[0x59] = OpInfo::new(Rolb, Inherent, 2);
+    t[0x69] = OpInfo::new(Rol, Indexed, 6);
+    t[0x79] = OpInfo::new(Rol, Extended, 7);
+
+    // DEC
+    t[0x0A] = OpInfo::new(Dec, Direct, 6);
+    t[0x4A] = OpInfo::new(Deca, Inherent, 2);
+    t[0x5A] = OpInfo::new(Decb, Inherent, 2);
+    t[0x6A] = OpInfo::new(Dec, Indexed, 6);
+    t[0x7A] = OpInfo::new(Dec, Extended, 7);
+
+    // INC
+    t[0x0C] = OpInfo::new(Inc, Direct, 6);
+    t[0x4C] = OpInfo::new(Inca, Inherent, 2);
+    t[0x5C] = OpInfo::new(Incb, Inherent, 2);
+    t[0x6C] = OpInfo::new(Inc, Indexed, 6);
+    t[0x7C] = OpInfo::new(Inc, Extended, 7);
+
+    // TST
+    t[0x0D] = OpInfo::new(Tst, Direct, 6);
+    t[0x4D] = OpInfo::new(Tsta, Inherent, 2);
+    t[0x5D] = OpInfo::new(Tstb, Inherent, 2);
+    t[0x6D] = OpInfo::new(Tst, Indexed, 6);
+    t[0x7D] = OpInfo::new(Tst, Extended, 7);
+
+    // CLR
+    t[0x0F] = OpInfo::new(Clr, Direct, 6);
+    t[0x4F] = OpInfo::new(Clra, Inherent, 2);
+    t[0x5F] = OpInfo::new(Clrb, Inherent, 2);
+    t[0x6F] = OpInfo::new(Clr, Indexed, 6);
+    t[0x7F] = OpInfo::new(Clr, Extended, 7);
     // The four LEA. Indexed only -- computing an effective address is the
     // whole instruction, so there is no other mode it could have. 4 cycles
     // plus whatever the postbyte costs.
@@ -814,10 +968,79 @@ mod tests {
 
     #[test]
     fn unimplemented_opcodes_are_illegal() {
-        // $00 is NEG direct, from a group that is not written yet; $CF would
-        // be "STU immediate" and belongs to no group at all.
-        assert!(!OPCODES[0x00].is_implemented());
+        // $3D is MUL, from the one group still to be written; $01 and $CF
+        // belong to no group at all — one is an undocumented hole in the
+        // read-modify-write block, the other would be "STU immediate".
+        assert!(!OPCODES[0x3D].is_implemented());
+        assert!(!OPCODES[0x01].is_implemented());
         assert!(!OPCODES[0xCF].is_implemented());
+    }
+
+    #[test]
+    fn the_read_modify_write_block_is_uniform() {
+        // The unusual thing about this block is that it has no exceptions:
+        // eleven operations, five forms each, the same five cycle counts and
+        // the same five addressing modes every time. One loop over the eleven
+        // low nibbles therefore checks all 55 entries, and catches a
+        // transcription slip anywhere in them.
+        let forms = [
+            (0x00u8, AddrMode::Direct, 6u8),
+            (0x40, AddrMode::Inherent, 2),
+            (0x50, AddrMode::Inherent, 2),
+            (0x60, AddrMode::Indexed, 6),
+            (0x70, AddrMode::Extended, 7),
+        ];
+        for low in [0x0u8, 0x3, 0x4, 0x6, 0x7, 0x8, 0x9, 0xA, 0xC, 0xD, 0xF] {
+            for (high, mode, cycles) in forms {
+                let opcode = high | low;
+                let info = OPCODES[opcode as usize];
+                assert!(info.is_implemented(), "opcode {opcode:#04X} is missing");
+                assert_eq!(info.mode, mode, "opcode {opcode:#04X}");
+                assert_eq!(info.cycles, cycles, "opcode {opcode:#04X}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_holes_in_the_read_modify_write_block_stay_illegal() {
+        // $x1, $x2, $x5 and $xB are undocumented; $xE is JMP, which is a real
+        // instruction but not part of this block.
+        for low in [0x1u8, 0x2, 0x5, 0xB] {
+            for high in [0x00u8, 0x40, 0x50, 0x60, 0x70] {
+                let opcode = high | low;
+                assert!(
+                    !OPCODES[opcode as usize].is_implemented(),
+                    "opcode {opcode:#04X} is undocumented and must stay illegal"
+                );
+            }
+        }
+        // $4E and $5E clear an accumulator on real silicon while leaving C
+        // alone — a different instruction from CLRA/CLRB at $4F/$5F, and one
+        // we do not implement.
+        assert!(!OPCODES[0x4E].is_implemented());
+        assert!(!OPCODES[0x5E].is_implemented());
+        assert_eq!(OPCODES[0x4F].mnemonic, Mnemonic::Clra);
+        assert_eq!(OPCODES[0x5F].mnemonic, Mnemonic::Clrb);
+        // And $xE is JMP, from the subroutine group.
+        assert_eq!(OPCODES[0x0E].mnemonic, Mnemonic::Jmp);
+        assert_eq!(OPCODES[0x6E].mnemonic, Mnemonic::Jmp);
+        assert_eq!(OPCODES[0x7E].mnemonic, Mnemonic::Jmp);
+    }
+
+    #[test]
+    fn the_b_form_of_a_read_modify_write_sits_0x10_above_the_a_form() {
+        // The same property the 8-bit block has between $8x and $Cx, at a
+        // smaller stride: $50 is NEGB to $40's NEGA.
+        for low in [0x0u8, 0x3, 0x4, 0x6, 0x7, 0x8, 0x9, 0xA, 0xC, 0xD, 0xF] {
+            let a = OPCODES[(0x40 | low) as usize];
+            let b = OPCODES[(0x50 | low) as usize];
+            assert_eq!(a.mode, b.mode, "low nibble {low:#X}");
+            assert_eq!(a.cycles, b.cycles, "low nibble {low:#X}");
+            // The spellings differ by exactly their last letter.
+            let (a_name, b_name) = (a.mnemonic.name().unwrap(), b.mnemonic.name().unwrap());
+            assert_eq!(&a_name[..a_name.len() - 1], &b_name[..b_name.len() - 1]);
+            assert!(a_name.ends_with('A') && b_name.ends_with('B'));
+        }
     }
 
     #[test]

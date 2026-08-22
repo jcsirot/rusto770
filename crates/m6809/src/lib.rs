@@ -25,7 +25,9 @@
 //! `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`, `RTI`,
 //! `SWI`/`SWI2`/`SWI3`, `CWAI` and `SYNC`; and the whole 16-bit block —
 //! `LDD`/`LDX`/`LDY`/`LDU`/`LDS` and their stores, `ADDD`, `SUBD`, the five
-//! 16-bit compares, and `LEAX`/`LEAY`/`LEAS`/`LEAU`. Everything else traps as
+//! 16-bit compares, and `LEAX`/`LEAY`/`LEAS`/`LEAU`; and the whole
+//! read-modify-write block — `NEG`, `COM`, `LSR`, `ROR`, `ASR`, `ASL`, `ROL`,
+//! `DEC`, `INC`, `TST` and `CLR`. Everything else traps as
 //! [`Trap::IllegalOpcode`].
 //!
 //! The hardware interrupt lines are not implemented yet, so nothing wakes a

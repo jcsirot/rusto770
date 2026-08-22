@@ -91,6 +91,37 @@ enum AluOp {
     Eor,
 }
 
+/// The eleven operations of the read-modify-write block.
+///
+/// `Asl` covers `LSL` too: they are two spellings of one opcode, and a left
+/// shift does not care whether its operand is signed. The codebase already
+/// settled this shape with `BCC`/`BHS` -- the canonical name wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RmwOp {
+    Neg,
+    Com,
+    Lsr,
+    Ror,
+    Asr,
+    Asl,
+    Rol,
+    Dec,
+    Inc,
+    Tst,
+    Clr,
+}
+
+impl RmwOp {
+    /// True for the ten operations that store their result back.
+    ///
+    /// Only `TST` does not, and on memory that is not a nuance: writing a
+    /// value back to an I/O register is not a no-op just because it matches
+    /// what was read.
+    const fn writes_back(self) -> bool {
+        !matches!(self, Self::Tst)
+    }
+}
+
 /// A branch condition, read straight off CC.
 ///
 /// The order matches the low nibble of the short-branch opcodes `$20`-`$2F`,
@@ -354,6 +385,71 @@ impl Cpu {
             0xEF => self.st16(bus, MemMode::Indexed, Reg16::U),
             0xFF => self.st16(bus, MemMode::Extended, Reg16::U),
 
+            0x00 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Neg),
+            0x40 => self.rmw_reg(Reg8::A, RmwOp::Neg),
+            0x50 => self.rmw_reg(Reg8::B, RmwOp::Neg),
+            0x60 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Neg),
+            0x70 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Neg),
+
+            0x03 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Com),
+            0x43 => self.rmw_reg(Reg8::A, RmwOp::Com),
+            0x53 => self.rmw_reg(Reg8::B, RmwOp::Com),
+            0x63 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Com),
+            0x73 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Com),
+
+            0x04 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Lsr),
+            0x44 => self.rmw_reg(Reg8::A, RmwOp::Lsr),
+            0x54 => self.rmw_reg(Reg8::B, RmwOp::Lsr),
+            0x64 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Lsr),
+            0x74 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Lsr),
+
+            0x06 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Ror),
+            0x46 => self.rmw_reg(Reg8::A, RmwOp::Ror),
+            0x56 => self.rmw_reg(Reg8::B, RmwOp::Ror),
+            0x66 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Ror),
+            0x76 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Ror),
+
+            0x07 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Asr),
+            0x47 => self.rmw_reg(Reg8::A, RmwOp::Asr),
+            0x57 => self.rmw_reg(Reg8::B, RmwOp::Asr),
+            0x67 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Asr),
+            0x77 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Asr),
+
+            0x08 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Asl),
+            0x48 => self.rmw_reg(Reg8::A, RmwOp::Asl),
+            0x58 => self.rmw_reg(Reg8::B, RmwOp::Asl),
+            0x68 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Asl),
+            0x78 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Asl),
+
+            0x09 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Rol),
+            0x49 => self.rmw_reg(Reg8::A, RmwOp::Rol),
+            0x59 => self.rmw_reg(Reg8::B, RmwOp::Rol),
+            0x69 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Rol),
+            0x79 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Rol),
+
+            0x0A => self.rmw_mem(bus, MemMode::Direct, RmwOp::Dec),
+            0x4A => self.rmw_reg(Reg8::A, RmwOp::Dec),
+            0x5A => self.rmw_reg(Reg8::B, RmwOp::Dec),
+            0x6A => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Dec),
+            0x7A => self.rmw_mem(bus, MemMode::Extended, RmwOp::Dec),
+
+            0x0C => self.rmw_mem(bus, MemMode::Direct, RmwOp::Inc),
+            0x4C => self.rmw_reg(Reg8::A, RmwOp::Inc),
+            0x5C => self.rmw_reg(Reg8::B, RmwOp::Inc),
+            0x6C => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Inc),
+            0x7C => self.rmw_mem(bus, MemMode::Extended, RmwOp::Inc),
+
+            0x0D => self.rmw_mem(bus, MemMode::Direct, RmwOp::Tst),
+            0x4D => self.rmw_reg(Reg8::A, RmwOp::Tst),
+            0x5D => self.rmw_reg(Reg8::B, RmwOp::Tst),
+            0x6D => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Tst),
+            0x7D => self.rmw_mem(bus, MemMode::Extended, RmwOp::Tst),
+
+            0x0F => self.rmw_mem(bus, MemMode::Direct, RmwOp::Clr),
+            0x4F => self.rmw_reg(Reg8::A, RmwOp::Clr),
+            0x5F => self.rmw_reg(Reg8::B, RmwOp::Clr),
+            0x6F => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Clr),
+            0x7F => self.rmw_mem(bus, MemMode::Extended, RmwOp::Clr),
             0x30 => self.lea(bus, IndexReg::X),
             0x31 => self.lea(bus, IndexReg::Y),
             0x32 => self.lea(bus, IndexReg::S),
@@ -559,6 +655,61 @@ impl Cpu {
         self.apply_alu16(result);
         if op != Alu16Op::Cmp {
             self.set_reg16(reg, result.value);
+        }
+    }
+
+    // --------------------------------------- the read-modify-write block
+
+    /// The inherent forms: `NEGA`, `CLRB`, `RORA` and their kin.
+    fn rmw_reg(&mut self, reg: Reg8, op: RmwOp) {
+        let value = self.reg8(reg);
+        let result = self.rmw(value, op);
+        self.apply_alu8(result);
+        if op.writes_back() {
+            self.set_reg8(reg, result.value);
+        }
+    }
+
+    /// The memory forms, in direct, indexed or extended mode.
+    ///
+    /// **The read always happens, `CLR` included.** `CLR` looks like a pure
+    /// write and is not one: on a TO7/70, reading a PIA register acknowledges
+    /// an interrupt — which is the whole reason [`Bus::read`] takes
+    /// `&mut self` — so a `CLR` aimed at an I/O register performs that
+    /// acknowledgement, and a program built around it hangs if the read is
+    /// optimised away. `TST` is the mirror case: it reads and does not write.
+    ///
+    /// Nothing in this file can enforce that, so `tests/common`'s
+    /// `TracingBus` records the accesses and the tests assert the sequence.
+    fn rmw_mem<B: Bus>(&mut self, bus: &mut B, mode: MemMode, op: RmwOp) {
+        let addr = self.ea_mem(bus, mode);
+        let value = bus.read(addr);
+        let result = self.rmw(value, op);
+        self.apply_alu8(result);
+        if op.writes_back() {
+            bus.write(addr, result.value);
+        }
+    }
+
+    /// Applies one read-modify-write operation to a value.
+    ///
+    /// `CLR` ignores what it is given, which is exactly why the read that
+    /// produced it has to happen in the caller rather than here.
+    const fn rmw(&self, value: u8, op: RmwOp) -> Alu8 {
+        let carry = self.cc.carry();
+
+        match op {
+            RmwOp::Neg => alu::neg8(value),
+            RmwOp::Com => alu::com8(value),
+            RmwOp::Lsr => alu::lsr8(value),
+            RmwOp::Ror => alu::ror8(value, carry),
+            RmwOp::Asr => alu::asr8(value),
+            RmwOp::Asl => alu::asl8(value),
+            RmwOp::Rol => alu::rol8(value, carry),
+            RmwOp::Dec => alu::dec8(value),
+            RmwOp::Inc => alu::inc8(value),
+            RmwOp::Tst => alu::tst8(value),
+            RmwOp::Clr => alu::clr8(),
         }
     }
 
@@ -881,7 +1032,9 @@ impl Cpu {
         }
         self.cc.set_to(Ccr::N, r.n);
         self.cc.set_to(Ccr::Z, r.z);
-        self.cc.set_to(Ccr::V, r.v);
+        if let Some(v) = r.v {
+            self.cc.set_to(Ccr::V, v);
+        }
         if let Some(c) = r.c {
             self.cc.set_to(Ccr::C, c);
         }

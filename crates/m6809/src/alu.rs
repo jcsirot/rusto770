@@ -40,8 +40,8 @@ pub struct Alu8 {
     pub n: bool,
     /// Zero.
     pub z: bool,
-    /// Signed overflow.
-    pub v: bool,
+    /// Signed overflow. The three right shifts leave it alone.
+    pub v: Option<bool>,
     /// Carry out, or borrow for subtraction. The logic operations leave it
     /// alone.
     pub c: Option<bool>,
@@ -65,7 +65,7 @@ pub const fn add8(a: u8, m: u8, carry_in: bool) -> Alu8 {
         z: value == 0,
         // Signed overflow: both operands had the same sign and the result has
         // the other one. Adding numbers of opposite signs can never overflow.
-        v: ((a ^ value) & (m ^ value) & 0x80) != 0,
+        v: Some(((a ^ value) & (m ^ value) & 0x80) != 0),
         c: Some(sum > 0xFF),
     }
 }
@@ -87,7 +87,7 @@ pub const fn sub8(a: u8, m: u8, borrow_in: bool) -> Alu8 {
         z: value == 0,
         // Signed overflow: the operands differed in sign and the result took
         // the sign of the subtrahend.
-        v: ((a ^ m) & (a ^ value) & 0x80) != 0,
+        v: Some(((a ^ m) & (a ^ value) & 0x80) != 0),
         // Borrow, not its complement.
         c: Some((a as u16) < m as u16 + borrow),
     }
@@ -119,8 +119,218 @@ const fn logic8(value: u8) -> Alu8 {
         h: None,
         n: value & 0x80 != 0,
         z: value == 0,
-        v: false,
+        v: Some(false),
         c: None,
+    }
+}
+
+// The read-modify-write block: NEG, COM, LSR, ROR, ASR, ASL, ROL, DEC, INC,
+// TST and CLR. Each is a function of one byte -- plus the incoming carry for
+// the two rotates -- which is what makes the whole group testable over its
+// entire input space.
+//
+// What the datasheet says about V: LSR, ROR and ASR leave it **unaffected**.
+// Worth stating, because the 6800 computed it as `N XOR C` for these and
+// secondary sources still repeat that. The M6809 Programming Manual, Appendix
+// A, says "V - Not affected" for all three, and the 6809Decoder notes list no
+// divergence from the datasheet here. ASL and ROL do define it, as bit 7 XOR
+// bit 6 of the operand.
+//
+// And about H: nothing in this block touches it. The datasheet calls it
+// undefined after NEG, ASL and ASR, and unaffected everywhere else; the
+// silicon leaves it alone in every case, which is the same choice `sub8`
+// already makes.
+
+/// `0 − M` — the core of `NEG`, `NEGA` and `NEGB`.
+///
+/// C is the borrow out of `0 − M`, so it is set for every operand but `$00`.
+/// V marks the one value that cannot be negated: `$80`.
+#[must_use]
+pub const fn neg8(m: u8) -> Alu8 {
+    let value = 0u8.wrapping_sub(m);
+
+    Alu8 {
+        value,
+        h: None,
+        n: value & 0x80 != 0,
+        z: value == 0,
+        v: Some(m == 0x80),
+        c: Some(m != 0),
+    }
+}
+
+/// `!M` — the core of `COM`, `COMA` and `COMB`.
+///
+/// C is **always set**, and nothing computes it. The 6800 defined `COM` as
+/// `$FF − M`, which always borrows; the 6809 kept the flag for compatibility
+/// even though it no longer subtracts.
+#[must_use]
+pub const fn com8(m: u8) -> Alu8 {
+    let value = !m;
+
+    Alu8 {
+        value,
+        h: None,
+        n: value & 0x80 != 0,
+        z: value == 0,
+        v: Some(false),
+        c: Some(true),
+    }
+}
+
+/// `M >> 1`, zero in at the top — the core of `LSR`, `LSRA` and `LSRB`.
+///
+/// N is always cleared: bit 7 of the result is the zero shifted in.
+#[must_use]
+pub const fn lsr8(m: u8) -> Alu8 {
+    let value = m >> 1;
+
+    Alu8 {
+        value,
+        h: None,
+        n: false,
+        z: value == 0,
+        v: None,
+        c: Some(m & 0x01 != 0),
+    }
+}
+
+/// `M >> 1`, sign preserved — the core of `ASR`, `ASRA` and `ASRB`.
+#[must_use]
+pub const fn asr8(m: u8) -> Alu8 {
+    let value = ((m as i8) >> 1) as u8;
+
+    Alu8 {
+        value,
+        h: None,
+        n: value & 0x80 != 0,
+        z: value == 0,
+        v: None,
+        c: Some(m & 0x01 != 0),
+    }
+}
+
+/// `M >> 1` through the carry — the core of `ROR`, `RORA` and `RORB`.
+#[must_use]
+pub const fn ror8(m: u8, carry_in: bool) -> Alu8 {
+    let value = (m >> 1) | ((carry_in as u8) << 7);
+
+    Alu8 {
+        value,
+        h: None,
+        n: value & 0x80 != 0,
+        z: value == 0,
+        v: None,
+        c: Some(m & 0x01 != 0),
+    }
+}
+
+/// `M << 1`, zero in at the bottom — the core of `ASL`, `ASLA` and `ASLB`.
+///
+/// `LSL` is the same instruction under another name: a left shift does not
+/// care whether its operand is signed.
+#[must_use]
+pub const fn asl8(m: u8) -> Alu8 {
+    let value = m << 1;
+
+    Alu8 {
+        value,
+        h: None,
+        n: value & 0x80 != 0,
+        z: value == 0,
+        // Bit 7 XOR bit 6 of the operand: the sign is about to change exactly
+        // when those two differ, which is what doubling can overflow on.
+        v: Some((m ^ (m << 1)) & 0x80 != 0),
+        c: Some(m & 0x80 != 0),
+    }
+}
+
+/// `M << 1` through the carry — the core of `ROL`, `ROLA` and `ROLB`.
+#[must_use]
+pub const fn rol8(m: u8, carry_in: bool) -> Alu8 {
+    let value = (m << 1) | carry_in as u8;
+
+    Alu8 {
+        value,
+        h: None,
+        n: value & 0x80 != 0,
+        z: value == 0,
+        v: Some((m ^ (m << 1)) & 0x80 != 0),
+        c: Some(m & 0x80 != 0),
+    }
+}
+
+/// `M + 1` — the core of `INC`, `INCA` and `INCB`.
+///
+/// C is left alone, which is the whole point: `INC` is usable inside a
+/// multi-byte addition without breaking the carry chain.
+#[must_use]
+pub const fn inc8(m: u8) -> Alu8 {
+    let value = m.wrapping_add(1);
+
+    Alu8 {
+        value,
+        h: None,
+        n: value & 0x80 != 0,
+        z: value == 0,
+        v: Some(m == 0x7F),
+        c: None,
+    }
+}
+
+/// `M − 1` — the core of `DEC`, `DECA` and `DECB`.
+///
+/// Leaves C alone, for the same reason [`inc8`] does.
+#[must_use]
+pub const fn dec8(m: u8) -> Alu8 {
+    let value = m.wrapping_sub(1);
+
+    Alu8 {
+        value,
+        h: None,
+        n: value & 0x80 != 0,
+        z: value == 0,
+        v: Some(m == 0x80),
+        c: None,
+    }
+}
+
+/// `M` — the core of `TST`, `TSTA` and `TSTB`: flags only, value untouched.
+///
+/// The caller must not write the value back. In the memory forms that is not
+/// a detail: a write to an I/O register is not a no-op just because the value
+/// matches.
+#[must_use]
+pub const fn tst8(m: u8) -> Alu8 {
+    Alu8 {
+        value: m,
+        h: None,
+        n: m & 0x80 != 0,
+        z: m == 0,
+        v: Some(false),
+        c: None,
+    }
+}
+
+/// `0` — the core of `CLR`, `CLRA` and `CLRB`.
+///
+/// Takes no operand and yet is not free of one: the memory form still *reads*
+/// the location before overwriting it. That read is the instruction's visible
+/// effect on an I/O register, and it belongs to the caller — see
+/// [`Cpu::rmw_mem`][crate::Cpu].
+///
+/// Clearing C is deliberate. The undocumented `$4E`/`$5E` clear the
+/// accumulator and leave C alone; the documented `CLRA`/`CLRB` at `$4F`/`$5F`
+/// do not, which is what makes the difference between them observable.
+#[must_use]
+pub const fn clr8() -> Alu8 {
+    Alu8 {
+        value: 0,
+        h: None,
+        n: false,
+        z: true,
+        v: Some(false),
+        c: Some(false),
     }
 }
 
@@ -220,7 +430,7 @@ mod tests {
                     assert_eq!(r.c, Some(exact > 0xFF), "C for {a:#04X}+{m:#04X}+{carry}");
                     assert_eq!(
                         r.v,
-                        overflow_add(a, m, carry),
+                        Some(overflow_add(a, m, carry)),
                         "V for {a:#04X}+{m:#04X}+{carry}"
                     );
                     assert_eq!(
@@ -249,7 +459,7 @@ mod tests {
                     assert_eq!(r.c, Some(exact < 0), "C for {a:#04X}-{m:#04X}-{borrow}");
                     assert_eq!(
                         r.v,
-                        overflow_sub(a, m, borrow),
+                        Some(overflow_sub(a, m, borrow)),
                         "V for {a:#04X}-{m:#04X}-{borrow}"
                     );
                     assert_eq!(r.h, None, "H must be left alone by subtraction");
@@ -267,7 +477,7 @@ mod tests {
                 for r in [and8(a, m), or8(a, m), eor8(a, m)] {
                     assert_eq!(r.c, None);
                     assert_eq!(r.h, None);
-                    assert!(!r.v, "the logic operations always clear V");
+                    assert_eq!(r.v, Some(false), "the logic operations always clear V");
                     assert_eq!(r.n, r.value & 0x80 != 0);
                     assert_eq!(r.z, r.value == 0);
                 }
@@ -285,7 +495,7 @@ mod tests {
     fn adding_two_positives_can_overflow_into_negative() {
         let r = add8(0x7F, 0x01, false);
         assert_eq!(r.value, 0x80);
-        assert!(r.v, "127 + 1 does not fit in an i8");
+        assert_eq!(r.v, Some(true), "127 + 1 does not fit in an i8");
         assert!(r.n);
         assert_eq!(r.c, Some(false), "no unsigned carry out of 127 + 1");
     }
@@ -294,7 +504,7 @@ mod tests {
     fn adding_opposite_signs_never_overflows() {
         let r = add8(0x80, 0x7F, false);
         assert_eq!(r.value, 0xFF);
-        assert!(!r.v);
+        assert_eq!(r.v, Some(false));
     }
 
     #[test]
@@ -319,7 +529,7 @@ mod tests {
         assert_eq!(r.value, 0x00);
         assert!(r.z);
         assert_eq!(r.c, Some(false));
-        assert!(!r.v);
+        assert_eq!(r.v, Some(false));
     }
 
     #[test]
@@ -328,6 +538,248 @@ mod tests {
         let r = sub8(0x01, 0x01, true);
         assert_eq!(r.value, 0xFF);
         assert_eq!(r.c, Some(true));
+    }
+
+    // -- the read-modify-write block ---------------------------------------
+    //
+    // Every operation here is a function of one byte, so "the whole input
+    // space" is 256 values, or 512 for the two rotates. Each is checked
+    // against a definition written from the datasheet's words rather than
+    // from the implementation's bit-twiddling.
+
+    /// The flag rule the whole block shares: H is never touched.
+    fn check_leaves_h_alone(r: Alu8, what: &str) {
+        assert_eq!(r.h, None, "{what} must leave H alone");
+    }
+
+    #[test]
+    fn neg8_matches_the_reference_over_the_whole_input_space() {
+        for m in 0..=u8::MAX {
+            let r = neg8(m);
+            assert_eq!(r.value, 0u8.wrapping_sub(m), "NEG {m:#04X}");
+            // The one byte that cannot be negated inside an i8.
+            assert_eq!(
+                r.v,
+                Some((m as i8).checked_neg().is_none()),
+                "V for NEG {m:#04X}"
+            );
+            // C is the borrow out of 0 - M, so every operand but zero borrows.
+            assert_eq!(r.c, Some(m != 0), "C for NEG {m:#04X}");
+            assert_eq!(r.n, r.value & 0x80 != 0);
+            assert_eq!(r.z, r.value == 0);
+            check_leaves_h_alone(r, "NEG");
+        }
+    }
+
+    #[test]
+    fn com8_matches_the_reference_over_the_whole_input_space() {
+        for m in 0..=u8::MAX {
+            let r = com8(m);
+            assert_eq!(r.value, !m, "COM {m:#04X}");
+            assert_eq!(r.v, Some(false));
+            assert_eq!(r.c, Some(true), "COM always sets C, on every operand");
+            assert_eq!(r.n, r.value & 0x80 != 0);
+            assert_eq!(r.z, r.value == 0);
+            check_leaves_h_alone(r, "COM");
+        }
+    }
+
+    #[test]
+    fn lsr8_matches_the_reference_over_the_whole_input_space() {
+        for m in 0..=u8::MAX {
+            let r = lsr8(m);
+            assert_eq!(r.value, m >> 1, "LSR {m:#04X}");
+            assert_eq!(r.c, Some(m & 1 != 0), "C for LSR {m:#04X}");
+            assert!(!r.n, "LSR shifts a zero into bit 7, so N is always clear");
+            assert_eq!(r.z, r.value == 0);
+            assert_eq!(r.v, None, "the datasheet says V is not affected");
+            check_leaves_h_alone(r, "LSR");
+        }
+    }
+
+    #[test]
+    fn asr8_matches_the_reference_over_the_whole_input_space() {
+        for m in 0..=u8::MAX {
+            let r = asr8(m);
+            // The sign is preserved, which is what Rust's i8 shift does.
+            assert_eq!(r.value, ((m as i8) >> 1) as u8, "ASR {m:#04X}");
+            assert_eq!(r.c, Some(m & 1 != 0), "C for ASR {m:#04X}");
+            assert_eq!(r.n, r.value & 0x80 != 0);
+            assert_eq!(r.z, r.value == 0);
+            assert_eq!(r.v, None, "the datasheet says V is not affected");
+            check_leaves_h_alone(r, "ASR");
+        }
+    }
+
+    #[test]
+    fn asr8_preserves_the_sign_where_lsr8_destroys_it() {
+        // The pair is the point: same direction, different top bit.
+        assert_eq!(asr8(0x80).value, 0xC0);
+        assert_eq!(lsr8(0x80).value, 0x40);
+        // And ASR of -1 is still -1, forever.
+        assert_eq!(asr8(0xFF).value, 0xFF);
+    }
+
+    #[test]
+    fn ror8_matches_the_reference_over_the_whole_input_space() {
+        for m in 0..=u8::MAX {
+            for carry in [false, true] {
+                let r = ror8(m, carry);
+                assert_eq!(
+                    r.value,
+                    (m >> 1) | ((carry as u8) << 7),
+                    "ROR {m:#04X} with C={carry}"
+                );
+                assert_eq!(r.c, Some(m & 1 != 0), "C for ROR {m:#04X}");
+                assert_eq!(r.n, r.value & 0x80 != 0);
+                assert_eq!(r.z, r.value == 0);
+                assert_eq!(r.v, None, "the datasheet says V is not affected");
+                check_leaves_h_alone(r, "ROR");
+            }
+        }
+    }
+
+    #[test]
+    fn asl8_matches_the_reference_over_the_whole_input_space() {
+        for m in 0..=u8::MAX {
+            let r = asl8(m);
+            assert_eq!(r.value, m << 1, "ASL {m:#04X}");
+            assert_eq!(r.c, Some(m & 0x80 != 0), "C for ASL {m:#04X}");
+            // "Bit 7 XOR bit 6 of the operand" says how; doubling not fitting
+            // in an i8 says why. They agree on all 256 inputs.
+            assert_eq!(
+                r.v,
+                Some((m as i8).checked_mul(2).is_none()),
+                "V for ASL {m:#04X}"
+            );
+            assert_eq!(r.n, r.value & 0x80 != 0);
+            assert_eq!(r.z, r.value == 0);
+            check_leaves_h_alone(r, "ASL");
+        }
+    }
+
+    #[test]
+    fn rol8_matches_the_reference_over_the_whole_input_space() {
+        for m in 0..=u8::MAX {
+            for carry in [false, true] {
+                let r = rol8(m, carry);
+                assert_eq!(
+                    r.value,
+                    (m << 1) | carry as u8,
+                    "ROL {m:#04X} with C={carry}"
+                );
+                assert_eq!(r.c, Some(m & 0x80 != 0), "C for ROL {m:#04X}");
+                // V is read off the operand, so the carry coming in cannot
+                // change it -- unlike the result, N and Z.
+                assert_eq!(
+                    r.v,
+                    Some((m as i8).checked_mul(2).is_none()),
+                    "V for ROL {m:#04X}"
+                );
+                assert_eq!(r.n, r.value & 0x80 != 0);
+                assert_eq!(r.z, r.value == 0);
+                check_leaves_h_alone(r, "ROL");
+            }
+        }
+    }
+
+    #[test]
+    fn inc8_matches_the_reference_over_the_whole_input_space() {
+        for m in 0..=u8::MAX {
+            let r = inc8(m);
+            assert_eq!(r.value, m.wrapping_add(1), "INC {m:#04X}");
+            assert_eq!(
+                r.v,
+                Some((m as i8).checked_add(1).is_none()),
+                "V for INC {m:#04X}"
+            );
+            assert_eq!(r.c, None, "INC must leave the carry chain alone");
+            assert_eq!(r.n, r.value & 0x80 != 0);
+            assert_eq!(r.z, r.value == 0);
+            check_leaves_h_alone(r, "INC");
+        }
+    }
+
+    #[test]
+    fn dec8_matches_the_reference_over_the_whole_input_space() {
+        for m in 0..=u8::MAX {
+            let r = dec8(m);
+            assert_eq!(r.value, m.wrapping_sub(1), "DEC {m:#04X}");
+            assert_eq!(
+                r.v,
+                Some((m as i8).checked_sub(1).is_none()),
+                "V for DEC {m:#04X}"
+            );
+            assert_eq!(r.c, None, "DEC must leave the carry chain alone");
+            assert_eq!(r.n, r.value & 0x80 != 0);
+            assert_eq!(r.z, r.value == 0);
+            check_leaves_h_alone(r, "DEC");
+        }
+    }
+
+    #[test]
+    fn tst8_reports_the_operand_without_changing_it() {
+        for m in 0..=u8::MAX {
+            let r = tst8(m);
+            assert_eq!(r.value, m, "TST must hand its operand back untouched");
+            assert_eq!(r.n, m & 0x80 != 0);
+            assert_eq!(r.z, m == 0);
+            assert_eq!(r.v, Some(false));
+            assert_eq!(r.c, None, "TST leaves C alone");
+            check_leaves_h_alone(r, "TST");
+        }
+    }
+
+    #[test]
+    fn clr8_is_a_constant() {
+        let r = clr8();
+        assert_eq!(r.value, 0);
+        assert!(!r.n);
+        assert!(r.z, "CLR is the one operation that always sets Z");
+        assert_eq!(r.v, Some(false));
+        assert_eq!(
+            r.c,
+            Some(false),
+            "and clears C, unlike the undocumented $4E"
+        );
+        check_leaves_h_alone(r, "CLR");
+    }
+
+    #[test]
+    fn nothing_in_the_read_modify_write_block_touches_the_half_carry() {
+        // The uniform rule, stated once over every operation and every input.
+        // The datasheet calls H undefined after NEG, ASL and ASR; the silicon
+        // leaves it alone, and so does everything else in the group.
+        for m in 0..=u8::MAX {
+            for r in [
+                neg8(m),
+                com8(m),
+                lsr8(m),
+                asr8(m),
+                ror8(m, false),
+                ror8(m, true),
+                asl8(m),
+                rol8(m, false),
+                rol8(m, true),
+                inc8(m),
+                dec8(m),
+                tst8(m),
+                clr8(),
+            ] {
+                assert_eq!(r.h, None, "operand {m:#04X}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_left_shift_and_a_right_shift_undo_each_other_through_the_carry() {
+        // What the rotates are for: ROL then ROR returns the operand, with
+        // the bit that fell off coming back out of C.
+        for m in 0..=u8::MAX {
+            let left = rol8(m, false);
+            let back = ror8(left.value, left.c == Some(true));
+            assert_eq!(back.value, m, "ROL then ROR on {m:#04X}");
+        }
     }
 
     // -- the 16-bit pair ---------------------------------------------------

@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 269 tests today, all must pass
+cargo test --all                              # 311 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -91,8 +91,13 @@ tests are the only safety net. Treat them accordingly.
   programs that were migrated honest, by checking that assembling them
   reproduces the known-good bytes exactly.
 - Shared test helpers live in `crates/m6809/tests/common/mod.rs`:
-  `load_hex`, `load_asm`, `step`, `run_until` and `read_bytes`. They leave
-  every register at zero except `PC` — `stack.rs` sets `S` and `U` itself.
+  `load_hex`, `load_asm`, `load_asm_tracing`, `step`, `run_until` and
+  `read_bytes`. They leave every register at zero except `PC` — `stack.rs`
+  sets `S` and `U` itself.
+- `TracingBus`, in the same module, records every `(Read | Write, address)`.
+  Use it for anything whose correctness *is* an access rather than a value —
+  `CLR` reads before it writes, `TST` never writes, and the interrupt
+  sequence fetches its vector. A `FlatBus` cannot tell any of that apart.
 - Name a test after the behaviour it pins down, not the function it calls.
 - Every new instruction needs flag tests, including the boundary cases
   (`$7F`/`$80` for `V`, zero results, carry in and out).
