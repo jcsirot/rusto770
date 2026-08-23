@@ -19,7 +19,7 @@
 //!
 //! # Status
 //!
-//! **The instruction set is complete**: 268 opcodes across the three pages.
+//! **The CPU is complete**: 268 opcodes across the three pages.
 //! Address decoding, `NOP`, `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`,
 //! `SUB`, `SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all
 //! four modes; every branch, short and long; the whole stack and subroutine
@@ -36,8 +36,12 @@
 //! six undefined codes, traps as [`Trap::IllegalRegisterPair`] — the opcode is
 //! legal there, only its operand is not.
 //!
-//! The hardware interrupt lines are not implemented yet, so nothing wakes a
-//! CPU stopped by `CWAI` or `SYNC`.
+//! The three hardware lines are there too. A machine drives them through
+//! [`Bus::nmi`], [`Bus::firq`] and [`Bus::irq`], which [`Cpu::step`] samples
+//! between instructions: `NMI` edge-triggered and inhibited until the first
+//! `LDS`, `FIRQ` and `IRQ` level-triggered and masked by `F` and `I`. `CWAI`
+//! and `SYNC` wake from them, the first without stacking a second frame and
+//! the second without vectoring at all when the interrupt is masked.
 //!
 //! # Example
 //!

@@ -484,17 +484,22 @@ fn cwai_clears_the_masks_stacks_everything_and_stops() {
 #[test]
 fn sync_stops_without_stacking_anything() {
     let (mut cpu, mut bus) = setup(&[0x13]);
-    assert_eq!(step(&mut cpu, &mut bus), 2);
+    // Datasheet Table 8 gives SYNC as ≥4: the four are the floor, and the
+    // waiting itself is charged a cycle per step on top of them.
+    assert_eq!(step(&mut cpu, &mut bus), 4);
     assert_eq!(cpu.pc, 0x1001);
     assert_eq!(cpu.s, 0x4000, "SYNC stacks nothing — unlike CWAI");
     assert_eq!(cpu.state, CpuState::Synced);
 }
 
 #[test]
-fn a_stopped_cpu_stays_stopped_while_no_interrupt_can_reach_it() {
-    // The interrupt lines are not implemented, so nothing wakes either state.
-    // This pins the placeholder behaviour so that adding the lines has to
-    // change it deliberately.
+fn a_stopped_cpu_stays_stopped_while_no_line_is_asserted() {
+    // This used to pin the placeholder behaviour of a CPU nothing could ever
+    // wake. The lines exist now, and what it pins is the rule they left
+    // standing: a `FlatBus` asserts nothing, so neither state can be woken,
+    // and a stopped CPU is still clocked at one cycle per step.
+    //
+    // What wakes them is `tests/interrupts.rs`.
     for program in [&[0x3Cu8, 0xEF][..], &[0x13][..]] {
         let (mut cpu, mut bus) = setup(program);
         step(&mut cpu, &mut bus);

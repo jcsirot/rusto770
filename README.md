@@ -4,8 +4,8 @@ A Thomson TO7/70 emulator written in Rust.
 
 ## Status
 
-**The instruction set is complete.** Addressing-mode decoding, the whole
-regular 8-bit block — `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`, `SUB`,
+**The CPU is complete**: the instruction set, and the hardware interrupt lines
+around it. Addressing-mode decoding, the whole regular 8-bit block — `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`, `SUB`,
 `SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four
 addressing modes; every branch, short and long; the whole stack group —
 `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`, `RTI`,
@@ -17,8 +17,15 @@ either accumulator and on memory; and the transfers and odds and ends —
 `TFR`, `EXG`, `ANDCC`, `ORCC`, `ABX`, `MUL`, `SEX` and `DAA`. **268 opcodes**
 across the three opcode pages. Everything else is undocumented, and traps.
 
-Still missing: the hardware interrupt lines, so nothing wakes a CPU stopped by
-`CWAI` or `SYNC`.
+`NMI`, `FIRQ` and `IRQ` reach the CPU through the `Bus`, are sampled between
+instructions, and carry their three different sequences: twelve bytes and E set
+for `NMI` and `IRQ`, three bytes and E cleared for `FIRQ`. `NMI` is
+edge-triggered and inhibited until the first `LDS`, `IRQ` sets `I` alone so a
+`FIRQ` can preempt its handler, and both `CWAI` and `SYNC` wake the way the
+datasheet describes — `CWAI` without stacking a second frame, `SYNC` resuming
+at the next instruction when the interrupt is masked.
+
+Next: `to7-core`, the bus and the machine around the CPU.
 
 | Component | Status |
 |---|---|
@@ -26,10 +33,10 @@ Still missing: the hardware interrupt lines, so nothing wakes a CPU stopped by
 | Registers and CC | ✅ |
 | 6809 instruction set | ✅ complete (268 opcodes) |
 | Multi-page opcode decoding | ✅ all three pages |
-| Interrupts | 🚧 `SWI`/`RTI` done; no hardware lines yet |
+| Interrupts | ✅ `SWI`/`RTI`, `NMI`/`FIRQ`/`IRQ`, `CWAI`/`SYNC` wake-up |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
 | Disassembler | ⬜ |
-| TO7/70 bus | ⬜ |
+| TO7/70 bus | 🚧 next |
 | Video | ⬜ |
 | Keyboard, cassette, sound | ⬜ |
 | Frontend | ⬜ |
@@ -77,8 +84,9 @@ memory *reads* the location before overwriting it, and on a TO7/70 that read is
 what acknowledges a PIA interrupt — which is why `Bus::read` takes `&mut self`.
 An emulator that treats `CLR` as a pure write passes every value-based test
 there is and then hangs on real software. `tests/common`'s `TracingBus` records
-the sequence of accesses so the tests can assert it; the interrupt vector
-fetches will need the same evidence.
+the sequence of accesses so the tests can assert it, and the same bus holds the
+three interrupt lines: an `IRQ` a handler forgets to acknowledge re-enters for
+ever, and only a bus that drops a line *because it was read* can show it.
 
 **Everything counts its cycles from the start**, even though the main loop does
 nothing with them yet. TO7 sound comes out of a 1-bit DAC toggled by hand by the
@@ -144,6 +152,9 @@ the stack. It is the only thing standing between us and a symmetric bug.
 - [Undocumented 6809 behaviours](https://github.com/hoglet67/6809Decoder/wiki/Undocumented-6809-Behaviours)
   (David Banks) — what the silicon actually does. Established by logic-analyzer
   capture.
+- [Motorola 6809 and Hitachi 6309 Programmer's Reference](https://colorcomputerarchive.com/repo/Documents/Books/Motorola%206809%20and%20Hitachi%206309%20Programming%20Reference%20(Darren%20Atkinson).pdf)
+  (Darren Atkinson) — per-instruction prose and cycle counts, clearer than the
+  datasheet on `CWAI` and `SYNC`. Secondary to the datasheet where they differ.
 - [DCMOTO](http://dcmoto.free.fr/) — the reference Thomson emulator, and its
   debugger, for trace comparison.
 - [6809.uk](https://6809.uk/) — online assembler and single-stepper, handy for
