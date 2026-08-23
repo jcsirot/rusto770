@@ -7,7 +7,7 @@
 //!
 //! # Layout
 //!
-//! * [`alu`] — the 8-bit arithmetic and logic unit, pure and stateless.
+//! * [`alu`] — the arithmetic and logic unit, pure and stateless.
 //! * [`bus`] — the [`Bus`] trait and a flat memory for tests.
 //! * [`flags`] — the condition code register.
 //! * [`indexed`] — indexed mode decoding, pure and stateless.
@@ -21,9 +21,13 @@
 //! Address decoding is complete and tested. The whole regular 8-bit block
 //! runs: `NOP`, `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`, `SUB`, `SBC`,
 //! `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four modes;
-//! every branch, short and long; and the whole stack and subroutine group —
+//! every branch, short and long; the whole stack and subroutine group —
 //! `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`, `RTI`,
-//! `SWI`/`SWI2`/`SWI3`, `CWAI` and `SYNC`. Everything else traps as
+//! `SWI`/`SWI2`/`SWI3`, `CWAI` and `SYNC`; and the whole 16-bit block —
+//! `LDD`/`LDX`/`LDY`/`LDU`/`LDS` and their stores, `ADDD`, `SUBD`, the five
+//! 16-bit compares, and `LEAX`/`LEAY`/`LEAS`/`LEAU`; and the whole
+//! read-modify-write block — `NEG`, `COM`, `LSR`, `ROR`, `ASR`, `ASL`, `ROL`,
+//! `DEC`, `INC`, `TST` and `CLR`. Everything else traps as
 //! [`Trap::IllegalOpcode`].
 //!
 //! The hardware interrupt lines are not implemented yet, so nothing wakes a
@@ -60,7 +64,7 @@ pub mod indexed;
 pub mod opcodes;
 pub mod stack;
 
-pub use alu::Alu8;
+pub use alu::{Alu8, Alu16};
 pub use bus::Bus;
 #[cfg(feature = "std")]
 pub use bus::FlatBus;
@@ -69,6 +73,7 @@ pub use exec::Trap;
 pub use flags::Ccr;
 pub use indexed::{IndexMode, IndexReg, Indexed};
 pub use opcodes::{
-    AddrMode, MemMode, Mnemonic, OPCODES, OPCODES_PAGE2, OPCODES_PAGE3, OpInfo, Page, Src8, lookup,
+    AddrMode, MemMode, Mnemonic, OPCODES, OPCODES_PAGE2, OPCODES_PAGE3, OpInfo, Page, Src8, Src16,
+    lookup,
 };
 pub use stack::{PUSH_ORDER, RegisterSet, StackReg, StackedReg};

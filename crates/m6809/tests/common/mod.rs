@@ -45,13 +45,28 @@ pub fn load_asm(source: &str) -> (Cpu, FlatBus, Assembled) {
     (cpu, bus, program)
 }
 
+/// Assembles `source` onto a [`TracingBus`], for the tests that care about
+/// which bus accesses happen rather than about what they return.
+///
+/// The log starts empty: loading the program writes every byte through the
+/// bus, and none of that is what the test is looking at.
+pub fn load_asm_tracing(source: &str) -> (Cpu, TracingBus, Assembled) {
+    let program = assemble(source).unwrap_or_else(|e| panic!("{e}"));
+    let mut bus = TracingBus::new();
+    program.load(&mut bus);
+    bus.log.clear();
+    let mut cpu = Cpu::new();
+    cpu.pc = program.origin();
+    (cpu, bus, program)
+}
+
 /// Runs one instruction, asserting it did not trap.
-pub fn step(cpu: &mut Cpu, bus: &mut FlatBus) -> u8 {
+pub fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> u8 {
     cpu.step(bus).expect("should not trap")
 }
 
 /// Steps until `PC` reaches `target`, or panics if it takes too long.
-pub fn run_until(cpu: &mut Cpu, bus: &mut FlatBus, target: u16) {
+pub fn run_until<B: Bus>(cpu: &mut Cpu, bus: &mut B, target: u16) {
     for _ in 0..1000 {
         if cpu.pc == target {
             return;
@@ -62,6 +77,86 @@ pub fn run_until(cpu: &mut Cpu, bus: &mut FlatBus, target: u16) {
 }
 
 /// Reads `len` bytes from `addr` upwards, for comparing against a layout.
-pub fn read_bytes(bus: &mut FlatBus, addr: u16, len: u16) -> Vec<u8> {
+pub fn read_bytes<B: Bus>(bus: &mut B, addr: u16, len: u16) -> Vec<u8> {
     (0..len).map(|i| bus.read(addr.wrapping_add(i))).collect()
+}
+
+/// One bus access: what it was, and where it went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read(u16),
+    Write(u16),
+}
+
+impl Access {
+    /// The address this access touched, whichever kind it is.
+    pub const fn addr(self) -> u16 {
+        match self {
+            Self::Read(a) | Self::Write(a) => a,
+        }
+    }
+}
+
+/// A [`FlatBus`] that also records every access, in order.
+///
+/// Some 6809 instructions are defined by an access rather than by its result,
+/// and `FlatBus` cannot tell a read that happened from one that did not.
+/// `CLR` is the case that matters: it reads the location it is about to
+/// overwrite, and on a TO7/70 that read is what acknowledges a PIA interrupt.
+/// An emulator that treats `CLR` as a pure write passes every value-based test
+/// there is and then hangs on real software.
+///
+/// The log includes instruction fetches, since those are reads too — use
+/// [`TracingBus::accesses_to`] to look at one address in isolation.
+#[derive(Debug)]
+pub struct TracingBus {
+    inner: FlatBus,
+    pub log: Vec<Access>,
+}
+
+impl TracingBus {
+    pub fn new() -> Self {
+        Self {
+            inner: FlatBus::new(),
+            log: Vec::new(),
+        }
+    }
+
+    /// Loads `bytes` at `addr` without recording anything.
+    pub fn load(&mut self, addr: u16, bytes: &[u8]) {
+        self.inner.load(addr, bytes);
+    }
+
+    /// Reads a byte without recording it, for assertions after the run.
+    pub fn peek(&mut self, addr: u16) -> u8 {
+        self.inner.read(addr)
+    }
+
+    /// Every access that touched `addr`, in order — instruction fetches from
+    /// elsewhere filtered out.
+    pub fn accesses_to(&self, addr: u16) -> Vec<Access> {
+        self.log
+            .iter()
+            .copied()
+            .filter(|a| a.addr() == addr)
+            .collect()
+    }
+}
+
+impl Default for TracingBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Bus for TracingBus {
+    fn read(&mut self, addr: u16) -> u8 {
+        self.log.push(Access::Read(addr));
+        self.inner.read(addr)
+    }
+
+    fn write(&mut self, addr: u16, value: u8) {
+        self.log.push(Access::Write(addr));
+        self.inner.write(addr, value);
+    }
 }

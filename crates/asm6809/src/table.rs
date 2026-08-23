@@ -5,9 +5,11 @@
 //! reverse index.
 //!
 //! The consequence is deliberate: **the assembler can only emit instructions
-//! the emulator implements.** `leax ,x` is an unknown mnemonic today rather
-//! than two bytes that trap at run time, and the day `LEAX` is added to the
-//! dispatcher the assembler gains it for free.
+//! the emulator implements.** `mul` is an unknown mnemonic today rather than
+//! a byte that traps at run time, and the day `MUL` is added to the
+//! dispatcher the assembler gains it for free — which is exactly how the
+//! 16-bit block and the read-modify-write block both arrived here without a
+//! line of this file changing.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -153,8 +155,9 @@ mod tests {
         let t = Table::get();
         assert_eq!(t.mnemonic("LDA"), Some(Mnemonic::Lda));
         assert_eq!(t.mnemonic("SWI3"), Some(Mnemonic::Swi3));
+        assert_eq!(t.mnemonic("LEAX"), Some(Mnemonic::Leax));
         assert_eq!(t.mnemonic("lda"), None, "the caller uppercases");
-        assert_eq!(t.mnemonic("LEAX"), None, "not implemented yet");
+        assert_eq!(t.mnemonic("MUL"), None, "not implemented yet");
     }
 
     #[test]

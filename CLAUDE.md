@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 227 tests today, all must pass
+cargo test --all                              # 311 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -91,8 +91,13 @@ tests are the only safety net. Treat them accordingly.
   programs that were migrated honest, by checking that assembling them
   reproduces the known-good bytes exactly.
 - Shared test helpers live in `crates/m6809/tests/common/mod.rs`:
-  `load_hex`, `load_asm`, `step`, `run_until` and `read_bytes`. They leave
-  every register at zero except `PC` — `stack.rs` sets `S` and `U` itself.
+  `load_hex`, `load_asm`, `load_asm_tracing`, `step`, `run_until` and
+  `read_bytes`. They leave every register at zero except `PC` — `stack.rs`
+  sets `S` and `U` itself.
+- `TracingBus`, in the same module, records every `(Read | Write, address)`.
+  Use it for anything whose correctness *is* an access rather than a value —
+  `CLR` reads before it writes, `TST` never writes, and the interrupt
+  sequence fetches its vector. A `FlatBus` cannot tell any of that apart.
 - Name a test after the behaviour it pins down, not the function it calls.
 - Every new instruction needs flag tests, including the boundary cases
   (`$7F`/`$80` for `V`, zero results, carry in and out).
@@ -131,6 +136,13 @@ tests are the only safety net. Treat them accordingly.
 - `$8F` (extended mode without indirection) is decoded as `Invalid` but still
   consumes its two operand bytes. Some emulators treat it as a non-indirect
   extended mode. Revisit if a trace diverges there.
+- `STX ,X+` and its kin — a 16-bit store whose indexed postbyte auto-modifies
+  the very register being stored — write the register value from *before* the
+  auto-increment. The address is unambiguous, the data is not: the datasheet
+  gives no cycle-level ordering and the 6809Decoder notes do not cover it. No
+  test asserts it. Settle it against MAME or a real machine before anything
+  depends on it.
+
 - Whether cycle accuracy needs to go finer than instruction-level is not
   settled. The `step() -> cycles` shape keeps both options open; do not add
   anything that closes one off.

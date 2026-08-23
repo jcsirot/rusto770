@@ -26,6 +26,18 @@ fn canonical_operand(mode: AddrMode) -> &'static str {
     }
 }
 
+/// Whether a mnemonic's immediate operand is a word rather than a byte.
+///
+/// This is the rule stated, not a copy of the assembler's list: an immediate
+/// operand is as wide as the register it feeds, and the 16-bit registers are
+/// D, X, Y, U and S. `LDA` takes a byte, `LDD` takes a word, and the test
+/// would notice if the assembler ever decided otherwise.
+fn immediate_is_a_word(name: &str) -> bool {
+    let (operation, register) = name.split_at(name.len() - 1);
+    matches!(operation, "LD" | "ST" | "CMP" | "ADD" | "SUB")
+        && matches!(register, "D" | "X" | "Y" | "U" | "S")
+}
+
 fn expected_opcode_bytes(page: Page, opcode: u8) -> Vec<u8> {
     match page {
         Page::One => vec![opcode],
@@ -97,11 +109,16 @@ fn an_instruction_is_exactly_as_long_as_its_mode_says() {
         // `,x` is a bare postbyte with nothing after it, hence indexed's 1.
         let operand_len = match info.mode {
             AddrMode::Inherent => 0,
-            AddrMode::Immediate
-            | AddrMode::Direct
-            | AddrMode::Indexed
-            | AddrMode::Relative8
-            | AddrMode::RegisterList => 1,
+            AddrMode::Immediate => {
+                if immediate_is_a_word(name) {
+                    2
+                } else {
+                    1
+                }
+            }
+            AddrMode::Direct | AddrMode::Indexed | AddrMode::Relative8 | AddrMode::RegisterList => {
+                1
+            }
             AddrMode::Extended | AddrMode::Relative16 => 2,
         };
         assert_eq!(len, opcode_len + operand_len, "{source:?}");
@@ -110,15 +127,15 @@ fn an_instruction_is_exactly_as_long_as_its_mode_says() {
 
 #[test]
 fn the_coverage_is_not_accidentally_empty() {
-    // 138 opcodes across the three pages today. The number is allowed to grow;
+    // 260 opcodes across the three pages today. The number is allowed to grow;
     // what would be a bug is the loops above quietly iterating over nothing.
-    assert!(implemented().len() >= 138, "{}", implemented().len());
+    assert!(implemented().len() >= 260, "{}", implemented().len());
 }
 
 #[test]
 fn an_instruction_the_emulator_lacks_is_an_unknown_mnemonic() {
-    // The reverse lookup is the whole vocabulary: `LEAX` is not in the table,
+    // The reverse lookup is the whole vocabulary: `MUL` is not in the table,
     // so the assembler cannot produce bytes that would trap at run time.
-    let error = assemble("leax ,x").unwrap_err();
-    assert_eq!(error.message, "unknown mnemonic `LEAX`");
+    let error = assemble("mul").unwrap_err();
+    assert_eq!(error.message, "unknown mnemonic `MUL`");
 }
