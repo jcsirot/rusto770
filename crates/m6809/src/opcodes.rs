@@ -569,8 +569,12 @@ const fn build_page1() -> [OpInfo; 256] {
     // dispatcher adds 9 more when the stacked CC turns out to have E set.
     t[0x3B] = OpInfo::new(Rti, Inherent, 6);
     t[0x3F] = OpInfo::new(Swi, Inherent, 19);
+    // Both are "at least": the wait is unbounded, and the CPU charges one
+    // cycle per step of it. CWAI's 20 already covers the vector fetch its
+    // wake-up performs, so waking costs nothing more.
+    // Source: MC6809 datasheet, Table 8 — CWAI ≥20, SYNC ≥4.
     t[0x3C] = OpInfo::new(Cwai, Immediate, 20);
-    t[0x13] = OpInfo::new(Sync, Inherent, 2);
+    t[0x13] = OpInfo::new(Sync, Inherent, 4);
 
     // The regular block: immediate / direct / indexed / extended, in that
     // order, four opcodes apart in the high nibble. A accumulator at $8x-$Bx,
@@ -1160,8 +1164,11 @@ mod tests {
             (0x36, 5),   // PSHU
             (0x37, 5),   // PULU
             (0x3B, 6),   // RTI, short form
-            (0x3C, 20),  // CWAI
-            (0x13, 2),   // SYNC
+            // The two "at least" counts of Table 8: CWAI ≥20, SYNC ≥4. The
+            // table holds the floor; the waiting itself is charged one cycle
+            // per step by the dispatcher.
+            (0x3C, 20), // CWAI
+            (0x13, 4),  // SYNC
         ];
         for (opcode, cycles) in cases {
             assert_eq!(OPCODES[opcode as usize].cycles, cycles, "{opcode:#04X}");

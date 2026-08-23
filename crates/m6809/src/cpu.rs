@@ -23,7 +23,10 @@ pub mod vectors {
 /// vector when the interrupt comes, while `SYNC` has stacked nothing and may
 /// simply resume at the next instruction.
 ///
-/// Nothing wakes either state yet — the interrupt lines are not implemented.
+/// A stopped CPU is still clocked: every [`Cpu::step`][crate::Cpu::step] that
+/// finds it stopped burns one cycle, including the one that finally sees the
+/// line. That is where the "≥" in the datasheet's `≥20` for `CWAI` and `≥4`
+/// for `SYNC` goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CpuState {
     /// Fetching and executing normally.
@@ -35,6 +38,14 @@ pub enum CpuState {
     /// Stopped by `SYNC`, waiting for an interrupt line to go low. If the
     /// interrupt turns out to be masked, execution resumes at the next
     /// instruction instead of vectoring.
+    ///
+    /// Real silicon wants the line held low for three cycles before it takes
+    /// the interrupt, and one cycle to leave this state at all. We sample
+    /// between instructions and cannot see a three-cycle window, so a line
+    /// that is asserted when we look is taken as asserted long enough. It is
+    /// a limitation, not a decision: a program that pulses a line for one or
+    /// two cycles to break a `SYNC` without invoking the handler will be
+    /// emulated as if it had invoked it.
     Synced,
 }
 
@@ -71,6 +82,23 @@ pub struct Cpu {
     pub cycles: u64,
     /// Whether the CPU is running or stopped by `CWAI` / `SYNC`.
     pub state: CpuState,
+    /// The `NMI` line as it was last sampled.
+    ///
+    /// `NMI` is edge-triggered, so the level alone never says whether an
+    /// interrupt is due: it takes the previous level to spot the transition.
+    pub(crate) nmi_line: bool,
+    /// An `NMI` edge that has been seen and not yet serviced.
+    ///
+    /// The latch is what makes the edge survive until the CPU is between
+    /// instructions and willing to look at it. It is cleared when the `NMI`
+    /// is taken, and nowhere else.
+    pub(crate) nmi_latched: bool,
+    /// Whether `NMI` is allowed at all.
+    ///
+    /// RESET blocks it until the program has loaded `S` once: an `NMI`
+    /// arriving before that would push twelve bytes into whatever `S` happens
+    /// to hold. [`Cpu::reset`] puts the inhibit up and `LDS` takes it down.
+    pub(crate) nmi_armed: bool,
 }
 
 impl Default for Cpu {
@@ -98,15 +126,24 @@ impl Cpu {
             cc: Ccr::RESET,
             cycles: 0,
             state: CpuState::Running,
+            nmi_line: false,
+            nmi_latched: false,
+            nmi_armed: false,
         }
     }
 
-    /// Applies a RESET: DP zeroed, IRQ and FIRQ masked, PC loaded from the
-    /// `$FFFE` vector.
+    /// Applies a RESET: DP zeroed, IRQ and FIRQ masked, `NMI` inhibited until
+    /// the first `LDS`, PC loaded from the `$FFFE` vector.
+    ///
+    /// The sampled `NMI` level survives on purpose. It is a fact about the
+    /// wire, not about the CPU, and forgetting it would invent an edge out of
+    /// a line that never moved.
     pub fn reset<B: Bus>(&mut self, bus: &mut B) {
         self.dp = 0;
         self.cc.set(Ccr::F | Ccr::I);
         self.state = CpuState::Running;
+        self.nmi_armed = false;
+        self.nmi_latched = false;
         self.pc = bus.read_u16(vectors::RESET);
     }
 

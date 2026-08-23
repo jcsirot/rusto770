@@ -1,10 +1,29 @@
 //! The bus as seen by the CPU.
 
-/// What the 6809 can do with the outside world: read and write a byte.
+/// What the 6809 can do with the outside world: read and write a byte, and
+/// look at its three interrupt lines.
 ///
 /// `read` takes `&mut self`, and that is not an oversight. On a real TO7/70,
 /// reading a PIA register acknowledges an interrupt: a read *does* have side
 /// effects, and the type ought to say so.
+///
+/// # Why the interrupt lines live here
+///
+/// [`nmi`][Bus::nmi], [`irq`][Bus::irq] and [`firq`][Bus::firq] are asked at
+/// the moment the CPU samples them, where it already holds the borrow on the
+/// bus. There is one source of truth for the level — whatever the peripheral
+/// says right now — and no synchronisation step for a caller to forget.
+///
+/// The two alternatives were weighed and rejected, both for Rust-specific
+/// reasons. MAME and usim hold the level as a field on the CPU, written from
+/// outside; here a peripheral lives *behind* the `Bus` and cannot reach into
+/// the CPU while the bus is mutably borrowed. Passing the levels to
+/// [`step`][crate::Cpu::step] fares no better: `NMI` is edge-triggered, so the
+/// CPU needs persistent state whatever the caller hands it, and a level passed
+/// as a parameter solves nothing on its own.
+///
+/// The defaults are what keep every existing test bus compiling untouched: a
+/// machine with no interrupt sources says nothing and gets the right answer.
 pub trait Bus {
     /// Reads a byte at `addr`.
     fn read(&mut self, addr: u16) -> u8;
@@ -27,6 +46,36 @@ pub trait Bus {
         let [hi, lo] = value.to_be_bytes();
         self.write(addr, hi);
         self.write(addr.wrapping_add(1), lo);
+    }
+
+    /// Whether the `NMI` line is asserted right now.
+    ///
+    /// `true` means asserted. The real line is active low, and nothing above
+    /// the pin cares: a `bool` named after the interrupt is easier to read
+    /// than a level named after a voltage.
+    ///
+    /// `NMI` is edge-triggered — the CPU fires on the transition from
+    /// unasserted to asserted, not on the level — so a source may drop the
+    /// line as soon as it likes, and a source that holds it fires once.
+    fn nmi(&self) -> bool {
+        false
+    }
+
+    /// Whether the `IRQ` line is asserted right now.
+    ///
+    /// Level-triggered: while it is asserted and `I` is clear, the CPU keeps
+    /// taking the interrupt. Dropping it is the peripheral's job, usually when
+    /// the handler reads one of its registers — which is what
+    /// [`Bus::read`]'s `&mut self` is for.
+    fn irq(&self) -> bool {
+        false
+    }
+
+    /// Whether the `FIRQ` line is asserted right now.
+    ///
+    /// Level-triggered, like [`Bus::irq`], and masked by `F` rather than `I`.
+    fn firq(&self) -> bool {
+        false
     }
 }
 

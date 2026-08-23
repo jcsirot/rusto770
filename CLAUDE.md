@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 352 tests today, all must pass
+cargo test --all                              # 375 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -142,6 +142,22 @@ tests are the only safety net. Treat them accordingly.
   gives no cycle-level ordering and the 6809Decoder notes do not cover it. No
   test asserts it. Settle it against MAME or a real machine before anything
   depends on it.
+
+- An `NMI` edge arriving while RESET's inhibit is still up is **lost**, not
+  deferred to after the `LDS` that arms it: the arming test sits inside the
+  latch, following MAME. The datasheet says only that `NMI` is not recognized
+  "until the first program load of the hardware stack pointer" and does not say
+  what becomes of an edge seen meanwhile.
+
+- Only the `LDS` instruction arms `NMI`. Whether loading `S` by other means —
+  `TFR X,S`, `PULS S`, `LEAS` — also counts as "the first program load of the
+  hardware stack pointer" is not settled; MAME says no, and we follow it.
+
+- `CWAI`'s wake-up charges nothing beyond the wait cycle of the step that saw
+  the line, because the datasheet's `≥20` for `CWAI` already covers the vector
+  fetch and the table charges those 20 when the instruction runs. Atkinson's
+  reference gives 22 for the same instruction on a 6809, which suggests the
+  split between instruction and wake-up is worth revisiting against a trace.
 
 - Whether cycle accuracy needs to go finer than instruction-level is not
   settled. The `step() -> cycles` shape keeps both options open; do not add

@@ -108,10 +108,18 @@ impl Access {
 ///
 /// The log includes instruction fetches, since those are reads too — use
 /// [`TracingBus::accesses_to`] to look at one address in isolation.
+///
+/// It also holds the three interrupt lines, which is the other half of the
+/// same idea: an `IRQ` that a handler never acknowledges keeps being taken,
+/// and only a bus that can drop a line *because it was read* can show it.
 #[derive(Debug)]
 pub struct TracingBus {
     inner: FlatBus,
     pub log: Vec<Access>,
+    nmi: bool,
+    irq: bool,
+    firq: bool,
+    ack_addr: Option<u16>,
 }
 
 impl TracingBus {
@@ -119,7 +127,32 @@ impl TracingBus {
         Self {
             inner: FlatBus::new(),
             log: Vec::new(),
+            nmi: false,
+            irq: false,
+            firq: false,
+            ack_addr: None,
         }
+    }
+
+    /// Asserts or releases the `NMI` line.
+    pub fn set_nmi(&mut self, asserted: bool) {
+        self.nmi = asserted;
+    }
+
+    /// Asserts or releases the `IRQ` line.
+    pub fn set_irq(&mut self, asserted: bool) {
+        self.irq = asserted;
+    }
+
+    /// Asserts or releases the `FIRQ` line.
+    pub fn set_firq(&mut self, asserted: bool) {
+        self.firq = asserted;
+    }
+
+    /// Makes a read of `addr` release every line, the way reading a PIA's data
+    /// register acknowledges its interrupt on a real TO7/70.
+    pub fn acknowledge_on_read(&mut self, addr: u16) {
+        self.ack_addr = Some(addr);
     }
 
     /// Loads `bytes` at `addr` without recording anything.
@@ -152,11 +185,28 @@ impl Default for TracingBus {
 impl Bus for TracingBus {
     fn read(&mut self, addr: u16) -> u8 {
         self.log.push(Access::Read(addr));
+        if self.ack_addr == Some(addr) {
+            self.nmi = false;
+            self.irq = false;
+            self.firq = false;
+        }
         self.inner.read(addr)
     }
 
     fn write(&mut self, addr: u16, value: u8) {
         self.log.push(Access::Write(addr));
         self.inner.write(addr, value);
+    }
+
+    fn nmi(&self) -> bool {
+        self.nmi
+    }
+
+    fn irq(&self) -> bool {
+        self.irq
+    }
+
+    fn firq(&self) -> bool {
+        self.firq
     }
 }

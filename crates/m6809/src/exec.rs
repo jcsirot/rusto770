@@ -60,6 +60,85 @@ pub enum Trap {
     },
 }
 
+/// One of the three hardware interrupt lines, once the CPU has decided to
+/// take it.
+///
+/// The three sequences differ in four ways, and each is one method here: what
+/// they stack, what they leave in E, which masks they set afterwards, and
+/// which vector they read.
+///
+/// Source: MC6809 datasheet, "Interrupt Capabilities", and the programming
+/// manual's section 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Interrupt {
+    Nmi,
+    Firq,
+    Irq,
+}
+
+impl Interrupt {
+    /// Where the handler's address is read from.
+    const fn vector(self) -> u16 {
+        match self {
+            Self::Nmi => vectors::NMI,
+            Self::Firq => vectors::FIRQ,
+            Self::Irq => vectors::IRQ,
+        }
+    }
+
+    /// What the sequence stacks. `FIRQ` is the fast one because it stacks
+    /// three bytes instead of twelve.
+    const fn frame(self) -> RegisterSet {
+        match self {
+            Self::Firq => RegisterSet::FAST,
+            Self::Nmi | Self::Irq => RegisterSet::ALL,
+        }
+    }
+
+    /// What E says about the frame this sequence leaves behind.
+    ///
+    /// `FIRQ` clears it, and that is the whole reason `RTI` reads E: it is how
+    /// the handler's `RTI` knows to pull three bytes rather than twelve.
+    const fn entire(self) -> bool {
+        !matches!(self, Self::Firq)
+    }
+
+    /// The masks the sequence sets *after* stacking.
+    ///
+    /// `IRQ` sets `I` alone. Leaving `F` clear is deliberate: it is what lets
+    /// a `FIRQ`, being higher priority, preempt an `IRQ` handler. Setting both
+    /// would work almost always and break exactly where it matters.
+    const fn masks(self) -> u8 {
+        match self {
+            Self::Irq => Ccr::I,
+            Self::Nmi | Self::Firq => Ccr::F | Ccr::I,
+        }
+    }
+
+    /// The cost of the full sequence, stacking included.
+    ///
+    /// Datasheet: 19 cycles for the twelve-byte frames, 10 for `FIRQ`'s three.
+    /// Both are the same five cycles of overhead plus one per byte stacked
+    /// plus the two-byte vector fetch.
+    const fn cycles(self) -> u8 {
+        match self {
+            Self::Firq => 10,
+            Self::Nmi | Self::Irq => 19,
+        }
+    }
+}
+
+/// The three interrupt lines as sampled at one instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Lines {
+    /// Whether anything at all is asking, mask or no mask. This is what
+    /// `SYNC` waits for: a masked line still wakes it.
+    any: bool,
+    /// The interrupt the CPU would take right now, priority and masks
+    /// applied. `None` when every asserted line is masked.
+    taken: Option<Interrupt>,
+}
+
 /// Which 8-bit accumulator an instruction works on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reg8 {
@@ -187,20 +266,54 @@ impl AluOp {
 }
 
 impl Cpu {
-    /// Fetches and executes one instruction.
+    /// Fetches and executes one instruction, or takes an interrupt.
     ///
     /// Returns the number of cycles it took, or the trap that stopped it.
     /// [`Cpu::cycles`] is advanced either way.
+    ///
+    /// The three interrupt lines are sampled **here**, between instructions
+    /// and before the opcode fetch, never in the middle of one. There is no
+    /// delay slot: an `ANDCC` that unmasks an interrupt is followed
+    /// immediately by it, unlike the 6502's `CLI`. The programming manual says
+    /// so where it warns that `ANDCC #$EF` then `CWAI #$FF` lets an `IRQ` in
+    /// between the two — which is the whole reason `CWAI #$EF` exists.
     pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<u8, Trap> {
-        // `CWAI` and `SYNC` stop the fetch until an interrupt arrives. Nothing
-        // delivers interrupts yet, so for now a halted CPU simply idles and
-        // the clock keeps moving.
-        if self.state != CpuState::Running {
-            self.cycles += 1;
-            return Ok(1);
+        let before = self.cycles;
+        let lines = self.sample_lines(bus);
+
+        match self.state {
+            CpuState::Running => {
+                if let Some(int) = lines.taken {
+                    self.take_interrupt(bus, int);
+                    return Ok((self.cycles - before) as u8);
+                }
+            }
+            // A stopped CPU is still clocked: the step costs a cycle whether
+            // or not it is the one that sees the line.
+            CpuState::Waiting => {
+                self.cycles += 1;
+                let Some(int) = lines.taken else {
+                    return Ok(1);
+                };
+                self.wake_from_cwai(bus, int);
+                return Ok((self.cycles - before) as u8);
+            }
+            CpuState::Synced => {
+                self.cycles += 1;
+                if !lines.any {
+                    return Ok(1);
+                }
+                self.state = CpuState::Running;
+                if let Some(int) = lines.taken {
+                    self.take_interrupt(bus, int);
+                    return Ok((self.cycles - before) as u8);
+                }
+                // Masked, so no stacking and no vector: the line was a
+                // synchronisation event and the next instruction simply runs,
+                // here and now. That is what `SYNC` is for.
+            }
         }
 
-        let before = self.cycles;
         let opcode = self.fetch_u8(bus);
 
         // `$10` and `$11` are not instructions, they are escapes to another
@@ -552,11 +665,8 @@ impl Cpu {
             0xAF => self.st16(bus, MemMode::Indexed, Reg16::Y),
             0xBF => self.st16(bus, MemMode::Extended, Reg16::Y),
 
-            // TODO(group E): on real silicon, loading S releases the NMI
-            // inhibit that RESET sets — the CPU refuses NMI until the stack
-            // pointer has been loaded once, so an early NMI cannot push into
-            // nothing. There is no NMI line yet, so there is nothing to
-            // release.
+            // These four release the NMI inhibit RESET puts up; the arming
+            // itself lives in `ld16`, where the register is known.
             0xCE => self.ld16(bus, Src16::Immediate, Reg16::S),
             0xDE => self.ld16(bus, Src16::Direct, Reg16::S),
             0xEE => self.ld16(bus, Src16::Indexed, Reg16::S),
@@ -658,6 +768,19 @@ impl Cpu {
         let value = self.read_src16(bus, src);
         self.set_nz16_clear_v(value);
         self.set_reg16(reg, value);
+
+        // `LDS` is what releases the NMI inhibit RESET puts up. Until the
+        // program has loaded a stack pointer once, an NMI would push twelve
+        // bytes into whatever S happens to hold.
+        //
+        // Whether loading S by other means — `TFR X,S`, `PULS S`, `LEAS` —
+        // releases it too is a question the datasheet does not answer: it says
+        // "the first program load of the hardware stack pointer" and stops
+        // there. We follow MAME, which arms on the `LDS` instruction alone.
+        // Revisit if a trace diverges.
+        if matches!(reg, Reg16::S) {
+            self.nmi_armed = true;
+        }
     }
 
     /// `STD`, `STX`, `STY`, `STU` and `STS`.
@@ -1082,22 +1205,111 @@ impl Cpu {
 
     // -------------------------------------------------------- interrupt shapes
 
+    /// The shape every interrupt has, hardware or software.
+    ///
+    /// The order of the three steps *is* the sequence. E is set or cleared
+    /// *before* the push, so the stacked CC records which frame shape it is
+    /// and `RTI` can tell; the masks go up *after* it, so the stacked CC
+    /// preserves the mask state the handler must return to.
+    fn interrupt_sequence<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        frame: RegisterSet,
+        entire: bool,
+        masks: u8,
+        vector: u16,
+    ) {
+        self.cc.set_to(Ccr::E, entire);
+        self.push_registers(bus, frame, StackReg::S);
+        self.cc.set(masks);
+        self.pc = bus.read_u16(vector);
+    }
+
     /// `SWI`, `SWI2` and `SWI3`.
     ///
-    /// The order of the three steps is the whole instruction. E goes up
-    /// *before* the push, so the stacked CC records that the full state is
-    /// there; F and I go up *after* it, so the stacked CC preserves the mask
-    /// state the handler must return to.
+    /// They stack the entire state, so E is always set.
     ///
     /// Only `SWI` masks interrupts. `SWI2` and `SWI3` are meant to be callable
     /// from inside a handler, so they leave F and I alone.
     fn software_interrupt<B: Bus>(&mut self, bus: &mut B, vector: u16, mask_interrupts: bool) {
-        self.cc.set(Ccr::E);
-        self.push_registers(bus, RegisterSet::ALL, StackReg::S);
-        if mask_interrupts {
-            self.cc.set(Ccr::F | Ccr::I);
+        let masks = if mask_interrupts { Ccr::F | Ccr::I } else { 0 };
+        self.interrupt_sequence(bus, RegisterSet::ALL, true, masks, vector);
+    }
+
+    // ------------------------------------------------ the hardware lines
+
+    /// Samples the three lines and works out what, if anything, to take.
+    ///
+    /// `FIRQ` and `IRQ` are level-triggered: while the line is asserted and
+    /// the mask is clear, the interrupt keeps being taken, and it is the
+    /// peripheral's job to drop the line — usually when the handler reads one
+    /// of its registers. `NMI` is edge-triggered, so it needs two pieces of
+    /// state: the previous level, to spot the transition, and a latch, to
+    /// hold the edge until it is serviced.
+    ///
+    /// The arming test sits *inside* the latch, following MAME: an edge that
+    /// arrives while RESET's inhibit is still up is lost, not deferred to
+    /// after the `LDS`. The datasheet says only that `NMI` "will not be
+    /// recognized by the processor until the first program load of the
+    /// hardware stack pointer", which does not settle what happens to an edge
+    /// seen meanwhile. Revisit if a trace diverges there.
+    fn sample_lines<B: Bus>(&mut self, bus: &B) -> Lines {
+        let nmi = bus.nmi();
+        self.nmi_latched |= nmi && !self.nmi_line && self.nmi_armed;
+        self.nmi_line = nmi;
+
+        let firq = bus.firq();
+        let irq = bus.irq();
+
+        // NMI > FIRQ > IRQ, and only NMI ignores the masks.
+        let taken = if self.nmi_latched {
+            Some(Interrupt::Nmi)
+        } else if firq && !self.cc.firq_masked() {
+            Some(Interrupt::Firq)
+        } else if irq && !self.cc.irq_masked() {
+            Some(Interrupt::Irq)
+        } else {
+            None
+        };
+
+        Lines {
+            any: nmi || firq || irq || self.nmi_latched,
+            taken,
         }
-        self.pc = bus.read_u16(vector);
+    }
+
+    /// Takes a hardware interrupt from a running or `SYNC`-stopped CPU: the
+    /// frame, the masks, the vector.
+    fn take_interrupt<B: Bus>(&mut self, bus: &mut B, int: Interrupt) {
+        self.acknowledge(int);
+        self.interrupt_sequence(bus, int.frame(), int.entire(), int.masks(), int.vector());
+        self.cycles += u64::from(int.cycles());
+    }
+
+    /// The same interrupt arriving at a CPU stopped by `CWAI`.
+    ///
+    /// `CWAI` has already stacked the entire machine state — that is what it
+    /// is for — so **nothing is stacked here**, and E keeps the value `CWAI`
+    /// gave it. Even a `FIRQ` waking a `CWAI` therefore leaves a twelve-byte
+    /// frame behind, and its handler's `RTI` pulls all of it.
+    ///
+    /// It costs nothing beyond the wait cycle the step already charged: the
+    /// datasheet's `≥20` for `CWAI` covers the vector fetch, and the table
+    /// charges those 20 when the instruction runs.
+    fn wake_from_cwai<B: Bus>(&mut self, bus: &mut B, int: Interrupt) {
+        self.acknowledge(int);
+        self.state = CpuState::Running;
+        self.cc.set(int.masks());
+        self.pc = bus.read_u16(int.vector());
+    }
+
+    /// Clears the `NMI` latch as its interrupt is taken. The other two lines
+    /// have nothing to clear: they are levels, and only the peripheral can
+    /// drop them.
+    const fn acknowledge(&mut self, int: Interrupt) {
+        if matches!(int, Interrupt::Nmi) {
+            self.nmi_latched = false;
+        }
     }
 
     /// `RTI`.
