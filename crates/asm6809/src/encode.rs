@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use m6809::{AddrMode, IndexReg, Mnemonic};
+use m6809::{AddrMode, IndexReg, Mnemonic, transfer};
 
 use crate::error::Error;
 use crate::parser::available_modes;
@@ -208,6 +208,7 @@ fn plan_instruction(
         ],
         Operand::Indexed(_) => &[AddrMode::Indexed],
         Operand::Registers(_) => &[AddrMode::RegisterList],
+        Operand::RegisterPair { .. } => &[AddrMode::RegisterPair],
     };
 
     let Some((mode, encoding)) = candidates
@@ -234,7 +235,10 @@ fn plan_instruction(
     let operand_len = match mode {
         AddrMode::Inherent => 0,
         AddrMode::Immediate => immediate_len(mnemonic),
-        AddrMode::Direct | AddrMode::Relative8 | AddrMode::RegisterList => 1,
+        AddrMode::Direct
+        | AddrMode::Relative8
+        | AddrMode::RegisterList
+        | AddrMode::RegisterPair => 1,
         AddrMode::Extended | AddrMode::Relative16 => 2,
         // One postbyte, plus whatever the postbyte says follows it.
         AddrMode::Indexed => 1 + index.as_ref().map_or(0, |p| p.operand.len()),
@@ -491,6 +495,19 @@ fn emit_instruction(
                 unreachable!()
             };
             bytes.push(set.0);
+        }
+        // The pair was checked for mixed widths at parse time, so there is
+        // nothing left to refuse here — only the postbyte to build, and
+        // `m6809` owns that table.
+        AddrMode::RegisterPair => {
+            let Operand::RegisterPair {
+                source,
+                destination,
+            } = operand
+            else {
+                unreachable!()
+            };
+            bytes.push(transfer::encode(*source, *destination));
         }
         AddrMode::Indexed => {
             let index = plan.index.as_ref().expect("indexed mode needs a postbyte");

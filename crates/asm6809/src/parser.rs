@@ -14,6 +14,7 @@
 //!              | '<' value | '>' value | value          ; direct / extended
 //!              | indexed
 //!              | reglist
+//!              | regname ',' regname                    ; TFR / EXG
 //! indexed     := '[' indexed_body ']' | indexed_body
 //! indexed_body:= ',' [ '-' | '--' ] reg [ '+' | '++' ]
 //!              | ( 'A' | 'B' | 'D' ) ',' reg
@@ -24,7 +25,7 @@
 //! ```
 
 use logos::Logos;
-use m6809::{AddrMode, IndexReg, Mnemonic, RegisterSet, StackedReg};
+use m6809::{AddrMode, IndexReg, Mnemonic, RegisterSet, StackedReg, TransferReg};
 
 use crate::error::Error;
 use crate::lexer::{LexError, Tok};
@@ -300,6 +301,20 @@ impl Parser<'_> {
             return Ok(Operand::Registers(self.register_list(mnemonic)?));
         }
 
+        // A register pair is decided the same way, and for the same reason:
+        // `tfr a,b` and `lda a,b` are spelled identically.
+        if table.encoding(mnemonic, AddrMode::RegisterPair).is_some() {
+            let name = mnemonic.name().unwrap_or("?");
+            if self.at_line_end() {
+                return Err(self.err(format!("{name} needs two registers, as in `{name} a,b`")));
+            }
+            let (source, destination) = self.register_pair(name)?;
+            return Ok(Operand::RegisterPair {
+                source,
+                destination,
+            });
+        }
+
         if self.at_line_end() {
             return Ok(Operand::Inherent);
         }
@@ -461,6 +476,57 @@ impl Parser<'_> {
         let name = name.to_uppercase();
         self.pos += 1;
         named_index_register(&name).ok_or_else(|| self.err_at(offset, unknown_register(&name)))
+    }
+
+    // -- register pairs ----------------------------------------------------
+
+    /// The two registers of a `TFR` or `EXG`, source first.
+    ///
+    /// **Mixed widths are refused here**, rather than assembled into a
+    /// postbyte the emulator would trap on. `TFR A,X` does *something* on real
+    /// silicon — the 6809Decoder notes describe it — but it is undocumented,
+    /// and this project refuses undocumented behaviour rather than
+    /// approximating it. The undefined register codes need no check of their
+    /// own: they have no spelling, so they cannot be written.
+    fn register_pair(&mut self, instruction: &str) -> Result<(TransferReg, TransferReg), Error> {
+        let source = self.transfer_register()?;
+        let offset = self.offset();
+        if !self.eat(&Tok::Comma) {
+            return Err(self.err_at(
+                offset,
+                format!("{instruction} takes two registers separated by a comma"),
+            ));
+        }
+        let offset = self.offset();
+        let destination = self.transfer_register()?;
+
+        if source.is_wide() != destination.is_wide() {
+            let (narrow, wide) = if source.is_wide() {
+                (destination, source)
+            } else {
+                (source, destination)
+            };
+            return Err(self.err_at(
+                offset,
+                format!(
+                    "{instruction} {source},{destination} mixes widths: \
+                     {narrow} is 8 bits and {wide} is 16. The datasheet leaves that \
+                     undefined, so this assembler refuses it and the emulator traps on it"
+                ),
+            ));
+        }
+
+        Ok((source, destination))
+    }
+
+    fn transfer_register(&mut self) -> Result<TransferReg, Error> {
+        let offset = self.offset();
+        let Some(Tok::Ident(name)) = self.peek() else {
+            return Err(self.err_at(offset, "expected a register name"));
+        };
+        let name = name.to_uppercase();
+        self.pos += 1;
+        TransferReg::from_name(&name).ok_or_else(|| self.err_at(offset, unknown_register(&name)))
     }
 
     // -- register lists ----------------------------------------------------

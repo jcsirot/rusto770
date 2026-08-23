@@ -4,27 +4,27 @@ A Thomson TO7/70 emulator written in Rust.
 
 ## Status
 
-It shifts, counts and clears now. Addressing-mode decoding is complete; the
-whole regular 8-bit block works — `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`,
-`SUB`, `SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all
-four addressing modes; every branch, short and long; the whole stack group —
+**The instruction set is complete.** Addressing-mode decoding, the whole
+regular 8-bit block — `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`, `SUB`,
+`SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four
+addressing modes; every branch, short and long; the whole stack group —
 `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`, `RTI`,
 `SWI`/`SWI2`/`SWI3`, `CWAI`, `SYNC`; the whole 16-bit block — `LDD`, `LDX`,
 `LDY`, `LDU`, `LDS` and their stores, `ADDD`, `SUBD`, the five compares, and
-`LEAX`/`LEAY`/`LEAS`/`LEAU`; and the whole read-modify-write block — `NEG`,
+`LEAX`/`LEAY`/`LEAS`/`LEAU`; the whole read-modify-write block — `NEG`,
 `COM`, `LSR`, `ROR`, `ASR`, `ASL`, `ROL`, `DEC`, `INC`, `TST` and `CLR`, on
-either accumulator and on memory. **260 opcodes** across the three opcode
-pages. Everything else traps.
+either accumulator and on memory; and the transfers and odds and ends —
+`TFR`, `EXG`, `ANDCC`, `ORCC`, `ABX`, `MUL`, `SEX` and `DAA`. **268 opcodes**
+across the three opcode pages. Everything else is undocumented, and traps.
 
-Still missing: the register transfers and the odds and ends (`TFR`, `EXG`,
-`MUL`, `DAA`, `SEX`, `ABX`, `ANDCC`, `ORCC`), and the hardware interrupt
-lines.
+Still missing: the hardware interrupt lines, so nothing wakes a CPU stopped by
+`CWAI` or `SYNC`.
 
 | Component | Status |
 |---|---|
 | Indexed addressing modes | ✅ decoded, evaluated, tested |
 | Registers and CC | ✅ |
-| 6809 instruction set | 🚧 everything but the register transfers (260 opcodes) |
+| 6809 instruction set | ✅ complete (268 opcodes) |
 | Multi-page opcode decoding | ✅ all three pages |
 | Interrupts | 🚧 `SWI`/`RTI` done; no hardware lines yet |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
@@ -112,12 +112,25 @@ on it in turn — a cycle Cargo allows, because dev-dependencies are not part of
 the normal build graph.
 
 Opcode selection is a **reverse lookup of the same opcode table the dispatcher
-uses**, so the assembler can only emit instructions the emulator implements:
-`leax ,x` is an unknown mnemonic today rather than bytes that trap at run time.
-And it never guesses a size from a symbol — the widest form is the default and
+uses**, so the assembler can only emit instructions the emulator implements: a
+mnemonic the dispatcher lacks is an unknown word rather than bytes that trap at
+run time. The register pairs go further — `tfr a,x` mixes an 8-bit register
+with a 16-bit one, which the datasheet leaves undefined, so the assembler
+refuses it at the exact column rather than emitting a postbyte the CPU would
+trap on. And it never guesses a size from a symbol — the widest form is the default and
 `<` is the only thing that narrows it — which makes assembly a single
 deterministic pass over sizes, with no convergence loop for a test to depend
 on.
+
+**Undocumented behaviour traps rather than being approximated.** `TFR A,X`
+does *something* on real silicon, and the 6809Decoder notes describe what; it
+is still undocumented, so `m6809` returns a trap of its own — distinct from an
+illegal opcode, because `$1F` is a perfectly legal opcode and it is the
+postbyte we refuse. Two flags go the other way, and for the same reason: the
+datasheet calls V undefined after `DAA` and cleared after `SEX`, and both are
+implemented as the silicon computes them, because there the notes say what the
+hardware does. Where nobody knows, we refuse; where somebody measured, we
+follow.
 
 **A round-trip test cannot check a stacking order.** `PSHS` and `PULS` share a
 register order, and so do the interrupt sequence and `RTI`: two mistakes that

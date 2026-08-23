@@ -5,7 +5,7 @@
 //! out. Keeping it free of both text and bytes is what will let those four
 //! directions share one description of an instruction.
 
-use m6809::{IndexReg, Mnemonic, RegisterSet};
+use m6809::{IndexReg, Mnemonic, RegisterSet, TransferReg};
 
 /// An operand's numeric part: either it is written out, or it names a label.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +102,16 @@ pub enum Operand {
     /// `a,b,x` — already reduced to a postbyte, because which bit means what
     /// depends on the instruction.
     Registers(RegisterSet),
+    /// `a,b` after `TFR` or `EXG` — two registers, in the order written.
+    ///
+    /// Kept as registers rather than reduced to a postbyte, unlike
+    /// [`Operand::Registers`]: the codes mean the same thing whichever of the
+    /// two instructions is running, so there is nothing to resolve yet, and a
+    /// disassembler wants this shape rather than a byte.
+    RegisterPair {
+        source: TransferReg,
+        destination: TransferReg,
+    },
 }
 
 /// What a line does, label aside.

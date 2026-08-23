@@ -14,21 +14,27 @@
 //! * [`cpu`] — the CPU state and effective address computation.
 //! * [`opcodes`] — the opcode table, as data.
 //! * [`stack`] — the push/pull register set and its stacking order.
+//! * [`transfer`] — the `TFR` / `EXG` register-pair postbyte, pure.
 //! * [`exec`] — the dispatcher and the instructions themselves.
 //!
 //! # Status
 //!
-//! Address decoding is complete and tested. The whole regular 8-bit block
-//! runs: `NOP`, `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`, `SUB`, `SBC`,
-//! `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all four modes;
-//! every branch, short and long; the whole stack and subroutine group —
-//! `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`, `RTI`,
-//! `SWI`/`SWI2`/`SWI3`, `CWAI` and `SYNC`; and the whole 16-bit block —
+//! **The instruction set is complete**: 268 opcodes across the three pages.
+//! Address decoding, `NOP`, `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`,
+//! `SUB`, `SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all
+//! four modes; every branch, short and long; the whole stack and subroutine
+//! group — `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`,
+//! `RTI`, `SWI`/`SWI2`/`SWI3`, `CWAI` and `SYNC`; the whole 16-bit block —
 //! `LDD`/`LDX`/`LDY`/`LDU`/`LDS` and their stores, `ADDD`, `SUBD`, the five
-//! 16-bit compares, and `LEAX`/`LEAY`/`LEAS`/`LEAU`; and the whole
+//! 16-bit compares, and `LEAX`/`LEAY`/`LEAS`/`LEAU`; the whole
 //! read-modify-write block — `NEG`, `COM`, `LSR`, `ROR`, `ASR`, `ASL`, `ROL`,
-//! `DEC`, `INC`, `TST` and `CLR`. Everything else traps as
-//! [`Trap::IllegalOpcode`].
+//! `DEC`, `INC`, `TST` and `CLR`; and the transfers and odd ones — `TFR`,
+//! `EXG`, `ANDCC`, `ORCC`, `ABX`, `MUL`, `SEX` and `DAA`.
+//!
+//! Everything left is undocumented and traps as [`Trap::IllegalOpcode`]. A
+//! `TFR` or `EXG` whose postbyte mixes register widths, or names one of the
+//! six undefined codes, traps as [`Trap::IllegalRegisterPair`] — the opcode is
+//! legal there, only its operand is not.
 //!
 //! The hardware interrupt lines are not implemented yet, so nothing wakes a
 //! CPU stopped by `CWAI` or `SYNC`.
@@ -63,6 +69,7 @@ pub mod flags;
 pub mod indexed;
 pub mod opcodes;
 pub mod stack;
+pub mod transfer;
 
 pub use alu::{Alu8, Alu16};
 pub use bus::Bus;
@@ -77,3 +84,4 @@ pub use opcodes::{
     lookup,
 };
 pub use stack::{PUSH_ORDER, RegisterSet, StackReg, StackedReg};
+pub use transfer::{PairError, TransferReg};

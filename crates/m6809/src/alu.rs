@@ -334,6 +334,57 @@ pub const fn clr8() -> Alu8 {
     }
 }
 
+/// The packed-BCD fixup of `DAA`, and the only reason H exists.
+///
+/// After `ADDA` or `ADCA` of two packed-BCD bytes, the binary sum is wrong
+/// wherever a nibble went past 9 without carrying at 10. `DAA` adds `$06`,
+/// `$60` or `$66` to put it right. It takes both H and C because a nibble may
+/// have carried into the one above without the byte itself carrying.
+///
+/// **C is set, never cleared**: an already-set carry survives, and that is
+/// exactly what makes a multi-byte BCD addition work — `ADCA`/`DAA` repeated
+/// along the operands.
+///
+/// `DAA` is defined only after `ADDA` or `ADCA`. After a subtraction the
+/// result is meaningless; that is a property of the instruction, not a gap.
+///
+/// # V
+///
+/// The datasheet calls V undefined here. The silicon computes it as the new C
+/// **XOR** bit 7 of the result, per the 6809Decoder undocumented-behaviour
+/// notes, and that is what this returns — the same choice `sub8` makes about
+/// H, and for the same reason.
+#[must_use]
+pub const fn daa(a: u8, half_carry: bool, carry_in: bool) -> Alu8 {
+    let lsn = a & 0x0F;
+    let msn = a & 0xF0;
+
+    let mut correction = 0u8;
+    // The low nibble is out of range if it exceeds 9, or if it carried into
+    // the high one — which is what H records and nothing else can tell.
+    if half_carry || lsn > 0x09 {
+        correction |= 0x06;
+    }
+    // The high nibble likewise, plus the case where fixing the low nibble is
+    // about to push it out of range: $8n with n > 9 becomes $9n + 6.
+    if carry_in || msn > 0x90 || (msn > 0x80 && lsn > 0x09) {
+        correction |= 0x60;
+    }
+
+    let sum = a as u16 + correction as u16;
+    let value = sum as u8;
+    let carry = carry_in || sum > 0xFF;
+
+    Alu8 {
+        value,
+        h: None,
+        n: value & 0x80 != 0,
+        z: value == 0,
+        v: Some(carry != (value & 0x80 != 0)),
+        c: Some(carry),
+    }
+}
+
 /// The outcome of a 16-bit ALU operation.
 ///
 /// Two things differ from [`Alu8`]. There is no `h`: the half carry is a
@@ -768,6 +819,209 @@ mod tests {
             ] {
                 assert_eq!(r.h, None, "operand {m:#04X}");
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ DAA
+
+    /// Turns a packed-BCD byte into the number it stands for, or `None` if it
+    /// is not valid BCD. This is the independent definition the oracle below
+    /// is written against.
+    fn from_bcd(byte: u8) -> Option<u32> {
+        let hi = u32::from(byte >> 4);
+        let lo = u32::from(byte & 0x0F);
+        (hi <= 9 && lo <= 9).then_some(hi * 10 + lo)
+    }
+
+    fn to_bcd(n: u32) -> u8 {
+        assert!(n <= 99);
+        (((n / 10) << 4) | (n % 10)) as u8
+    }
+
+    /// The whole point of `DAA`, checked against decimal arithmetic.
+    ///
+    /// Every pair of valid packed-BCD bytes — 100 values each — and both
+    /// incoming carries: 20,000 additions. The expectation is written in
+    /// decimal rather than as a second copy of the correction table, so a
+    /// wrong correction is reported as the decimal sum that came out wrong.
+    ///
+    /// `ADCA` rather than `ADDA` because the incoming carry is half the case:
+    /// with C clear the two are the same instruction.
+    #[test]
+    fn adc_then_daa_is_decimal_addition() {
+        for x in 0..=99u32 {
+            for y in 0..=99u32 {
+                for carry_in in [false, true] {
+                    let sum = add8(to_bcd(x), to_bcd(y), carry_in);
+                    let r = daa(sum.value, sum.h == Some(true), sum.c == Some(true));
+
+                    let decimal = x + y + u32::from(carry_in);
+                    assert_eq!(
+                        from_bcd(r.value),
+                        Some(decimal % 100),
+                        "{x} + {y} + {} came out as {:#04X}",
+                        u32::from(carry_in),
+                        r.value
+                    );
+                    assert_eq!(
+                        r.c,
+                        Some(decimal > 99),
+                        "carry for {x} + {y} + {}",
+                        u32::from(carry_in)
+                    );
+                }
+            }
+        }
+    }
+
+    // The corpus `the_daa_correction_table_has_not_moved` is written against.
+    // One row per high nibble, one column per low nibble; `.` = no correction,
+    // `l` = $06, `h` = $60, `b` = $66. Row 9 is the one to look at — its last
+    // six entries are where `msn > $80 && lsn > 9` earns its place.
+    const CORPUS_H0_C0: [&str; 16] = [
+        "..........llllll",
+        "..........llllll",
+        "..........llllll",
+        "..........llllll",
+        "..........llllll",
+        "..........llllll",
+        "..........llllll",
+        "..........llllll",
+        "..........llllll",
+        "..........bbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+    ];
+    const CORPUS_H0_C1: [&str; 16] = [
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+        "hhhhhhhhhhbbbbbb",
+    ];
+    const CORPUS_H1_C0: [&str; 16] = [
+        "llllllllllllllll",
+        "llllllllllllllll",
+        "llllllllllllllll",
+        "llllllllllllllll",
+        "llllllllllllllll",
+        "llllllllllllllll",
+        "llllllllllllllll",
+        "llllllllllllllll",
+        "llllllllllllllll",
+        "llllllllllbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+    ];
+    const CORPUS_H1_C1: [&str; 16] = [
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbb",
+    ];
+
+    /// The frozen corpus: what `DAA` does for all 256 × 2 × 2 inputs.
+    ///
+    /// **This test pins behaviour, it does not prove it.** For an operand that
+    /// is not valid BCD there is no correct answer — `DAA` is only defined
+    /// after `ADDA` or `ADCA` of BCD operands — so the only thing worth
+    /// asserting is that the answer has not changed. The oracle above is what
+    /// proves the cases that have a right answer.
+    ///
+    /// The correction is the whole of the frozen data: the result and every
+    /// flag follow from it arithmetically, so they are checked against it
+    /// rather than frozen a second time.
+    #[test]
+    fn the_daa_correction_table_has_not_moved() {
+        for (half_carry, carry_in, corpus) in [
+            (false, false, CORPUS_H0_C0),
+            (false, true, CORPUS_H0_C1),
+            (true, false, CORPUS_H1_C0),
+            (true, true, CORPUS_H1_C1),
+        ] {
+            for a in 0..=u8::MAX {
+                let symbol = corpus[usize::from(a >> 4)]
+                    .as_bytes()
+                    .get(usize::from(a & 0x0F))
+                    .copied()
+                    .expect("every corpus row is sixteen characters long");
+                let correction = match symbol {
+                    b'.' => 0x00u8,
+                    b'l' => 0x06,
+                    b'h' => 0x60,
+                    b'b' => 0x66,
+                    other => panic!("unknown corpus symbol {:?}", other as char),
+                };
+
+                let r = daa(a, half_carry, carry_in);
+                let expected = a.wrapping_add(correction);
+                assert_eq!(
+                    r.value, expected,
+                    "DAA {a:#04X} with H={half_carry} C={carry_in}"
+                );
+
+                // The flags follow from the correction, so they are checked
+                // against it rather than frozen separately.
+                let carry = carry_in || u16::from(a) + u16::from(correction) > 0xFF;
+                assert_eq!(r.c, Some(carry), "C for {a:#04X}");
+                assert_eq!(r.n, expected & 0x80 != 0, "N for {a:#04X}");
+                assert_eq!(r.z, expected == 0, "Z for {a:#04X}");
+                assert_eq!(r.v, Some(carry != (expected & 0x80 != 0)), "V for {a:#04X}");
+            }
+        }
+    }
+
+    #[test]
+    fn daa_never_clears_an_incoming_carry() {
+        // What makes a multi-byte BCD addition work: the carry into the next
+        // byte survives whether or not the correction itself carries.
+        for a in 0..=u8::MAX {
+            for half_carry in [false, true] {
+                assert_eq!(
+                    daa(a, half_carry, true).c,
+                    Some(true),
+                    "DAA {a:#04X} with H={half_carry} dropped the carry"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn daa_leaves_the_half_carry_alone() {
+        for a in 0..=u8::MAX {
+            check_leaves_h_alone(daa(a, false, false), "DAA");
+            check_leaves_h_alone(daa(a, true, true), "DAA");
         }
     }
 
