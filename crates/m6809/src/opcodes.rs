@@ -144,6 +144,14 @@ pub enum Mnemonic {
     Swi3,
     Cwai,
     Sync,
+    Daa,
+    Orcc,
+    Andcc,
+    Sex,
+    Exg,
+    Tfr,
+    Abx,
+    Mul,
 }
 
 impl Mnemonic {
@@ -284,6 +292,14 @@ impl Mnemonic {
             Self::Swi3 => Some("SWI3"),
             Self::Cwai => Some("CWAI"),
             Self::Sync => Some("SYNC"),
+            Self::Daa => Some("DAA"),
+            Self::Orcc => Some("ORCC"),
+            Self::Andcc => Some("ANDCC"),
+            Self::Sex => Some("SEX"),
+            Self::Exg => Some("EXG"),
+            Self::Tfr => Some("TFR"),
+            Self::Abx => Some("ABX"),
+            Self::Mul => Some("MUL"),
         }
     }
 }
@@ -311,6 +327,10 @@ pub enum AddrMode {
     Relative16,
     /// A postbyte naming a set of registers — see [`crate::stack`].
     RegisterList,
+    /// A postbyte naming two registers, source and destination — see
+    /// [`crate::transfer`]. A *pair*, not a list: `TFR A,B` names exactly two
+    /// registers and their order is what the instruction is about.
+    RegisterPair,
 }
 
 /// An addressing mode that names a memory location.
@@ -473,7 +493,8 @@ pub static OPCODES_PAGE3: [OpInfo; 256] = build_page3();
 
 const fn build_page1() -> [OpInfo; 256] {
     use AddrMode::{
-        Direct, Extended, Immediate, Indexed, Inherent, RegisterList, Relative8, Relative16,
+        Direct, Extended, Immediate, Indexed, Inherent, RegisterList, RegisterPair, Relative8,
+        Relative16,
     };
     use Mnemonic::{
         Adca, Adcb, Adda, Addb, Addd, Anda, Andb, Bcc, Bcs, Beq, Bge, Bgt, Bhi, Bita, Bitb, Ble,
@@ -489,6 +510,8 @@ const fn build_page1() -> [OpInfo; 256] {
         Inca, Incb, Lsr, Lsra, Lsrb, Neg, Nega, Negb, Rol, Rola, Rolb, Ror, Rora, Rorb, Tst, Tsta,
         Tstb,
     };
+    // The transfers and the odd ones, likewise kept apart.
+    use Mnemonic::{Abx, Andcc, Daa, Exg, Mul, Orcc, Sex, Tfr};
 
     let mut t = [OpInfo::ILLEGAL; 256];
 
@@ -809,6 +832,18 @@ const fn build_page1() -> [OpInfo; 256] {
     // The four LEA. Indexed only -- computing an effective address is the
     // whole instruction, so there is no other mode it could have. 4 cycles
     // plus whatever the postbyte costs.
+    // The transfers, the CC masks and the odd ones. All inherent or
+    // immediate, all on page 1, and $1B — an undocumented second NOP — stays
+    // illegal like everything undocumented.
+    t[0x19] = OpInfo::new(Daa, Inherent, 2);
+    t[0x1A] = OpInfo::new(Orcc, Immediate, 3);
+    t[0x1C] = OpInfo::new(Andcc, Immediate, 3);
+    t[0x1D] = OpInfo::new(Sex, Inherent, 2);
+    t[0x1E] = OpInfo::new(Exg, RegisterPair, 8);
+    t[0x1F] = OpInfo::new(Tfr, RegisterPair, 6);
+    t[0x3A] = OpInfo::new(Abx, Inherent, 3);
+    t[0x3D] = OpInfo::new(Mul, Inherent, 11);
+
     t[0x30] = OpInfo::new(Leax, Indexed, 4);
     t[0x31] = OpInfo::new(Leay, Indexed, 4);
     t[0x32] = OpInfo::new(Leas, Indexed, 4);
@@ -968,12 +1003,49 @@ mod tests {
 
     #[test]
     fn unimplemented_opcodes_are_illegal() {
-        // $3D is MUL, from the one group still to be written; $01 and $CF
-        // belong to no group at all — one is an undocumented hole in the
-        // read-modify-write block, the other would be "STU immediate".
-        assert!(!OPCODES[0x3D].is_implemented());
+        // $01 and $CF belong to no instruction at all — one is an undocumented
+        // hole in the read-modify-write block, the other would be "STU
+        // immediate". $1B is the one this group left behind: an undocumented
+        // second NOP, which stays illegal like everything undocumented.
         assert!(!OPCODES[0x01].is_implemented());
         assert!(!OPCODES[0xCF].is_implemented());
+        assert!(
+            !OPCODES[0x1B].is_implemented(),
+            "$1B is an undocumented NOP"
+        );
+    }
+
+    #[test]
+    fn the_transfer_group_is_where_the_datasheet_puts_it() {
+        // MC6809 datasheet, the instruction-set tables. The cycle counts are
+        // the interesting half: EXG costs two more than TFR because it writes
+        // twice, and MUL's eleven are the most any inherent instruction takes.
+        for (opcode, mnemonic, mode, cycles) in [
+            (0x19u8, Mnemonic::Daa, AddrMode::Inherent, 2u8),
+            (0x1A, Mnemonic::Orcc, AddrMode::Immediate, 3),
+            (0x1C, Mnemonic::Andcc, AddrMode::Immediate, 3),
+            (0x1D, Mnemonic::Sex, AddrMode::Inherent, 2),
+            (0x1E, Mnemonic::Exg, AddrMode::RegisterPair, 8),
+            (0x1F, Mnemonic::Tfr, AddrMode::RegisterPair, 6),
+            (0x3A, Mnemonic::Abx, AddrMode::Inherent, 3),
+            (0x3D, Mnemonic::Mul, AddrMode::Inherent, 11),
+        ] {
+            let info = OPCODES[opcode as usize];
+            assert_eq!(info.mnemonic, mnemonic, "opcode {opcode:#04X}");
+            assert_eq!(info.mode, mode, "opcode {opcode:#04X}");
+            assert_eq!(info.cycles, cycles, "opcode {opcode:#04X}");
+        }
+    }
+
+    #[test]
+    fn only_tfr_and_exg_take_a_register_pair() {
+        let pairs: Vec<Mnemonic> = [&OPCODES, &OPCODES_PAGE2, &OPCODES_PAGE3]
+            .iter()
+            .flat_map(|page| page.iter())
+            .filter(|info| info.mode == AddrMode::RegisterPair)
+            .map(|info| info.mnemonic)
+            .collect();
+        assert_eq!(pairs, [Mnemonic::Exg, Mnemonic::Tfr]);
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! nothing can be forgotten.
 
 use asm6809::assemble;
-use m6809::{AddrMode, OPCODES, OPCODES_PAGE2, OPCODES_PAGE3, OpInfo, Page};
+use m6809::{AddrMode, OPCODES, OPCODES_PAGE2, OPCODES_PAGE3, OpInfo, Page, transfer};
 
 /// An operand of the right shape for a mode, chosen so it is always in range.
 ///
@@ -22,7 +22,9 @@ fn canonical_operand(mode: AddrMode) -> &'static str {
         AddrMode::Indexed => ",x",
         AddrMode::Extended => "$1234",
         AddrMode::Relative8 | AddrMode::Relative16 => "$0000",
-        AddrMode::RegisterList => "a,b",
+        // `a,b` reads as a two-register list for PSHS and as a legal 8-bit
+        // pair for TFR and EXG. Which one it is comes from the instruction.
+        AddrMode::RegisterList | AddrMode::RegisterPair => "a,b",
     }
 }
 
@@ -116,9 +118,11 @@ fn an_instruction_is_exactly_as_long_as_its_mode_says() {
                     1
                 }
             }
-            AddrMode::Direct | AddrMode::Indexed | AddrMode::Relative8 | AddrMode::RegisterList => {
-                1
-            }
+            AddrMode::Direct
+            | AddrMode::Indexed
+            | AddrMode::Relative8
+            | AddrMode::RegisterList
+            | AddrMode::RegisterPair => 1,
             AddrMode::Extended | AddrMode::Relative16 => 2,
         };
         assert_eq!(len, opcode_len + operand_len, "{source:?}");
@@ -127,15 +131,54 @@ fn an_instruction_is_exactly_as_long_as_its_mode_says() {
 
 #[test]
 fn the_coverage_is_not_accidentally_empty() {
-    // 260 opcodes across the three pages today. The number is allowed to grow;
-    // what would be a bug is the loops above quietly iterating over nothing.
-    assert!(implemented().len() >= 260, "{}", implemented().len());
+    // 268 opcodes across the three pages today, which is the whole instruction
+    // set. The number is allowed to grow; what would be a bug is the loops
+    // above quietly iterating over nothing.
+    assert!(implemented().len() >= 268, "{}", implemented().len());
+}
+
+#[test]
+fn every_postbyte_the_emulator_accepts_can_be_written() {
+    // The two halves of the register-pair rule, confronted. Assembling every
+    // pair of register names and seeing exactly the 52 postbytes `m6809`
+    // accepts come back proves neither side invented a code of its own.
+    let names = ["D", "X", "Y", "U", "S", "PC", "A", "B", "CC", "DP"];
+    let mut assembled = Vec::new();
+    for source in names {
+        for destination in names {
+            let text = format!("tfr {source},{destination}");
+            match assemble(&text) {
+                Ok(program) => {
+                    let bytes = program.bytes();
+                    assert_eq!(bytes[0], 0x1F, "{text}");
+                    assert_eq!(bytes.len(), 2, "{text}");
+                    assert!(
+                        transfer::decode(bytes[1]).is_ok(),
+                        "{text} assembled to a postbyte the emulator refuses"
+                    );
+                    assembled.push(bytes[1]);
+                }
+                Err(e) => assert!(
+                    e.message.contains("mixes widths"),
+                    "{text} was refused for the wrong reason: {e}"
+                ),
+            }
+        }
+    }
+    assembled.sort_unstable();
+
+    let accepted: Vec<u8> = (0x00u8..=0xFF)
+        .filter(|p| transfer::decode(*p).is_ok())
+        .collect();
+    assert_eq!(assembled, accepted);
 }
 
 #[test]
 fn an_instruction_the_emulator_lacks_is_an_unknown_mnemonic() {
-    // The reverse lookup is the whole vocabulary: `MUL` is not in the table,
-    // so the assembler cannot produce bytes that would trap at run time.
-    let error = assemble("mul").unwrap_err();
-    assert_eq!(error.message, "unknown mnemonic `MUL`");
+    // The reverse lookup is the whole vocabulary, so the assembler cannot
+    // produce bytes that would trap at run time. `MUL` used to be the example
+    // here; now that the instruction set is complete, the ones left are the
+    // 6309's — `TFM` block moves and the rest, which this CPU does not have.
+    let error = assemble("tfm x+,y+").unwrap_err();
+    assert_eq!(error.message, "unknown mnemonic `TFM`");
 }

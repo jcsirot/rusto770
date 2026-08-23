@@ -23,6 +23,7 @@ use crate::flags::Ccr;
 use crate::indexed::IndexReg;
 use crate::opcodes::{MemMode, Page, Src8, Src16, lookup};
 use crate::stack::{PUSH_ORDER, RegisterSet, StackReg, StackedReg};
+use crate::transfer::{PairError, TransferReg};
 
 /// Something the CPU cannot carry out.
 ///
@@ -38,6 +39,25 @@ pub enum Trap {
     /// purpose: seeing one usually means the CPU went astray earlier, and a
     /// loud failure is more useful than a plausible one.
     IllegalOpcode { page: Page, opcode: u8 },
+    /// A `TFR` or `EXG` postbyte naming a transfer this CPU will not perform:
+    /// two registers of different widths, or a code that names no register.
+    ///
+    /// Distinct from [`Trap::IllegalOpcode`] because the opcode is perfectly
+    /// legal — `$1E` and `$1F` are implemented — and it is the postbyte that
+    /// is not. Telling them apart matters when one of these fires: an illegal
+    /// opcode usually means the CPU went astray and is executing data, while
+    /// this one means it executed a real `TFR` whose operand we refuse. The
+    /// first is a lost CPU, the second is a decision of ours, and a trace is
+    /// only readable if it says which.
+    ///
+    /// `opcode` says whether it was `TFR` or `EXG`; `postbyte` is the byte as
+    /// read, and `reason` says what is wrong with it. PC has moved past both
+    /// bytes.
+    IllegalRegisterPair {
+        opcode: u8,
+        postbyte: u8,
+        reason: PairError,
+    },
 }
 
 /// Which 8-bit accumulator an instruction works on.
@@ -120,6 +140,19 @@ impl RmwOp {
     const fn writes_back(self) -> bool {
         !matches!(self, Self::Tst)
     }
+}
+
+/// Which of the two register-pair instructions is running.
+///
+/// They share a postbyte and differ only in whether the source keeps its
+/// value, which is exactly one `if` — but naming that `if` is what stops
+/// `TFR` and `EXG` from being told apart by a bare `bool` at the call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pairwise {
+    /// `TFR`: the source is copied to the destination and keeps its value.
+    Transfer,
+    /// `EXG`: the two registers swap.
+    Exchange,
 }
 
 /// A branch condition, read straight off CC.
@@ -450,6 +483,15 @@ impl Cpu {
             0x5F => self.rmw_reg(Reg8::B, RmwOp::Clr),
             0x6F => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Clr),
             0x7F => self.rmw_mem(bus, MemMode::Extended, RmwOp::Clr),
+            0x19 => self.daa(),
+            0x1A => self.or_cc(bus),
+            0x1C => self.and_cc(bus),
+            0x1D => self.sex(),
+            0x1E => self.register_pair(bus, opcode, Pairwise::Exchange)?,
+            0x1F => self.register_pair(bus, opcode, Pairwise::Transfer)?,
+            0x3A => self.abx(),
+            0x3D => self.mul(),
+
             0x30 => self.lea(bus, IndexReg::X),
             0x31 => self.lea(bus, IndexReg::Y),
             0x32 => self.lea(bus, IndexReg::S),
@@ -739,6 +781,142 @@ impl Cpu {
             self.cc.set_to(Ccr::Z, addr == 0);
         }
         self.set_index_reg(reg, addr);
+    }
+
+    // ------------------------------------- transfers, CC masks, and the odd ones
+
+    /// `TFR` and `EXG`.
+    ///
+    /// Neither touches CC — with the one exception that CC *is* a register a
+    /// pair can name, so `TFR A,CC` and `EXG CC,B` write it wholesale. That is
+    /// not a flag rule, it is a destination.
+    ///
+    /// A postbyte the CPU refuses leaves every register untouched and returns
+    /// [`Trap::IllegalRegisterPair`]. PC has moved past the postbyte by then:
+    /// it is part of the instruction, and a caller that logs the trap and
+    /// carries on must resume after it, not on it.
+    fn register_pair<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        opcode: u8,
+        what: Pairwise,
+    ) -> Result<(), Trap> {
+        let postbyte = self.fetch_u8(bus);
+        let (source, destination) =
+            crate::transfer::decode(postbyte).map_err(|reason| Trap::IllegalRegisterPair {
+                opcode,
+                postbyte,
+                reason,
+            })?;
+
+        let from = self.transfer_reg(source);
+        let to = self.transfer_reg(destination);
+        self.set_transfer_reg(destination, from);
+        if what == Pairwise::Exchange {
+            self.set_transfer_reg(source, to);
+        }
+        Ok(())
+    }
+
+    /// Reads one register a transfer postbyte can name.
+    ///
+    /// The four 8-bit registers are widened to 16 bits so both widths share
+    /// one path. Nothing is lost: a decoded pair is same-width by
+    /// construction, so a widened value only ever lands back in an 8-bit
+    /// register.
+    const fn transfer_reg(&self, reg: TransferReg) -> u16 {
+        match reg {
+            TransferReg::D => self.d(),
+            TransferReg::X => self.x,
+            TransferReg::Y => self.y,
+            TransferReg::U => self.u,
+            TransferReg::S => self.s,
+            TransferReg::Pc => self.pc,
+            TransferReg::A => self.a as u16,
+            TransferReg::B => self.b as u16,
+            TransferReg::Cc => self.cc.bits() as u16,
+            TransferReg::Dp => self.dp as u16,
+        }
+    }
+
+    /// Writes one register a transfer postbyte can name.
+    const fn set_transfer_reg(&mut self, reg: TransferReg, value: u16) {
+        match reg {
+            TransferReg::D => self.set_d(value),
+            TransferReg::X => self.x = value,
+            TransferReg::Y => self.y = value,
+            TransferReg::U => self.u = value,
+            TransferReg::S => self.s = value,
+            TransferReg::Pc => self.pc = value,
+            TransferReg::A => self.a = value as u8,
+            TransferReg::B => self.b = value as u8,
+            TransferReg::Cc => self.cc = Ccr(value as u8),
+            TransferReg::Dp => self.dp = value as u8,
+        }
+    }
+
+    /// `ORCC #n` and `ANDCC #n`: the only way to set or clear an arbitrary
+    /// set of CC bits, and therefore the only way to unmask an interrupt.
+    fn or_cc<B: Bus>(&mut self, bus: &mut B) {
+        let mask = self.fetch_u8(bus);
+        self.cc.set(mask);
+    }
+
+    fn and_cc<B: Bus>(&mut self, bus: &mut B) {
+        let mask = self.fetch_u8(bus);
+        self.cc = Ccr(self.cc.bits() & mask);
+    }
+
+    /// `ABX`: `X = X + B`, with **B unsigned**.
+    ///
+    /// The contrast worth knowing is `LEAX B,X`, which sign-extends B. They
+    /// agree below `$80` and differ by 256 above it: with `B = $FF`, `ABX`
+    /// gives `X + 255` and `LEAX B,X` gives `X − 1`. Both are correct, they
+    /// are different instructions.
+    ///
+    /// Affects no flags at all — which is what makes it usable between a
+    /// compare and its branch.
+    const fn abx(&mut self) {
+        self.x = self.x.wrapping_add(self.b as u16);
+    }
+
+    /// `MUL`: `D = A × B`, unsigned, 8×8 into 16.
+    ///
+    /// Z comes from the whole 16-bit product. **C is bit 7 of B after the
+    /// multiply** — that is, bit 7 of the product's low byte — which looks
+    /// arbitrary until you see what it is for: `MUL` followed by `ADCA #0`
+    /// rounds the high byte to nearest, because C holds the top bit of the
+    /// part about to be discarded.
+    ///
+    /// N, V and H are unaffected. Source: MC6809 datasheet.
+    const fn mul(&mut self) {
+        let product = (self.a as u16) * (self.b as u16);
+        self.set_d(product);
+        self.cc.set_to(Ccr::Z, product == 0);
+        self.cc.set_to(Ccr::C, product & 0x0080 != 0);
+    }
+
+    /// `SEX`: sign-extends B into A, making D the signed value B stood for.
+    ///
+    /// N and Z come from the resulting 16-bit D — so Z is set exactly when B
+    /// was zero, A being derived from B's sign. C is unaffected.
+    ///
+    /// **V is left unchanged**, although the datasheet says it is cleared.
+    /// That is the silicon, per the 6809Decoder undocumented-behaviour notes,
+    /// and the same choice this codebase already makes for H after `SUB`.
+    const fn sex(&mut self) {
+        self.a = if self.b & 0x80 != 0 { 0xFF } else { 0x00 };
+        let d = self.d();
+        self.cc.set_to(Ccr::N, d & 0x8000 != 0);
+        self.cc.set_to(Ccr::Z, d == 0);
+    }
+
+    /// `DAA`: the packed-BCD fixup. The correction and every flag come from
+    /// [`alu::daa`], which is where the reasoning lives.
+    const fn daa(&mut self) {
+        let result = alu::daa(self.a, self.cc.contains(Ccr::H), self.cc.carry());
+        self.apply_alu8(result);
+        self.a = result.value;
     }
 
     // --------------------------------------------------- jumps and subroutines

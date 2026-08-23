@@ -205,6 +205,48 @@ fn a_register_list_needs_registers() {
 }
 
 #[test]
+fn a_register_pair_needs_two_registers_of_the_same_width() {
+    assert_eq!(
+        error("tfr").message,
+        "TFR needs two registers, as in `TFR a,b`"
+    );
+    assert_eq!(
+        error("exg a").message,
+        "EXG takes two registers separated by a comma"
+    );
+
+    //            123456 7
+    let e = error("tfr a,q");
+    assert_eq!((e.line, e.column), (1, 7));
+    assert_eq!(e.message, "unknown register `Q`");
+
+    // The 6309 defines E and F. This is not a 6309, so they have no spelling
+    // here and the undefined register codes cannot be written at all.
+    assert_eq!(error("tfr e,f").message, "unknown register `E`");
+}
+
+#[test]
+fn a_mixed_width_transfer_is_refused_at_assembly_time() {
+    // The emulator traps on it; refusing it here means a test never assembles
+    // to a byte sequence that would trap. Both ways round, and the column
+    // points at the register that did not match.
+    //            123456 7
+    let e = error("tfr a,x");
+    assert_eq!((e.line, e.column), (1, 7));
+    assert!(e.message.starts_with("TFR A,X mixes widths:"), "{e}");
+    assert!(e.message.contains("A is 8 bits and X is 16"), "{e}");
+    assert!(e.message.contains("the emulator traps on it"), "{e}");
+
+    let e = error("exg y,dp");
+    assert!(e.message.starts_with("EXG Y,DP mixes widths:"), "{e}");
+    assert!(e.message.contains("DP is 8 bits and Y is 16"), "{e}");
+
+    // Same width both ways is fine, in either order.
+    assert!(assemble("tfr a,dp").is_ok());
+    assert!(assemble("exg pc,s").is_ok());
+}
+
+#[test]
 fn the_pseudo_ops_check_their_own_operands() {
     assert_eq!(error("org").message, "ORG needs a value");
     assert_eq!(

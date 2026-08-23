@@ -5,11 +5,11 @@
 //! reverse index.
 //!
 //! The consequence is deliberate: **the assembler can only emit instructions
-//! the emulator implements.** `mul` is an unknown mnemonic today rather than
-//! a byte that traps at run time, and the day `MUL` is added to the
-//! dispatcher the assembler gains it for free — which is exactly how the
-//! 16-bit block and the read-modify-write block both arrived here without a
-//! line of this file changing.
+//! the emulator implements.** A mnemonic the dispatcher does not have is an
+//! unknown word here rather than a byte that traps at run time, and the day it
+//! reaches the dispatcher the assembler gains it for free — which is how the
+//! 16-bit block, the read-modify-write block and `MUL` all arrived here
+//! without a line of this file changing.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -128,6 +128,7 @@ const fn mode_key(mode: AddrMode) -> u8 {
         AddrMode::Relative8 => 5,
         AddrMode::Relative16 => 6,
         AddrMode::RegisterList => 7,
+        AddrMode::RegisterPair => 8,
     }
 }
 
@@ -143,6 +144,7 @@ pub const fn mode_name(mode: AddrMode) -> &'static str {
         AddrMode::Relative8 => "8-bit relative",
         AddrMode::Relative16 => "16-bit relative",
         AddrMode::RegisterList => "register list",
+        AddrMode::RegisterPair => "register pair",
     }
 }
 
@@ -157,7 +159,8 @@ mod tests {
         assert_eq!(t.mnemonic("SWI3"), Some(Mnemonic::Swi3));
         assert_eq!(t.mnemonic("LEAX"), Some(Mnemonic::Leax));
         assert_eq!(t.mnemonic("lda"), None, "the caller uppercases");
-        assert_eq!(t.mnemonic("MUL"), None, "not implemented yet");
+        assert_eq!(t.mnemonic("MUL"), Some(Mnemonic::Mul));
+        assert_eq!(t.mnemonic("XYZZY"), None, "not an instruction anywhere");
     }
 
     #[test]
