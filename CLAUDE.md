@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 375 tests today, all must pass
+cargo test --all                              # 395 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -51,6 +51,18 @@ writes, the waveform cannot be reconstructed.
 `asm6809` has exactly one, `logos`, for its lexer; it also dev-depends the
 other way round, which is a cycle Cargo allows and which is what keeps `m6809`
 itself clean.
+
+`m6809` dev-depends on `serde_json`, for `tests/corpus.rs` alone. That is an
+exception rather than an erosion: dev-dependencies are not in the library's
+build graph, so `m6809` itself still has none and
+`cargo check -p m6809 --no-default-features` is unaffected. The rule was not
+quietly abandoned — it was applied to the one place where the corpus has to be
+read back.
+
+`to7-tools` is a tool crate, not `no_std`, and nothing ships it, so it takes
+dependencies freely: `serde`, `serde_json` and `clap`. It does **not** take
+`rand` — the corpus must be reproducible in five years and that means owning
+the sampling algorithm rather than depending on a crate's staying the same.
 
 ## Source of truth for 6809 behaviour
 

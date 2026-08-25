@@ -1,0 +1,42 @@
+//! Tools around the emulator. Today: the 6809 test corpus, harvested from
+//! MAME.
+//!
+//! # Why this exists
+//!
+//! There is no ready-made 6809 test suite — no `SingleStepTests` JSON set, no
+//! ZEXALL equivalent. MAME has a `to770` driver with an independent 6809 core
+//! and a debugger that dumps one line per instruction with the full register
+//! set and a cumulative cycle counter. We drive it, harvest what comes out,
+//! and freeze the result as a corpus the test suite replays with no MAME, no
+//! ROM and no network.
+//!
+//! # The rule everything else follows from
+//!
+//! **The corpus is harvested, not predicted.** Nothing here computes an
+//! expected 6809 result. The generator puts the CPU into many different states
+//! and runs many different instructions; MAME's trace records what the state
+//! actually was before and after each one. A bug in the generator therefore
+//! cannot manufacture a wrong expectation — it can only mean a state was
+//! tested that nobody intended to test, which is harmless, because the trace
+//! says which state it really was.
+//!
+//! If you find yourself writing code here that predicts a 6809 result, that is
+//! a wrong turn.
+//!
+//! # The pipeline
+//!
+//! 1. [`batch`] generates the 6809 program, the debugger script and a
+//!    manifest.
+//! 2. MAME runs the script and writes a trace. See the crate's `README.md`
+//!    for the command line.
+//! 3. [`harvest`] reads the trace and the manifest and writes the corpus.
+//! 4. `crates/m6809/tests/corpus.rs` replays it.
+//!
+//! This crate is not `no_std` and never will be: it is a tool, nothing ships
+//! it, and it may take dependencies freely. `m6809` is the one that keeps the
+//! zero-dependency invariant.
+
+pub mod batch;
+pub mod corpus;
+pub mod harvest;
+pub mod rng;

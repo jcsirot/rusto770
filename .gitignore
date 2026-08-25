@@ -13,3 +13,6 @@
 
 # Claude Code Prompts
 prompts/
+# The corpus pipeline's scratch: debugscripts, MAME traces, generated assembly.
+# The corpus JSON under /corpus is committed; nothing in here is.
+/work/

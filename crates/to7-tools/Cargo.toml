@@ -1,0 +1,18 @@
+[package]
+name = "to7-tools"
+description = "Tools around the emulator: the MAME-harvested test corpus, for now"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+asm6809 = { path = "../asm6809" }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true
