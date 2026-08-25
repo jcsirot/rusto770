@@ -10,6 +10,10 @@ publish = false
 
 [dependencies]
 asm6809 = { path = "../asm6809" }
+# The sweep is driven by `m6809`'s own opcode table, so it covers exactly the
+# opcodes the dispatcher implements and cannot drift from them. That decides
+# *what* is tested; every expectation still comes from MAME's trace.
+m6809 = { path = "../m6809" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

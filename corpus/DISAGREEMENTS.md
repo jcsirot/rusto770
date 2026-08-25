@@ -1,0 +1,189 @@
+# Where we disagree with MAME
+
+The corpus in this directory was harvested from MAME's `to770` driver: 7072
+cases, 221 opcodes, 32 cases each. Replaying it against `m6809` leaves **31
+cases disagreeing, across three distinct behaviours**. This file has one entry
+per behaviour, not one per case.
+
+**Nothing has been changed in `m6809` on the strength of this file.** A
+disagreement is information, not a verdict — some of these are ours to keep.
+Each entry says what we do, what MAME does, and what the sources say. A human
+decides; a later task applies the decisions and removes the `#[ignore]` from
+`crates/m6809/tests/corpus.rs`.
+
+The order of authority is `CLAUDE.md`'s: the Motorola datasheet, then
+hoglet67's [6809Decoder undocumented-behaviour
+notes](https://github.com/hoglet67/6809Decoder/wiki/Undocumented-6809-Behaviours)
+where the datasheet is silent or wrong, then MAME — an oracle for differential
+testing, not an authority.
+
+---
+
+## 1. A 16-bit store through an auto-modifying postbyte
+
+**11 cases.** `STX`, `STY`, `STU` in indexed mode, whenever the postbyte
+auto-modifies the very register being stored.
+
+This is the open question `CLAUDE.md` has been carrying since the 16-bit block
+landed, and the corpus answers it.
+
+| case | register before | register after | address | MAME wrote |
+|---|---|---|---|---|
+| `STX ,-X` | `$7006` | `$7005` | `$7005` | `$7005` |
+| `STX ,--X` | `$700C` | `$700A` | `$700A` | `$700A` |
+| `STX ,X++` | `$700A` | `$700C` | `$700A` | `$700C` |
+| `STU ,U+` | `$7004` | `$7005` | `$7004` | `$7005` |
+| `STY [,--Y]` | `$7010` | `$700E` | `$7008` | `$700E` |
+| `STY [,Y++]` | `$700E` | `$7010` | `$7008` | `$7010` |
+
+**We write the value the register held before the auto-modification. MAME
+writes the value it holds after.** All eleven cases agree with each other, and
+they cover all four auto-modifying forms — `,R+`, `,R++`, `,-R`, `,--R` — in
+both direct and indirect postbytes. There is no ambiguity in the data.
+
+The address is not in dispute anywhere: both implementations agree on the
+effective address in every case. Only the datum differs.
+
+* **Datasheet**: silent. It gives no cycle-level ordering between the index
+  register's update and the store's data phase.
+* **6809Decoder**: does not cover it. The notes are about flags.
+* **MAME**: post-modified, unambiguously.
+
+`CLAUDE.md` already says how to settle this one: *"Settle it against MAME or a
+real machine before anything depends on it."* MAME has now answered. It is also
+the physically plausible answer — the effective-address calculation writes the
+register file back before the store's data phase reads it, so the store sees
+the new value.
+
+**Recommendation: change `m6809`.** This is the one entry here where our
+behaviour looks like a plain bug rather than a considered divergence.
+
+---
+
+## 2. `DAA` and the V flag
+
+**20 cases** of 32. `DAA`, inherent, opcode `$19`.
+
+```
+DAA  [19]  with A=$A3, CC=$DC (H=0 C=0)
+  A      $A3 -> $03    both agree
+  C      0 -> 1        both agree
+  V      MAME 0        ours 1
+```
+
+**MAME clears V after every `DAA`, in all 32 cases, whatever the input.** We
+compute it as the new carry XOR bit 7 of the result, which differs in 20 of
+them.
+
+* **Datasheet**: says V is cleared. MAME matches the datasheet.
+* **6809Decoder**: says the datasheet is wrong, and that the silicon computes
+  `V = C_new XOR bit7(A_new)` — which is exactly what `alu::daa` implements,
+  and what `alu.rs` documents at the function.
+* **MAME**: follows the datasheet.
+
+This is the interesting one, because MAME is not consistent with itself here:
+it follows the measured silicon on the two behaviours in entry 3 below, and the
+datasheet on this one.
+
+**Recommendation: keep ours.** `CLAUDE.md`'s hierarchy puts hoglet67's
+logic-analyzer captures above MAME, and this is precisely the case that
+hierarchy exists for. If the decision goes that way, the corpus case needs an
+exemption rather than a fix.
+
+---
+
+## 3. The two disagreements this task expected, which did not happen
+
+`prompts/corpus-02-coverage.md` predicted two, and told me not to treat them as
+settled just because it predicted them. Neither is a disagreement: **MAME
+agrees with us on both**, and both are genuinely exercised rather than merely
+untested.
+
+### `SEX` leaves V unchanged
+
+32 cases, **13 of them with V set on entry**, and MAME changes V in none of
+them. The datasheet says `SEX` clears V; 6809Decoder says it does not; MAME
+does not. We do not. Nothing to decide.
+
+### `H` survives `SUB`, `CMP` and `NEG`
+
+| instruction | cases | with H set on entry | MAME changed H |
+|---|---|---|---|
+| `SUBA` | 128 | 56 | 0 |
+| `SUBB` | 128 | 69 | 0 |
+| `CMPA` | 128 | 55 | 0 |
+| `CMPB` | 128 | 64 | 0 |
+| `SBCA` | 128 | 65 | 0 |
+| `SBCB` | 128 | 68 | 0 |
+| `NEG` | 96 | 48 | 0 |
+| `NEGA` | 32 | 14 | 0 |
+| `NEGB` | 32 | 17 | 0 |
+| `SUBD` | 128 | 61 | 0 |
+| `CMPX` | 128 | 62 | 0 |
+
+The datasheet calls H undefined after all of these; 6809Decoder says it is
+left alone; MAME leaves it alone; so do we. Nothing to decide.
+
+---
+
+## What agreed
+
+Everything else. Some of it is worth naming, because it was not obvious in
+advance.
+
+**The cycle counts.** 685 distinct (opcode, cycle-count) pairs across all 221
+opcodes, including the extra cycles the indexed postbyte adds on top of the
+base count, and **not one of them contradicts MAME**. Those numbers were
+transcribed from the datasheet by hand, one line per opcode, and this is the
+first time anything independent has looked at them.
+
+**Every flag except the two above**, over 7072 cases with `H`, `N`, `Z`, `V`
+and `C` randomised on entry so that a flag left alone and a flag recomputed to
+the same value are told apart.
+
+**Every effective address**, including all twenty indexed forms — the five-bit,
+eight-bit and sixteen-bit constant offsets, the three accumulator offsets, all
+four auto-modifying forms, sixteen-bit PC-relative, extended indirect, and the
+indirect variants of all of them.
+
+**`PSHS`, `PULS`, `PSHU` and `PULU`**, byte for byte, in the stacking order —
+which is the one place a round-trip test proves nothing, because two matching
+mistakes cancel.
+
+---
+
+## What is not covered, and why
+
+Every opcode whose `PC` continues linearly, and only those. Absent: every
+branch short and long, `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `RTI`, the three
+`SWI`s, `CWAI` and `SYNC`. The trampoline that follows each case depends on the
+instruction falling through to it. A later task brings branches in with a
+trampoline on both the taken and the fall-through path.
+
+Deferred is not abandoned, and the gap is smaller than it looks: the branch
+conditions already have a *better* oracle than MAME in `branches.rs`, which
+checks all 65536 operand pairs against Rust's own `i8` and `u8` ordering, and
+the interrupt instructions have `interrupts.rs`.
+
+Three narrower gaps, each forced by the harness rather than chosen:
+
+* **`PULS CC` and `PULU CC` are generated, but the `CC` they pull comes from
+  the scratch window** and cannot be chosen. The trampoline carries an
+  `ORCC #$D0` after those cases so that a pulled `CC` with `E` clear does not
+  end the run.
+* **`TFR` and `EXG` never name `PC`**, and never let anything but an
+  accumulator flow into `CC`. Writing `PC` is a jump; writing a `CC` with `E`
+  clear ends the run at the next trampoline.
+* **Eight-bit PC-relative indexed modes are absent.** The program lives at
+  `$6000` and the scratch window at `$7000`, four kilobytes apart and out of
+  reach of a signed byte. `indexed_ea.rs` covers the decoding exhaustively;
+  what the corpus adds is the effective-address arithmetic, and the sixteen-bit
+  form walks the same path.
+
+Undocumented opcodes are absent by policy: they trap in `m6809`, so there is
+nothing to compare.
+
+One caveat to keep visible: **the `NMI` latch behaviour was copied from MAME**,
+so agreement there would prove nothing. It does not arise here — `NMI` is not
+an instruction — but it is the reason this corpus is described as an
+independent oracle *almost* everywhere rather than everywhere.

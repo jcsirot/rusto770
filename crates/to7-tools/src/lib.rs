@@ -25,18 +25,41 @@
 //!
 //! # The pipeline
 //!
-//! 1. [`batch`] generates the 6809 program, the debugger script and a
-//!    manifest.
-//! 2. MAME runs the script and writes a trace. See the crate's `README.md`
-//!    for the command line.
-//! 3. [`harvest`] reads the trace and the manifest and writes the corpus.
+//! 1. [`catalog`] says which opcodes are in scope and what each does to
+//!    memory; [`case`] builds the states and operands; [`batch`] packs them
+//!    into 6809 programs and debugger scripts, inside the memory map
+//!    [`layout`] describes.
+//! 2. MAME runs the scripts and writes traces. See the crate's `README.md`
+//!    for the command line and for how long it takes.
+//! 3. [`harvest`] reads the traces and the manifests, and [`corpus`] writes
+//!    the result as `corpus/<group>/<mnemonic>.json`.
 //! 4. `crates/m6809/tests/corpus.rs` replays it.
+//!
+//! # What the sweep covers, and the gap that is a decision
+//!
+//! Every opcode **whose `PC` continues linearly**, and only those. Every
+//! branch short and long, `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `RTI`, the three
+//! `SWI`s, `CWAI` and `SYNC` are out, because the trampoline that follows each
+//! case depends on the instruction falling through to it.
+//!
+//! They are **deferred, not abandoned**, and the gap is narrower than it
+//! looks: the branch conditions already have a *better* oracle than MAME in
+//! `branches.rs`, which checks all 65536 operand pairs against Rust's own
+//! `i8` and `u8` ordering, and the interrupt instructions have
+//! `interrupts.rs`. A later task brings branches in with a trampoline on both
+//! the taken and the fall-through path.
+//!
+//! Undocumented opcodes are out by policy: they trap in `m6809`, so there is
+//! nothing to compare.
 //!
 //! This crate is not `no_std` and never will be: it is a tool, nothing ships
 //! it, and it may take dependencies freely. `m6809` is the one that keeps the
 //! zero-dependency invariant.
 
 pub mod batch;
+pub mod case;
+pub mod catalog;
 pub mod corpus;
 pub mod harvest;
+pub mod layout;
 pub mod rng;

@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 395 tests today, all must pass
+cargo test --all                              # 408 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -51,6 +51,11 @@ writes, the waveform cannot be reconstructed.
 `asm6809` has exactly one, `logos`, for its lexer; it also dev-depends the
 other way round, which is a cycle Cargo allows and which is what keeps `m6809`
 itself clean.
+
+`to7-tools` also depends on `m6809` itself: the corpus sweep is driven by the
+opcode table rather than by a second copy of it, so it covers exactly the
+opcodes the dispatcher implements and cannot drift from them. That decides
+*what* is tested; every expectation still comes from MAME's trace.
 
 `m6809` dev-depends on `serde_json`, for `tests/corpus.rs` alone. That is an
 exception rather than an erosion: dev-dependencies are not in the library's
@@ -151,9 +156,13 @@ tests are the only safety net. Treat them accordingly.
 - `STX ,X+` and its kin — a 16-bit store whose indexed postbyte auto-modifies
   the very register being stored — write the register value from *before* the
   auto-increment. The address is unambiguous, the data is not: the datasheet
-  gives no cycle-level ordering and the 6809Decoder notes do not cover it. No
-  test asserts it. Settle it against MAME or a real machine before anything
-  depends on it.
+  gives no cycle-level ordering and the 6809Decoder notes do not cover it.
+
+  **The corpus has answered this: MAME writes the value from *after* the
+  auto-modification**, in all eleven cases it produced, covering `,R+`,
+  `,R++`, `,-R` and `,--R` in both direct and indirect postbytes. See
+  `corpus/DISAGREEMENTS.md` entry 1. The decision to change `m6809` has not
+  been taken yet, and until it is, nothing may depend on either answer.
 
 - An `NMI` edge arriving while RESET's inhibit is still up is **lost**, not
   deferred to after the `LDS` that arms it: the arming test sits inside the

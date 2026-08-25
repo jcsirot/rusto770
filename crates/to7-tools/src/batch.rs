@@ -1,80 +1,39 @@
-//! Building one batch: the 6809 program, the debugger script that loads it,
-//! and the manifest that says what each case was.
+//! Packing cases into batches, and emitting what MAME needs to run one.
 //!
-//! # The shape of a case
+//! A batch is a self-contained 6809 program: its own scratch initialisation,
+//! its own interrupt frames, its own trace file. It holds as many cases as fit
+//! in the code region, which is what decides how many batches the sweep takes.
 //!
-//! ```text
-//! case_N:   <the instruction under test>
-//! tramp_N:  lds   #frame_{N+1}
-//!           rti
-//! ```
-//!
-//! Two instructions set the whole machine: `LDS` points at a twelve-byte
-//! interrupt frame, `RTI` pulls `CC`, `A`, `B`, `DP`, `X`, `Y`, `U` and `PC`
-//! out of it in one go and lands on the next case. No setup code whose
-//! correctness matters, and two traced lines per case instead of seven.
-//!
-//! `S` is not chosen — after the `RTI` it is whatever the frame layout leaves.
-//! That is fine. Nothing needs to *control* `S`, only to vary it, and the
-//! trace records what it really was.
+//! Three things are checked against the assembler after it has run, because a
+//! layout computed and never confronted is a layout that quietly goes wrong:
+//! that each case encodes to the length [`Case::encoded_len`] predicted, that
+//! it begins with the opcode the catalog named, and that every byte the batch
+//! writes lands where it was meant to.
 
-#[cfg(test)]
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use crate::corpus::{OPERAND_RANGE, SCRATCH_BASE, SCRATCH_LEN};
-use crate::rng::SplitMix64;
+use crate::case::{self, Case, Frame};
+use crate::catalog::{Group, linear_opcodes};
+use crate::layout::{CODE, FRAMES, HALT, POINTER, POINTER_TARGET, RAM, SCRATCH, scratch_len};
+use crate::rng::{self, SplitMix64};
 
-/// Where the program goes. Base RAM on a TO7/70 is `$6000-$9FFF` and nothing
-/// here may leave it.
-const CODE_ORG: u16 = RAM_LO;
+/// A twelve-byte interrupt frame: `CC A B DP X Y U PC`, the stacking order
+/// `stack.rs` defines.
+const FRAME_SIZE: u16 = 12;
 
-/// Where the interrupt frames go, clear of both the code and the scratch page.
-const FRAME_ORG: u16 = 0x8000;
+/// `lds #frame` is four bytes on page two, `rti` is one.
+const TRAMPOLINE_SIZE: u16 = 5;
 
-/// Where the run stops. The last trampoline points its frame here and the
-/// debugger script breaks on it.
-const HALT: u16 = 0x9FFD;
-
-/// The TO7/70's unbanked base RAM, the only memory a batch may touch.
-const RAM_LO: u16 = 0x6000;
-const RAM_HI: u16 = 0x9FFF;
-
-/// The address MAME's MC6809E core reads during its internal cycles.
-///
-/// Every instruction with a dead cycle touches it, so it is the one address
-/// outside base RAM that a healthy run reads constantly. Established by
-/// experiment: a runaway watchpoint over `$A000-$FFFF` fired on the first
-/// four-cycle instruction of a batch, reporting `wpaddr = FFFF` from a `PC`
-/// that was exactly where it should have been.
-///
-/// It costs nothing here — the corpus compares registers, scratch and cycles,
-/// not bus accesses — but the watchpoint has to know about it. `$FFFE` is
-/// still watched, so a real vector fetch is still caught.
-const MAME_DEAD_CYCLE: u16 = 0xFFFF;
-
-/// The direct page register every case runs with, so that direct-mode operands
-/// land in the scratch window.
-const DP: u8 = (SCRATCH_BASE >> 8) as u8;
-
-/// `E`, `F` and `I`, set in every generated `CC`.
-///
-/// `E` because the setup `RTI` pulls three bytes instead of twelve without it.
-/// `F` and `I` because an interrupt landing between two traced lines corrupts
-/// a case — the monitor never runs so nothing should raise one, but the mask
-/// costs nothing and the belt is worth the braces.
-const CC_FLOOR: u8 = 0b1101_0000;
-
-/// The flags a generated `CC` may vary: `H`, `N`, `Z`, `V`, `C`.
-const CC_RANDOM: u8 = 0b0010_1111;
+/// `orcc #$D0`.
+const GUARD_SIZE: u16 = 2;
 
 /// The trace action, verified by hand against a running `to770`.
 ///
-/// Seventeen arguments is the limit and this uses all seventeen. The `@` forms
-/// suppress side effects, which matters: the `!` forms would let reading
-/// memory from a trace action acknowledge a PIA interrupt.
+/// Seventeen arguments is the whole budget and this uses all seventeen. The
+/// `@` forms suppress side effects, which matters: the `!` forms would let
+/// reading memory from a trace action acknowledge a PIA interrupt.
 const TRACE_ACTION: &str = concat!(
     r#"{tracelog "%d A=%02X B=%02X X=%04X Y=%04X U=%04X S=%04X DP=%02X CC=%02X "#,
     r#"S0=%04X S2=%04X S4=%04X S6=%04X S8=%04X SA=%04X SC=%04X SE=%04X | ","#,
@@ -82,74 +41,15 @@ const TRACE_ACTION: &str = concat!(
     "w@7000,w@7002,w@7004,w@7006,w@7008,w@700A,w@700C,w@700E}"
 );
 
-/// One of the four addressing modes this batch exercises.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Immediate,
-    Direct,
-    Indexed,
-    Extended,
-}
-
-impl Mode {
-    /// The spelling that goes in the manifest and in the case name.
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Immediate => "immediate",
-            Self::Direct => "direct",
-            Self::Indexed => "indexed",
-            Self::Extended => "extended",
-        }
-    }
-}
-
-/// The register state one case starts from, as it sits in its interrupt frame.
-#[derive(Debug, Clone, Copy)]
-struct Frame {
-    cc: u8,
-    a: u8,
-    b: u8,
-    x: u16,
-    y: u16,
-    u: u16,
-}
-
-/// One generated case, before assembly.
-#[derive(Debug, Clone)]
-struct Spec {
-    name: String,
-    mnemonic: &'static str,
-    mode: Mode,
-    /// The operand as the assembler will read it, `"#$42"` or `"-3,x"`.
-    operand: String,
-    frame: Frame,
-    /// Every address the instruction will read or write.
-    ///
-    /// Computed constructively — the target address is picked first and the
-    /// register and offset are derived from it — rather than checked after the
-    /// fact. This is an assertion about *addresses*, not about results, so it
-    /// does not predict anything the trace is supposed to tell us.
-    touched: Vec<u16>,
-}
-
-/// What the trace cannot tell the replay test: which bytes each case was.
+/// What the trace cannot tell the replay test: which bytes each case was, and
+/// which group it belongs to.
 ///
 /// MAME's trace carries its own disassembly text but not the instruction
 /// bytes, so this is the one thing the generator knows that the harvester
 /// cannot rediscover.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
-    /// The batch name, `"batch-00"`.
     pub batch: String,
-    /// Where the scratch window starts.
-    pub scratch_base: u16,
-    /// How many bytes of it the trace carries.
-    pub scratch_len: usize,
-    /// The cases, sorted by address.
-    ///
-    /// A sorted list rather than a JSON object: object keys would have to be
-    /// strings, and `"24576"` sorting before `"6000"` is a diff nobody wants
-    /// to read.
     pub cases: Vec<ManifestCase>,
 }
 
@@ -169,9 +69,10 @@ impl Manifest {
 pub struct ManifestCase {
     /// Where the instruction under test begins.
     pub address: u16,
-    /// `"ADDA immediate #1"`.
     pub name: String,
     pub mnemonic: String,
+    /// The corpus directory this case's group writes to.
+    pub group: String,
     pub addressing_mode: String,
     /// The instruction's bytes, opcode first.
     pub bytes: Vec<u8>,
@@ -186,197 +87,231 @@ pub struct ManifestCase {
 /// Everything one batch produces.
 #[derive(Debug, Clone)]
 pub struct Batch {
+    /// `"batch-03"`.
+    pub name: String,
     /// The assembly source, kept so a human can read what ran.
     pub source: String,
     /// The MAME debugger script.
     pub script: String,
-    /// The manifest.
     pub manifest: Manifest,
 }
 
-/// Builds the forty-case smoke batch: `ADDA` and `ADDB`, four addressing
-/// modes, five cases each.
+/// Generates the whole sweep: every linear opcode, `cases_per_op` cases each,
+/// packed into as many batches as it takes.
 ///
-/// `trace_path` is written into the script verbatim, so an absolute path makes
-/// the run independent of MAME's working directory.
+/// `trace_dir` is written into each script verbatim, so an absolute path makes
+/// a run independent of MAME's working directory.
 ///
 /// # Errors
 ///
-/// If `asm6809` refuses the generated source, which would be a bug here or a
+/// If `asm6809` refuses a generated program, which would be a bug here or a
 /// gap in the assembler.
-pub fn smoke(seed: u64, trace_path: &str) -> Result<Batch, asm6809::Error> {
+pub fn sweep(seed: u64, cases_per_op: u32, trace_dir: &str) -> Result<Vec<Batch>, asm6809::Error> {
     let mut rng = SplitMix64::new(seed);
-
-    let scratch: Vec<u8> = (0..SCRATCH_LEN).map(|_| rng.next_u8()).collect();
-
-    let mut specs = Vec::new();
-    for mnemonic in ["ADDA", "ADDB"] {
-        for mode in [Mode::Immediate, Mode::Direct, Mode::Indexed, Mode::Extended] {
-            for n in 1..=5 {
-                specs.push(spec(&mut rng, mnemonic, mode, n));
-            }
+    let mut cases = Vec::new();
+    for op in linear_opcodes() {
+        for index in 1..=cases_per_op {
+            cases.push(case::build(&mut rng, op, index));
         }
     }
 
-    for spec in &specs {
-        for &addr in &spec.touched {
+    // The opcode table is not a random order, and that matters: the
+    // read-modify-writes sit together at the bottom of page one, so every
+    // `CLR` runs before every `TST`. `CLR` zeroes its operand and nothing
+    // re-randomises the window inside a batch, which leaves a long tail of
+    // cases reading nothing but zeros.
+    rng::shuffle(&mut rng, &mut cases);
+
+    let mut batches = Vec::new();
+    for chunk in pack(&cases) {
+        let name = format!("batch-{:02}", batches.len());
+        let trace = format!("{trace_dir}/{name}.trace");
+        batches.push(assemble(&mut rng, &name, chunk, &trace)?);
+    }
+    Ok(batches)
+}
+
+/// Splits the sweep into batches that fit in the code and frame regions.
+///
+/// The code region is what binds: a case costs a dozen bytes of program and
+/// twelve of frame, and there is four times as much room for frames.
+fn pack(cases: &[Case]) -> Vec<&[Case]> {
+    let code_room = CODE.end() - CODE.start() + 1 - TRAMPOLINE_SIZE; // the entry costs one
+    let frame_room = (FRAMES.end() - FRAMES.start() + 1) / FRAME_SIZE - 1; // one closes the batch
+
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut code = 0;
+    let mut frames = 0;
+    for (i, case) in cases.iter().enumerate() {
+        let cost = program_size(case);
+        if code + cost > code_room || frames + 1 > frame_room {
+            chunks.push(&cases[start..i]);
+            start = i;
+            code = 0;
+            frames = 0;
+        }
+        code += cost;
+        frames += 1;
+    }
+    if start < cases.len() {
+        chunks.push(&cases[start..]);
+    }
+    chunks
+}
+
+/// How many bytes of program one case costs, prologue and trampoline included.
+fn program_size(case: &Case) -> u16 {
+    let prologue = if case.prologue.is_some() { 4 } else { 0 };
+    let guard = if case.guard { GUARD_SIZE } else { 0 };
+    prologue + case.encoded_len() + guard + TRAMPOLINE_SIZE
+}
+
+/// Assembles one batch and checks the assembler agreed with the plan.
+fn assemble(
+    rng: &mut SplitMix64,
+    name: &str,
+    cases: &[Case],
+    trace: &str,
+) -> Result<Batch, asm6809::Error> {
+    // The scratch window is random except for its last word, which is the
+    // pointer the indirect indexed modes dereference.
+    let mut scratch: Vec<u8> = (0..scratch_len()).map(|_| rng.next_u8()).collect();
+    let pointer = (POINTER - SCRATCH.start()) as usize;
+    scratch[pointer..pointer + 2].copy_from_slice(&POINTER_TARGET.to_be_bytes());
+
+    let source = source(cases);
+    let assembled = asm6809::assemble(&source)?;
+
+    let mut manifest = Manifest {
+        batch: name.to_owned(),
+        cases: Vec::with_capacity(cases.len()),
+    };
+    for (i, case) in cases.iter().enumerate() {
+        let address = symbol(&assembled, &format!("case_{i}"));
+        let trampoline = symbol(&assembled, &format!("tramp_{i}"));
+        let bytes = extract(&assembled, address, (trampoline - address) as usize);
+        check(case, address, &bytes);
+        manifest.cases.push(ManifestCase {
+            address,
+            name: case.name.clone(),
+            mnemonic: case.op.name.to_owned(),
+            group: case.op.group.dir().to_owned(),
+            addressing_mode: format!("{:?}", case.op.mode).to_lowercase(),
+            bytes,
+            trampoline,
+        });
+    }
+
+    for (addr, bytes) in assembled.segments() {
+        for i in 0..bytes.len() {
+            let addr = addr.wrapping_add(i as u16);
             assert!(
-                window().contains(&addr),
-                "{}: ${addr:04X} is outside the logged window — \
-                 the replay could not restore it and a difference there would go unseen",
-                spec.name
+                RAM.contains(&addr),
+                "{name}: ${addr:04X} is outside base RAM"
+            );
+            assert!(
+                !SCRATCH.contains(&addr),
+                "{name}: the program would overwrite the scratch window at ${addr:04X}"
             );
         }
     }
 
-    let source = source(&specs);
-    let assembled = asm6809::assemble(&source)?;
-
-    let manifest = Manifest {
-        batch: "batch-00".to_owned(),
-        scratch_base: SCRATCH_BASE,
-        scratch_len: SCRATCH_LEN,
-        cases: specs
-            .iter()
-            .enumerate()
-            .map(|(i, spec)| {
-                let address = symbol(&assembled, &format!("case_{i}"));
-                let trampoline = symbol(&assembled, &format!("tramp_{i}"));
-                ManifestCase {
-                    address,
-                    name: spec.name.clone(),
-                    mnemonic: spec.mnemonic.to_owned(),
-                    addressing_mode: spec.mode.as_str().to_owned(),
-                    bytes: extract(&assembled, address, (trampoline - address) as usize),
-                    trampoline,
-                }
-            })
-            .collect(),
-    };
-
-    let script = script(&assembled, &scratch, trace_path);
-
     Ok(Batch {
+        name: name.to_owned(),
         source,
-        script,
+        script: script(&assembled, &scratch, trace),
         manifest,
     })
 }
 
-/// The logged scratch window, as a range.
-fn window() -> std::ops::Range<u16> {
-    SCRATCH_BASE..SCRATCH_BASE + SCRATCH_LEN as u16
-}
-
-/// An address in the eight bytes in the middle of the window.
-fn operand_address(rng: &mut SplitMix64) -> u16 {
-    let span = u32::from(OPERAND_RANGE.end() - OPERAND_RANGE.start() + 1);
-    OPERAND_RANGE.start() + rng.below(span) as u16
-}
-
-/// One case: a random machine state, and an operand that addresses the scratch
-/// window from it.
+/// Confronts the plan with what the assembler produced.
 ///
-/// The target address is picked first and everything else derived from it.
-/// That is the difference between a generator that is *known* to stay in the
-/// window and one that is merely expected to.
-fn spec(rng: &mut SplitMix64, mnemonic: &'static str, mode: Mode, n: u32) -> Spec {
-    // The index registers sit in the operand range too, which keeps every
-    // offset small enough for the 5-bit indexed form.
-    let frame = Frame {
-        cc: CC_FLOOR | (rng.next_u8() & CC_RANDOM),
-        a: rng.next_u8(),
-        b: rng.next_u8(),
-        x: operand_address(rng),
-        y: operand_address(rng),
-        u: operand_address(rng),
-    };
-
-    let target = operand_address(rng);
-
-    // `ADDA` and `ADDB` read one byte and write none, and an immediate operand
-    // is in the instruction stream rather than in memory.
-    let touched = match mode {
-        Mode::Immediate => Vec::new(),
-        _ => vec![target],
-    };
-
-    let operand = match mode {
-        Mode::Immediate => format!("#${:02X}", rng.next_u8()),
-        Mode::Direct => format!("<${:02X}", target as u8),
-        Mode::Extended => format!(">${target:04X}"),
-        Mode::Indexed => {
-            // A 5-bit constant offset from X, Y or U.
-            let (register, base) = match rng.below(3) {
-                0 => ("x", frame.x),
-                1 => ("y", frame.y),
-                _ => ("u", frame.u),
-            };
-            format!("{},{register}", i32::from(target) - i32::from(base))
-        }
-    };
-
-    Spec {
-        name: format!("{mnemonic} {} #{n}", mode.as_str()),
-        mnemonic,
-        mode,
-        operand,
-        frame,
-        touched,
-    }
+/// A wrong length would put every later case at the wrong address, and a wrong
+/// opcode would mean the sweep silently tested something other than what it
+/// set out to. Both are cheap to check and expensive to miss.
+fn check(case: &Case, address: u16, bytes: &[u8]) {
+    assert_eq!(
+        bytes.len() as u16,
+        case.encoded_len(),
+        "{} at ${address:04X}: the assembler emitted {} bytes, the layout planned {}",
+        case.name,
+        bytes.len(),
+        case.encoded_len()
+    );
+    let expected: Vec<u8> = case
+        .op
+        .prefix()
+        .into_iter()
+        .chain(std::iter::once(case.op.opcode))
+        .collect();
+    assert_eq!(
+        &bytes[..expected.len()],
+        &expected[..],
+        "{} assembled to an opcode the catalog did not ask for",
+        case.name
+    );
 }
 
 /// The whole batch as assembly.
-fn source(specs: &[Spec]) -> String {
-    let mut s = String::new();
-    s.push_str("; Generated by to7-tools. Do not edit.\n");
-    s.push_str(&format!("        org   ${CODE_ORG:04X}\n"));
-    s.push_str("entry:  lds   #frame_0\n        rti\n");
+fn source(cases: &[Case]) -> String {
+    let mut out = String::new();
+    out.push_str("; Generated by to7-tools. Do not edit.\n;\n");
+    out.push_str("; Each case is one instruction followed by a trampoline: `LDS` points at\n");
+    out.push_str("; the next twelve-byte interrupt frame and `RTI` pulls CC, A, B, DP, X, Y,\n");
+    out.push_str("; U and PC out of it in one go, landing on the next case.\n");
+    let _ = writeln!(out, "        org   ${:04X}", CODE.start());
+    out.push_str("entry:  lds   #frame_0\n        rti\n");
 
-    for (i, spec) in specs.iter().enumerate() {
-        let _ = writeln!(s, "; --- {} ---", spec.name);
-        let _ = writeln!(
-            s,
-            "case_{i}:  {}   {}",
-            spec.mnemonic.to_lowercase(),
-            spec.operand
-        );
-        let _ = writeln!(s, "tramp_{i}: lds   #frame_{}", i + 1);
-        s.push_str("        rti\n");
-    }
-
-    let _ = writeln!(s, "        org   ${FRAME_ORG:04X}");
-    for i in 0..=specs.len() {
-        // The last frame lands on the halt instruction the breakpoint watches.
-        let pc = if i == specs.len() {
-            "halt".to_owned()
+    for (i, case) in cases.iter().enumerate() {
+        let _ = writeln!(out, "\n; --- {} ---", case.name);
+        if let Some(prologue) = &case.prologue {
+            out.push_str(
+                "; `S` is the one register a frame cannot choose: after the RTI it is\n\
+                 ; whatever the frame layout leaves, which is out among the frames. A push\n\
+                 ; from there would write twelve bytes the corpus cannot see, straight\n\
+                 ; through the frames of later cases. So this case's frame points here, one\n\
+                 ; instruction earlier, and the LDS puts S inside the scratch window.\n",
+            );
+            let _ = writeln!(out, "pre_{i}:   {prologue}");
+        }
+        let _ = writeln!(out, "case_{i}:  {}", case.body);
+        if case.guard {
+            out.push_str(
+                "; PULS CC took its new CC from the window, which holds whatever earlier\n\
+                 ; cases left there. If E came back clear, the RTI below would pull three\n\
+                 ; bytes instead of twelve and the run would end here.\n",
+            );
+            let _ = writeln!(out, "tramp_{i}: orcc  #$D0");
+            let _ = writeln!(out, "        lds   #frame_{}", i + 1);
         } else {
-            format!("case_{i}")
-        };
-        let f = specs.get(i).map_or(
-            Frame {
-                cc: CC_FLOOR,
-                a: 0,
-                b: 0,
-                x: SCRATCH_BASE,
-                y: SCRATCH_BASE,
-                u: SCRATCH_BASE,
-            },
-            |spec| spec.frame,
-        );
-        let _ = writeln!(s, "frame_{i}: fcb   ${:02X}       ; CC", f.cc);
-        let _ = writeln!(s, "        fcb   ${:02X}       ; A", f.a);
-        let _ = writeln!(s, "        fcb   ${:02X}       ; B", f.b);
-        let _ = writeln!(s, "        fcb   ${DP:02X}       ; DP");
-        let _ = writeln!(s, "        fdb   ${:04X}     ; X", f.x);
-        let _ = writeln!(s, "        fdb   ${:04X}     ; Y", f.y);
-        let _ = writeln!(s, "        fdb   ${:04X}     ; U", f.u);
-        let _ = writeln!(s, "        fdb   {pc}       ; PC");
+            let _ = writeln!(out, "tramp_{i}: lds   #frame_{}", i + 1);
+        }
+        out.push_str("        rti\n");
     }
 
-    let _ = writeln!(s, "        org   ${HALT:04X}");
-    s.push_str("halt:   nop\n");
-    s
+    let _ = writeln!(out, "\n        org   ${:04X}", FRAMES.start());
+    for i in 0..=cases.len() {
+        // The last frame lands on the halt instruction the breakpoint watches.
+        let landing = match cases.get(i) {
+            None => "halt".to_owned(),
+            Some(case) if case.prologue.is_some() => format!("pre_{i}"),
+            Some(_) => format!("case_{i}"),
+        };
+        let frame = cases.get(i).map_or(Frame::CLOSING, |case| case.frame);
+        let _ = writeln!(out, "frame_{i}: fcb   ${:02X}       ; CC", frame.cc);
+        let _ = writeln!(out, "        fcb   ${:02X}       ; A", frame.a);
+        let _ = writeln!(out, "        fcb   ${:02X}       ; B", frame.b);
+        let _ = writeln!(out, "        fcb   ${:02X}       ; DP", frame.dp);
+        let _ = writeln!(out, "        fdb   ${:04X}     ; X", frame.x);
+        let _ = writeln!(out, "        fdb   ${:04X}     ; Y", frame.y);
+        let _ = writeln!(out, "        fdb   ${:04X}     ; U", frame.u);
+        let _ = writeln!(out, "        fdb   {landing}       ; PC");
+    }
+
+    let _ = writeln!(out, "\n        org   ${HALT:04X}");
+    out.push_str("halt:   nop\n");
+    out
 }
 
 /// The debugger script: the bytes, the entry point, the breakpoint, the trace.
@@ -393,22 +328,21 @@ fn source(specs: &[Spec]) -> String {
 ///   and vanished into video RAM. Of the 256 byte values, `CC` is the only one
 ///   that spells a debugger symbol.
 /// * `0B` starts with the `0b` binary prefix and has no binary digits after
-///   it, so it reads as zero. Every `$0B` in the batch — twenty-one of them,
-///   in operands, in index registers and in the code itself — was loaded as
-///   `$00`.
+///   it, so it reads as zero.
 ///
 /// `0x` in front of both sides settles both, and it settles them for the whole
 /// class rather than for the two members of it we happened to trip over.
-fn script(assembled: &asm6809::Assembled, scratch: &[u8], trace_path: &str) -> String {
+fn script(assembled: &asm6809::Assembled, scratch: &[u8], trace: &str) -> String {
     let mut s = String::new();
     s.push_str("# Generated by to7-tools. Do not edit.\n");
     s.push_str("# The monitor never runs: this script sets PC before the first\n");
     s.push_str("# instruction, which both protects the program from the monitor's\n");
     s.push_str("# low-RAM clear and leaves the MC6846 and both PIAs unarmed.\n");
 
-    s.push_str("\n# The scratch window.\n");
+    s.push_str("\n# The scratch window. Its last word is the pointer the indirect\n");
+    s.push_str("# indexed modes dereference; nothing in the batch ever writes to it.\n");
     for (i, byte) in scratch.iter().enumerate() {
-        poke(&mut s, SCRATCH_BASE + i as u16, *byte);
+        poke(&mut s, SCRATCH.start() + i as u16, *byte);
     }
 
     s.push_str("\n# The program and the interrupt frames.\n");
@@ -418,21 +352,20 @@ fn script(assembled: &asm6809::Assembled, scratch: &[u8], trace_path: &str) -> S
         }
     }
 
-    let _ = writeln!(s, "\ndo pc = 0x{CODE_ORG:04X}");
+    let _ = writeln!(s, "\ndo pc = 0x{:04X}", CODE.start());
     let _ = writeln!(s, "bp 0x{HALT:04X},1,{{traceflush; quit}}");
 
-    // Every access the batch makes is inside base RAM, so a read anywhere else
-    // -- bar MAME's dead-cycle address -- is an opcode fetch by a PC that is no
+    // Every access the batch makes is inside base RAM, bar MAME's dead-cycle
+    // address, so a read anywhere else is an opcode fetch by a PC that is no
     // longer ours. Without this the run does not stop: it wanders through
     // unmapped memory reading `$FF`, which disassembles as `STU $FFFF`, and
     // walks forward for ever.
     //
     // The message carries `wpaddr` as well as `curpc`. Which address was
-    // touched is what tells a false positive from a real runaway, and it is
-    // the difference between diagnosing one in a single run and guessing.
+    // touched is what tells a false positive from a real runaway.
     s.push_str("\n# A PC that leaves base RAM stops the run where it left.\n");
-    let below = (0x0000, RAM_LO);
-    let above = (RAM_HI + 1, MAME_DEAD_CYCLE - RAM_HI - 1);
+    let below = (0x0000, *RAM.start());
+    let above = (RAM.end() + 1, MAME_DEAD_CYCLE - RAM.end() - 1);
     for (base, len) in [below, above] {
         let _ = writeln!(
             s,
@@ -441,10 +374,24 @@ fn script(assembled: &asm6809::Assembled, scratch: &[u8], trace_path: &str) -> S
              traceflush; quit}}"
         );
     }
-    let _ = writeln!(s, "trace {trace_path},,noloop,{TRACE_ACTION}");
+
+    let _ = writeln!(s, "trace {trace},,noloop,{TRACE_ACTION}");
     s.push_str("go\n");
     s
 }
+
+/// The address MAME's MC6809E core reads during its internal cycles.
+///
+/// Every instruction with a dead cycle touches it, so it is the one address
+/// outside base RAM that a healthy run reads constantly. Established by
+/// experiment: a runaway watchpoint over `$A000-$FFFF` fired on the first
+/// four-cycle instruction of a batch, reporting `wpaddr = FFFF` from a `PC`
+/// that was exactly where it should have been.
+///
+/// It costs nothing here — the corpus compares registers, scratch and cycles,
+/// not bus accesses — but the watchpoint has to know about it. `$FFFE` is
+/// still watched, so a real vector fetch is still caught.
+const MAME_DEAD_CYCLE: u16 = 0xFFFF;
 
 /// One byte written into the machine's memory.
 ///
@@ -475,129 +422,85 @@ fn extract(assembled: &asm6809::Assembled, addr: u16, len: usize) -> Vec<u8> {
     panic!("no segment holds {len} bytes at ${addr:04X}");
 }
 
-/// Every address the batch writes to, for the test that checks it stays in
-/// base RAM.
-#[cfg(test)]
-fn written_addresses(assembled: &asm6809::Assembled) -> BTreeSet<u16> {
-    let mut set = BTreeSet::new();
-    for (addr, bytes) in assembled.segments() {
-        for i in 0..bytes.len() {
-            set.insert(addr.wrapping_add(i as u16));
-        }
+/// Every group the sweep produces cases for, with how many.
+#[must_use]
+pub fn coverage(batches: &[Batch]) -> Vec<(Group, usize)> {
+    let mut counts = Vec::new();
+    for group in Group::ALL {
+        let n = batches
+            .iter()
+            .flat_map(|b| &b.manifest.cases)
+            .filter(|c| c.group == group.dir())
+            .count();
+        counts.push((group, n));
     }
-    set
+    counts
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn batch() -> Batch {
-        smoke(0x0D15_EA5E, "/tmp/batch-00.trace").expect("the generated source must assemble")
+    /// Four cases per opcode rather than thirty-two: the tests here are about
+    /// the packing and the assembler agreeing, and both show up at any scale.
+    fn batches() -> Vec<Batch> {
+        sweep(0x0D15_EA5E, 4, "/tmp").expect("the generated source must assemble")
     }
 
     #[test]
-    fn every_byte_the_batch_writes_is_in_base_ram() {
-        let batch = batch();
-        let assembled = asm6809::assemble(&batch.source).unwrap();
-        for addr in written_addresses(&assembled) {
+    fn every_case_in_the_sweep_lands_in_exactly_one_batch() {
+        let batches = batches();
+        let total: usize = batches.iter().map(|b| b.manifest.cases.len()).sum();
+        assert_eq!(total, 221 * 4);
+    }
+
+    #[test]
+    fn each_batch_is_sorted_and_its_cases_are_distinct() {
+        for batch in batches() {
             assert!(
-                (RAM_LO..=RAM_HI).contains(&addr),
-                "${addr:04X} is outside the TO7/70's base RAM"
+                batch
+                    .manifest
+                    .cases
+                    .windows(2)
+                    .all(|w| w[0].address < w[1].address),
+                "{} is not sorted",
+                batch.name
             );
         }
     }
 
+    /// The trampoline follows the instruction immediately, which is what lets
+    /// the harvester read the state after it off the next trace line.
     #[test]
-    fn the_program_never_overlaps_the_scratch_window() {
-        let batch = batch();
-        let assembled = asm6809::assemble(&batch.source).unwrap();
-        for addr in written_addresses(&assembled) {
-            assert!(
-                !window().contains(&addr),
-                "the program would overwrite the scratch window at ${addr:04X}"
-            );
+    fn the_trampoline_is_exactly_one_instruction_past_the_case() {
+        for batch in batches() {
+            for case in &batch.manifest.cases {
+                assert_eq!(
+                    case.trampoline - case.address,
+                    case.bytes.len() as u16,
+                    "{}",
+                    case.name
+                );
+            }
         }
     }
 
-    /// The window is the only memory the corpus can see, so an address
-    /// outside it is either a case that fails for no reason or — worse — a
-    /// change MAME made that the corpus silently fails to record.
     #[test]
-    fn every_address_a_case_touches_is_inside_the_logged_window() {
-        let mut rng = SplitMix64::new(99);
-        for mode in [Mode::Immediate, Mode::Direct, Mode::Indexed, Mode::Extended] {
-            for _ in 0..2000 {
-                let spec = spec(&mut rng, "ADDA", mode, 1);
-                for addr in spec.touched {
-                    assert!(window().contains(&addr), "${addr:04X} for {}", spec.name);
-                    assert!(
-                        OPERAND_RANGE.contains(&addr),
-                        "${addr:04X} is in the window but outside the operand range"
-                    );
+    fn every_literal_in_every_script_carries_its_base() {
+        for batch in batches() {
+            for line in batch.script.lines() {
+                let Some((target, value)) = line.split_once(" = ") else {
+                    continue;
+                };
+                if !target.starts_with("b@") {
+                    continue; // `do pc = 0x6000` names a register, not an address.
                 }
+                assert!(
+                    target.starts_with("b@0x") && value.starts_with("0x"),
+                    "{}: an unprefixed literal: {line}",
+                    batch.name
+                );
             }
-        }
-    }
-
-    /// The 5-bit indexed form only reaches -16..15, and the batch depends on
-    /// every indexed case fitting in it: a wider form would be two bytes
-    /// longer than the trampoline arithmetic assumes.
-    #[test]
-    fn every_indexed_case_fits_the_five_bit_offset_form() {
-        let batch = batch();
-        for case in &batch.manifest.cases {
-            if case.addressing_mode == "indexed" {
-                assert_eq!(case.bytes.len(), 2, "{}", case.name);
-            }
-        }
-    }
-
-    #[test]
-    fn there_are_forty_cases_and_the_manifest_is_sorted() {
-        let batch = batch();
-        assert_eq!(batch.manifest.cases.len(), 40);
-        assert!(
-            batch
-                .manifest
-                .cases
-                .windows(2)
-                .all(|w| w[0].address < w[1].address)
-        );
-    }
-
-    #[test]
-    fn every_case_carries_the_bytes_of_one_instruction() {
-        let batch = batch();
-        for case in &batch.manifest.cases {
-            assert!(
-                (1..=3).contains(&case.bytes.len()),
-                "{}: {} bytes",
-                case.name,
-                case.bytes.len()
-            );
-            assert_eq!(case.trampoline - case.address, case.bytes.len() as u16);
-        }
-    }
-
-    /// The debugger's right-hand side is an expression, not a literal. `CC`
-    /// names the condition code register and `0B` reads as an empty binary
-    /// literal, so a bare hex byte can be silently loaded as something else.
-    /// Both operands of every poke carry their base.
-    #[test]
-    fn every_literal_in_the_script_carries_its_base() {
-        let batch = batch();
-        for line in batch.script.lines() {
-            let Some((target, value)) = line.split_once(" = ") else {
-                continue;
-            };
-            if !target.starts_with("b@") {
-                continue; // `do pc = 0x6000` names a register, not an address.
-            }
-            assert!(
-                target.starts_with("b@0x") && value.starts_with("0x"),
-                "an unprefixed literal: {line}"
-            );
         }
     }
 
@@ -605,36 +508,32 @@ mod tests {
     /// `$CC` was loaded as the CC register and `$0B` as zero.
     #[test]
     fn the_two_values_that_lie_when_bare_are_written_prefixed() {
-        let batch = batch();
-        assert!(batch.script.contains("= 0xCC"));
-        assert!(batch.script.contains("= 0x0B"));
-        assert!(!batch.script.contains("= CC"));
-        assert!(!batch.script.contains("= 0B"));
+        for batch in batches() {
+            assert!(!batch.script.contains("= CC"));
+            assert!(!batch.script.contains("= 0B"));
+        }
     }
 
-    /// The generator must be a pure function of its seed, or the corpus stops
-    /// being reproducible.
+    /// Every batch plants the pointer, or every indirect case in it walks off
+    /// into whatever the scratch happened to hold.
     #[test]
-    fn the_same_seed_produces_the_same_batch() {
-        let a = smoke(7, "/tmp/t").unwrap();
-        let b = smoke(7, "/tmp/t").unwrap();
-        assert_eq!(a.source, b.source);
-        assert_eq!(a.script, b.script);
+    fn every_batch_plants_the_indirect_pointer() {
+        for batch in batches() {
+            let hi = format!("b@0x{POINTER:04X} = 0x{:02X}", POINTER_TARGET >> 8);
+            let lo = format!("b@0x{:04X} = 0x{:02X}", POINTER + 1, POINTER_TARGET as u8);
+            assert!(batch.script.contains(&hi), "{}", batch.name);
+            assert!(batch.script.contains(&lo), "{}", batch.name);
+        }
     }
 
-    /// Every generated `CC` masks both interrupts and has `E` set, or the
-    /// setup `RTI` would pull three bytes instead of twelve.
     #[test]
-    fn every_frame_masks_the_interrupts_and_sets_e() {
-        let mut rng = SplitMix64::new(1);
-        for _ in 0..1000 {
-            let spec = spec(&mut rng, "ADDA", Mode::Immediate, 1);
-            assert_eq!(
-                spec.frame.cc & CC_FLOOR,
-                CC_FLOOR,
-                "CC={:02X}",
-                spec.frame.cc
-            );
+    fn the_same_seed_produces_the_same_batches() {
+        let a = sweep(7, 2, "/tmp").unwrap();
+        let b = sweep(7, 2, "/tmp").unwrap();
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!(a.source, b.source);
+            assert_eq!(a.script, b.script);
         }
     }
 }

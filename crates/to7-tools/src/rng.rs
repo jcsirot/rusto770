@@ -48,6 +48,25 @@ impl SplitMix64 {
     }
 }
 
+/// Shuffles in place, Fisher-Yates.
+///
+/// The sweep needs this because the opcode table is not a random order: the
+/// read-modify-writes sit together at the bottom of page one, so every `CLR`
+/// case runs before every `TST` one. `CLR` zeroes its operand byte, and the
+/// window is never re-randomised inside a batch — so an unshuffled sweep hands
+/// a long tail of cases nothing but zeros to work on, and `ADDA <$07` with a
+/// zero operand tests very little.
+///
+/// Shuffling scatters the stores and pushes, whose operands are register
+/// values, among the instructions that read, and the window stays varied for
+/// the whole run.
+pub fn shuffle<T>(rng: &mut SplitMix64, items: &mut [T]) {
+    for i in (1..items.len()).rev() {
+        let j = rng.below(i as u32 + 1) as usize;
+        items.swap(i, j);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +79,28 @@ mod tests {
         assert_eq!(rng.next_u64(), 0xE220_A839_7B1D_CDAF);
         assert_eq!(rng.next_u64(), 0x6E78_9E6A_A1B9_65F4);
         assert_eq!(rng.next_u64(), 0x06C4_5D18_8009_454F);
+    }
+
+    #[test]
+    fn a_shuffle_is_a_permutation() {
+        let mut rng = SplitMix64::new(4);
+        let mut items: Vec<u32> = (0..500).collect();
+        shuffle(&mut rng, &mut items);
+        assert_ne!(items, (0..500).collect::<Vec<_>>(), "nothing moved");
+        items.sort_unstable();
+        assert_eq!(items, (0..500).collect::<Vec<_>>(), "something was lost");
+    }
+
+    #[test]
+    fn the_same_seed_shuffles_the_same_way() {
+        let order = |seed| {
+            let mut rng = SplitMix64::new(seed);
+            let mut items: Vec<u32> = (0..100).collect();
+            shuffle(&mut rng, &mut items);
+            items
+        };
+        assert_eq!(order(9), order(9));
+        assert_ne!(order(9), order(10));
     }
 
     #[test]

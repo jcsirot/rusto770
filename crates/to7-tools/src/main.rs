@@ -2,19 +2,18 @@
 //!
 //! ```sh
 //! cargo run -p to7-tools -- generate --out-dir work
-//! mame to770 -window -debug -debugscript work/batch-00.dbg
-//! cargo run -p to7-tools -- harvest \
-//!     --trace work/batch-00.trace \
-//!     --manifest work/batch-00.manifest.json \
-//!     --out corpus/smoke.json
+//! MAME_HOME=~/Games/mame work/run-mame.sh
+//! cargo run -p to7-tools -- harvest --work-dir work --corpus-dir corpus
 //! ```
 
+use std::fmt::Write as _;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use to7_tools::{batch, harvest};
+use to7_tools::{batch, corpus, harvest};
 
 #[derive(Debug, Parser)]
 #[command(about = "Generate and harvest the MAME-derived 6809 test corpus")]
@@ -25,23 +24,25 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Writes the debugger script, the manifest and the assembly source.
+    /// Writes one debugger script, manifest and assembly source per batch,
+    /// plus the shell script that runs MAME over all of them.
     Generate {
-        /// Where the three files go. MAME writes its trace here too.
+        /// Where the files go. MAME writes its traces here too.
         #[arg(long, default_value = "work")]
         out_dir: PathBuf,
         /// The PRNG seed. Changing it changes the corpus.
         #[arg(long, default_value_t = 0x0D15_EA5E)]
         seed: u64,
+        /// How many cases to generate for each opcode.
+        #[arg(long, default_value_t = 32)]
+        cases_per_op: u32,
     },
-    /// Turns a trace and its manifest into corpus JSON.
+    /// Turns the traces and their manifests into corpus JSON.
     Harvest {
-        #[arg(long)]
-        trace: PathBuf,
-        #[arg(long)]
-        manifest: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
+        #[arg(long, default_value = "work")]
+        work_dir: PathBuf,
+        #[arg(long, default_value = "corpus")]
+        corpus_dir: PathBuf,
     },
 }
 
@@ -57,68 +58,111 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     match Cli::parse().command {
-        Command::Generate { out_dir, seed } => generate(&out_dir, seed),
+        Command::Generate {
+            out_dir,
+            seed,
+            cases_per_op,
+        } => generate(&out_dir, seed, cases_per_op),
         Command::Harvest {
-            trace,
-            manifest,
-            out,
-        } => run_harvest(&trace, &manifest, &out),
+            work_dir,
+            corpus_dir,
+        } => run_harvest(&work_dir, &corpus_dir),
     }
 }
 
-fn generate(out_dir: &Path, seed: u64) -> Result<(), Box<dyn std::error::Error>> {
+fn generate(
+    out_dir: &Path,
+    seed: u64,
+    cases_per_op: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out_dir)?;
     // MAME resolves the trace path against its own working directory, which is
-    // not ours: an absolute path is what makes the run reproducible from
+    // not ours: an absolute path is what makes a run reproducible from
     // anywhere.
-    let trace_path = std::path::absolute(out_dir.join("batch-00.trace"))?;
-    let trace_path = trace_path.to_str().ok_or("the output path is not UTF-8")?;
+    let absolute = std::path::absolute(out_dir)?;
+    let trace_dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
 
-    let batch = batch::smoke(seed, trace_path)?;
+    let batches = batch::sweep(seed, cases_per_op, trace_dir)?;
 
-    write(&out_dir.join("batch-00.asm"), &batch.source)?;
-    write(&out_dir.join("batch-00.dbg"), &batch.script)?;
-    write(
-        &out_dir.join("batch-00.manifest.json"),
-        &format!("{}\n", serde_json::to_string_pretty(&batch.manifest)?),
-    )?;
+    for b in &batches {
+        write(&out_dir.join(format!("{}.asm", b.name)), &b.source)?;
+        write(&out_dir.join(format!("{}.dbg", b.name)), &b.script)?;
+        write(
+            &out_dir.join(format!("{}.manifest.json", b.name)),
+            &format!("{}\n", serde_json::to_string_pretty(&b.manifest)?),
+        )?;
+    }
 
-    println!("{} cases", batch.manifest.cases.len());
-    println!(
-        "next: mame to770 -window -debug -debugscript {}",
-        out_dir.join("batch-00.dbg").display()
-    );
+    let runner = out_dir.join("run-mame.sh");
+    write(&runner, &runner_script(&batches, trace_dir))?;
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
+
+    let total: usize = batches.iter().map(|b| b.manifest.cases.len()).sum();
+    println!("{total} cases in {} batches", batches.len());
+    for (group, n) in batch::coverage(&batches) {
+        println!("  {:<12} {n:>5}", group.dir());
+    }
+    println!("next: {}", runner.display());
     Ok(())
 }
 
-fn run_harvest(
-    trace: &Path,
-    manifest: &Path,
-    out: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let manifest: batch::Manifest = serde_json::from_str(&std::fs::read_to_string(manifest)?)?;
-    let lines = harvest::parse(&std::fs::read_to_string(trace)?)?;
-    let harvested = harvest::harvest(&lines, &manifest);
+/// The shell script that runs MAME once per batch.
+///
+/// It stops at the first batch that produces no trace rather than carrying on
+/// and leaving the harvester to discover the gap later.
+fn runner_script(batches: &[batch::Batch], trace_dir: &str) -> String {
+    let mut s = String::from(
+        "#!/bin/sh\n\
+         # Generated by to7-tools. Do not edit.\n\
+         #\n\
+         # Runs MAME once per batch. Each run quits by itself: the debugger script\n\
+         # breaks on the halt instruction the last trampoline points at, and a\n\
+         # watchpoint stops it early if the PC ever leaves base RAM.\n\
+         #\n\
+         # MAME must find the `to770` romset on its rompath, so MAME_HOME should be\n\
+         # the directory holding mame.ini.\n\
+         set -e\n\
+         MAME=${MAME:-mame}\n\
+         MAME_HOME=${MAME_HOME:-.}\n\
+         cd \"$MAME_HOME\"\n\n",
+    );
+    for b in batches {
+        let name = &b.name;
+        let _ = write!(
+            s,
+            "echo \"{name}\"\n\
+             rm -f {trace_dir}/{name}.trace\n\
+             \"$MAME\" to770 -window -debug -video none -sound none -nothrottle \\\n\
+                 -debugscript {trace_dir}/{name}.dbg\n\
+             test -s {trace_dir}/{name}.trace || {{ echo \"{name}: no trace\" >&2; exit 1; }}\n\n"
+        );
+    }
+    s
+}
 
-    println!("{} trace lines", lines.len());
-    println!("{} cases", harvested.cases.len());
-    println!("{} discarded", harvested.discards.len());
-    for discard in &harvested.discards {
-        println!("  {discard}");
+fn run_harvest(work_dir: &Path, corpus_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let harvested = harvest::all(work_dir)?;
+
+    for report in &harvested.batches {
+        println!(
+            "{:<10} {:>5} lines  {:>5} cases  {:>3} discarded",
+            report.batch, report.lines, report.cases, report.discards
+        );
+        for discard in &report.details {
+            println!("    {discard}");
+        }
     }
 
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    write(out, &to7_tools::corpus::to_json(&harvested.cases))?;
-    println!("wrote {}", out.display());
+    let written = corpus::write_tree(corpus_dir, &harvested.cases)?;
+    println!("\n{} cases in {} files", harvested.cases.len(), written);
 
     // The expected discard count is zero, and a non-zero one is a fact about
     // the machine rather than noise to absorb. Say so with an exit code.
-    if harvested.discards.is_empty() {
+    let discards: usize = harvested.batches.iter().map(|b| b.discards).sum();
+    if discards == 0 {
         Ok(())
     } else {
-        Err(format!("{} case(s) discarded", harvested.discards.len()).into())
+        Err(format!("{discards} case(s) discarded").into())
     }
 }
 

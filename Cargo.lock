@@ -312,6 +312,7 @@ version = "0.1.0"
 dependencies = [
  "asm6809",
  "clap",
+ "m6809",
  "serde",
  "serde_json",
 ]

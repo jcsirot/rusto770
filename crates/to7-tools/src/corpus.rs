@@ -5,7 +5,9 @@
 //! only trustworthy if a regeneration produces a diff a human can read, and a
 //! compressed or single-line file produces one nobody will look at.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -51,8 +53,9 @@ pub struct State {
 /// Where the scratch window lives.
 ///
 /// `DP` is the high byte of this address, so direct-mode operands land in the
-/// window; `X`, `Y` and `U` are seeded inside it, so indexed modes do too.
-pub const SCRATCH_BASE: u16 = 0x7000;
+/// window; the index registers are seeded inside it, so indexed modes do too.
+/// See [`crate::layout`] for the rest of the memory map.
+pub const SCRATCH_BASE: u16 = *crate::layout::SCRATCH.start();
 
 /// How much of the scratch window the trace can carry.
 ///
@@ -68,15 +71,7 @@ pub const SCRATCH_BASE: u16 = 0x7000;
 /// no reason; an address written outside is a change MAME made that the corpus
 /// cannot record, so a real difference goes undetected. The second is the
 /// worse of the two, because it fails silently.
-pub const SCRATCH_LEN: usize = 16;
-
-/// The range operand addresses are drawn from: the eight bytes in the middle
-/// of the window.
-///
-/// The four bytes of headroom at each end are what absorb a 16-bit access at
-/// the top of the range and a `,--X` at the bottom, and they are *inside* the
-/// logged window rather than outside it.
-pub const OPERAND_RANGE: core::ops::RangeInclusive<u16> = 0x7004..=0x700B;
+pub const SCRATCH_LEN: usize = crate::layout::scratch_len();
 
 /// Writes the corpus as JSON, one line per state.
 ///
@@ -188,4 +183,75 @@ mod tests {
         let parsed: Vec<Case> = serde_json::from_str(&to_json(&[])).unwrap();
         assert!(parsed.is_empty());
     }
+}
+
+/// One case, and where in the corpus tree it belongs.
+///
+/// The group and the mnemonic are the directory and the file name, so neither
+/// appears inside the JSON: a case in `corpus/arithmetic/adda.json` does not
+/// need a field saying it is an `ADDA` in the arithmetic group.
+#[derive(Debug, Clone)]
+pub struct Filed {
+    pub group: String,
+    pub mnemonic: String,
+    pub case: Case,
+}
+
+/// One line of `corpus/index.json`.
+///
+/// The index exists because the replay test walks a tree rather than naming
+/// files. Without it a corpus file that went missing would simply stop being
+/// replayed, and the coverage would shrink in silence — which is the failure
+/// mode this whole pipeline is built to avoid. The test reads the index first
+/// and fails on any file it names that is absent or the wrong size.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexEntry {
+    pub group: String,
+    pub mnemonic: String,
+    /// Relative to the corpus directory, `"arithmetic/adda.json"`.
+    pub file: String,
+    pub cases: usize,
+}
+
+/// Writes the corpus as `<group>/<mnemonic>.json`, plus the index.
+///
+/// Returns how many case files were written.
+///
+/// The tree is rebuilt from scratch: a mnemonic that stops being generated
+/// must stop having a file, or the next run replays a corpus half of which
+/// nothing produced any more.
+///
+/// # Errors
+///
+/// If the directory cannot be written.
+pub fn write_tree(dir: &Path, cases: &[Filed]) -> std::io::Result<usize> {
+    let mut by_file: BTreeMap<(String, String), Vec<Case>> = BTreeMap::new();
+    for filed in cases {
+        by_file
+            .entry((filed.group.clone(), filed.mnemonic.clone()))
+            .or_default()
+            .push(filed.case.clone());
+    }
+
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)?;
+    }
+
+    let mut index = Vec::new();
+    for ((group, mnemonic), mut cases) in by_file {
+        cases.sort_by_key(|c| c.initial.pc);
+        let file = format!("{group}/{}.json", mnemonic.to_lowercase());
+        std::fs::create_dir_all(dir.join(&group))?;
+        std::fs::write(dir.join(&file), to_json(&cases))?;
+        index.push(IndexEntry {
+            group,
+            mnemonic,
+            file,
+            cases: cases.len(),
+        });
+    }
+
+    let json = serde_json::to_string_pretty(&index).expect("the index is plain data");
+    std::fs::write(dir.join("index.json"), format!("{json}\n"))?;
+    Ok(index.len())
 }
