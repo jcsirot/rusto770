@@ -11,6 +11,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::Group;
+
 /// One harvested instruction: the state before, the state after, the bytes,
 /// and what it cost.
 ///
@@ -178,6 +180,37 @@ mod tests {
         assert_eq!(json.lines().count(), 2 + 7, "{json}");
     }
 
+    /// `corpus/` holds `DISAGREEMENTS.md` alongside the generated tree, and
+    /// an earlier version of `write_tree` cleared the whole directory — so a
+    /// harvest destroyed the hand-written record of what the corpus had found.
+    #[test]
+    fn a_harvest_rebuilds_its_own_tree_and_leaves_everything_else_alone() {
+        let dir = std::env::temp_dir().join(format!("to7-corpus-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("arithmetic")).unwrap();
+        std::fs::write(dir.join("DISAGREEMENTS.md"), "the record").unwrap();
+        std::fs::write(dir.join("arithmetic/stale.json"), "[]").unwrap();
+
+        let filed = Filed {
+            group: "arithmetic".to_owned(),
+            mnemonic: "ADDA".to_owned(),
+            case: case("ADDA immediate #1"),
+        };
+        write_tree(&dir, &[filed]).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dir.join("DISAGREEMENTS.md")).unwrap(),
+            "the record",
+            "the harvest destroyed a file it does not own"
+        );
+        assert!(
+            !dir.join("arithmetic/stale.json").exists(),
+            "a mnemonic that stopped being generated kept its file"
+        );
+        assert!(dir.join("arithmetic/adda.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn an_empty_corpus_is_still_valid_json() {
         let parsed: Vec<Case> = serde_json::from_str(&to_json(&[])).unwrap();
@@ -221,6 +254,11 @@ pub struct IndexEntry {
 /// must stop having a file, or the next run replays a corpus half of which
 /// nothing produced any more.
 ///
+/// **Only what this function owns is removed** — the group directories and
+/// the index. `corpus/` also holds `DISAGREEMENTS.md`, which is written by
+/// hand and is the record of what the corpus found; an earlier version
+/// cleared the whole directory and destroyed it on the next harvest.
+///
 /// # Errors
 ///
 /// If the directory cannot be written.
@@ -233,8 +271,11 @@ pub fn write_tree(dir: &Path, cases: &[Filed]) -> std::io::Result<usize> {
             .push(filed.case.clone());
     }
 
-    if dir.exists() {
-        std::fs::remove_dir_all(dir)?;
+    for group in Group::ALL {
+        let path = dir.join(group.dir());
+        if path.exists() {
+            std::fs::remove_dir_all(&path)?;
+        }
     }
 
     let mut index = Vec::new();

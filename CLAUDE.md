@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 408 tests today, all must pass
+cargo test --all                              # 419 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -90,6 +90,17 @@ this order and say which one you used:
 Never invent flag behaviour from what seems reasonable. If you cannot find it,
 say so rather than guessing.
 
+**Where every source is silent, the corpus is the tiebreaker, and it says so
+out loud.** A 16-bit store whose indexed postbyte auto-modifies the very
+register being stored writes the value from *after* the modification —
+`STX ,X++` stores the bumped `X`. The datasheet gives no cycle-level ordering
+and the 6809Decoder notes do not cover it; MAME decided it across eleven cases
+covering `,R+`, `,R++`, `,-R` and `,--R` in both direct and indirect postbytes.
+So this rests on **one oracle plus a plausible mechanism** — the address
+calculation writes the register file back before the store's data phase reads
+it — rather than on the two authorities above. A divergence in a real program
+trace would be grounds to look again. See `corpus/DISAGREEMENTS.md` entry 1.
+
 ## Testing
 
 There is **no ready-made 6809 test suite** — no `SingleStepTests` JSON set, no
@@ -153,17 +164,6 @@ tests are the only safety net. Treat them accordingly.
 - `$8F` (extended mode without indirection) is decoded as `Invalid` but still
   consumes its two operand bytes. Some emulators treat it as a non-indirect
   extended mode. Revisit if a trace diverges there.
-- `STX ,X+` and its kin — a 16-bit store whose indexed postbyte auto-modifies
-  the very register being stored — write the register value from *before* the
-  auto-increment. The address is unambiguous, the data is not: the datasheet
-  gives no cycle-level ordering and the 6809Decoder notes do not cover it.
-
-  **The corpus has answered this: MAME writes the value from *after* the
-  auto-modification**, in all eleven cases it produced, covering `,R+`,
-  `,R++`, `,-R` and `,--R` in both direct and indirect postbytes. See
-  `corpus/DISAGREEMENTS.md` entry 1. The decision to change `m6809` has not
-  been taken yet, and until it is, nothing may depend on either answer.
-
 - An `NMI` edge arriving while RESET's inhibit is still up is **lost**, not
   deferred to after the `LDS` that arms it: the arming test sits inside the
   latch, following MAME. The datasheet says only that `NMI` is not recognized

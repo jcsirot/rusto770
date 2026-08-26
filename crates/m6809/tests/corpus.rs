@@ -85,20 +85,75 @@ struct Failure {
     detail: String,
 }
 
-/// Red, on purpose, until someone decides the three disagreements in
-/// `corpus/DISAGREEMENTS.md`.
+/// A behaviour where `m6809` knowingly differs from MAME.
 ///
-/// Thirty-one of the 7072 cases differ, across three behaviours, and at least
-/// one of the three is ours to keep — `DAA`'s `V` comes from hoglet67's
-/// logic-analyzer captures, which outrank MAME in `CLAUDE.md`'s source
-/// hierarchy. Turning the test green by editing `m6809` to match MAME is the
-/// exact failure mode the corpus exists to prevent.
+/// One entry per behaviour, not per case: the granularity of
+/// `corpus/DISAGREEMENTS.md`, and the granularity at which a decision was
+/// actually taken.
 ///
-/// So the red is a document rather than a broken build: `cargo test --all`
-/// stays green and `cargo test -- --ignored` prints the disagreements grouped
-/// by behaviour. The task that applies the decisions removes this attribute.
+/// # Why not `#[ignore]`
+///
+/// An exemption has to be narrow enough that a regression still fails. Listing
+/// the twenty affected cases by name would pass even if `DAA` broke
+/// completely; declaring "`DAA` may differ" would do the same. So an entry
+/// names **which cases it covers**, **the single flag that may differ**, and
+/// **what our value must be** — and for a case it covers, that flag is checked
+/// against the entry's rule while every other field is still checked against
+/// MAME.
+///
+/// A known divergence that changes shape becomes a failure again. That is the
+/// whole point, and
+/// [`an_exemption_does_not_excuse_anything_but_its_own_flag`] proves the
+/// assertion is really that strong.
+///
+/// The table is about condition-code bits because that is what the one entry
+/// needs; a divergence about a register or about memory would have to widen
+/// it.
+struct KnownDivergence {
+    /// The mnemonic whose cases this entry covers.
+    mnemonic: &'static str,
+    /// The condition-code bit that may differ.
+    flag: u8,
+    /// Its letter, for messages.
+    name: &'static str,
+    /// What our value must be, computed from MAME's own recorded final state.
+    ///
+    /// This is not a copy of the implementation. It states the rule we claim
+    /// to follow, out of data MAME and we agree on — the same approach `alu`'s
+    /// own tests take, where the expectation is an independent definition
+    /// rather than a second copy of the formula.
+    ours: fn(&State) -> bool,
+}
+
+/// The one behaviour we keep against MAME.
+const KNOWN_DIVERGENCES: &[KnownDivergence] = &[
+    // `DAA` and V, 20 of 32 cases.
+    //
+    // The datasheet says V is cleared and MAME follows it. hoglet67's
+    // logic-analyzer captures say the silicon computes `C_new XOR
+    // bit7(A_new)`, and `CLAUDE.md`'s source hierarchy puts those captures
+    // above MAME — this is precisely the case that hierarchy exists for.
+    //
+    // MAME is not consistent with itself here: it follows the measured silicon
+    // for `SEX` leaving V alone and for H surviving `SUB`/`CMP`/`NEG`, both of
+    // which this corpus agrees with us on, and the datasheet only for `DAA`.
+    //
+    // If a real program ever misbehaves in a way that traces back to this,
+    // reconsider it first. See `alu::daa` and `corpus/DISAGREEMENTS.md`.
+    KnownDivergence {
+        mnemonic: "DAA",
+        flag: Ccr::V,
+        name: "V",
+        ours: |after| (after.cc & Ccr::C != 0) != (after.a & 0x80 != 0),
+    },
+];
+
+/// The entry covering `mnemonic`, if there is one.
+fn divergence(mnemonic: &str) -> Option<&'static KnownDivergence> {
+    KNOWN_DIVERGENCES.iter().find(|d| d.mnemonic == mnemonic)
+}
+
 #[test]
-#[ignore = "see corpus/DISAGREEMENTS.md -- three open behaviours, awaiting a decision"]
 fn the_corpus_replays() {
     let dir = corpus_dir();
     let index = load_index(&dir);
@@ -106,6 +161,7 @@ fn the_corpus_replays() {
 
     let mut total = 0;
     let mut failures = Vec::new();
+    let mut exercised = vec![0usize; KNOWN_DIVERGENCES.len()];
     for (mnemonic, file, expected) in index {
         let path = dir.join(&file);
         let text = std::fs::read_to_string(&path)
@@ -118,14 +174,40 @@ fn the_corpus_replays() {
             cases.len()
         );
         total += cases.len();
+        let exempt = divergence(&mnemonic);
         for case in &cases {
-            if let Some(failure) = replay(&mnemonic, case) {
+            let outcome = replay(&mnemonic, case, exempt);
+            if let Some(failure) = outcome.failure {
                 failures.push(failure);
+            }
+            if outcome.diverged {
+                let i = KNOWN_DIVERGENCES
+                    .iter()
+                    .position(|d| d.mnemonic == mnemonic)
+                    .expect("only a covered case can diverge");
+                exercised[i] += 1;
             }
         }
     }
 
     assert!(failures.is_empty(), "{}", report(&failures, total));
+
+    // An exemption nobody uses is an exemption that has outlived its reason:
+    // either the corpus stopped covering the behaviour, or `m6809` came round
+    // to MAME's answer and the entry should go. Both are worth being told.
+    for (entry, count) in KNOWN_DIVERGENCES.iter().zip(&exercised) {
+        assert!(
+            *count > 0,
+            "the exemption for {} {} is never used -- no case differs from MAME any more, \
+             so it should be removed rather than left standing",
+            entry.mnemonic,
+            entry.name
+        );
+    }
+    println!(
+        "{total} cases replayed, {} exempted",
+        exercised.iter().sum::<usize>()
+    );
 }
 
 /// Groups the failures by behaviour, then shows a sample of them.
@@ -157,8 +239,18 @@ fn report(failures: &[Failure], total: usize) -> String {
     out
 }
 
-/// Runs one case and reports what differs, or `None` if nothing does.
-fn replay(mnemonic: &str, case: &Case) -> Option<Failure> {
+/// What one replayed case came to.
+struct Outcome {
+    failure: Option<Failure>,
+    /// Whether an exempted flag genuinely came out differently from MAME.
+    diverged: bool,
+}
+
+/// Runs one case and reports what differs.
+///
+/// `exempt`, when present, redirects **one** flag to the entry's own rule.
+/// Every other field is still compared against MAME.
+fn replay(mnemonic: &str, case: &Case, exempt: Option<&KnownDivergence>) -> Outcome {
     let mut bus = FlatBus::new();
     bus.load(SCRATCH_BASE, &case.initial.scratch);
     bus.load(case.initial.pc, &case.bytes);
@@ -177,11 +269,14 @@ fn replay(mnemonic: &str, case: &Case) -> Option<Failure> {
     let cycles = match cpu.step(&mut bus) {
         Ok(cycles) => u64::from(cycles),
         Err(trap) => {
-            return Some(Failure {
-                mnemonic: mnemonic.to_owned(),
-                fields: vec!["trap".to_owned()],
-                detail: format!("{}: trapped with {trap:?}", header(case)),
-            });
+            return Outcome {
+                failure: Some(Failure {
+                    mnemonic: mnemonic.to_owned(),
+                    fields: vec!["trap".to_owned()],
+                    detail: format!("{}: trapped with {trap:?}", header(case)),
+                }),
+                diverged: false,
+            };
         }
     };
 
@@ -210,17 +305,7 @@ fn replay(mnemonic: &str, case: &Case) -> Option<Failure> {
         cycles.to_string(),
     );
 
-    // A wrong flag is the single most likely thing to be looking at here, so
-    // `CC` is reported bit by bit: the summary can then say `SEX V` rather
-    // than `SEX cc`, which is the difference between a report and a pile.
-    for (mask, name) in FLAGS {
-        differ(
-            name,
-            name,
-            byte(expected.cc & mask),
-            byte(cpu.cc.bits() & mask),
-        );
-    }
+    let diverged = compare_flags(expected, cpu.cc.bits(), exempt, &mut differ);
     if expected.cc != cpu.cc.bits() {
         let _ = writeln!(
             diff,
@@ -246,14 +331,56 @@ fn replay(mnemonic: &str, case: &Case) -> Option<Failure> {
     }
 
     if fields.is_empty() {
-        return None;
+        return Outcome {
+            failure: None,
+            diverged,
+        };
     }
     fields.dedup();
-    Some(Failure {
-        mnemonic: mnemonic.to_owned(),
-        fields,
-        detail: format!("{}\n{diff}", header(case)),
-    })
+    Outcome {
+        failure: Some(Failure {
+            mnemonic: mnemonic.to_owned(),
+            fields,
+            detail: format!("{}\n{diff}", header(case)),
+        }),
+        diverged,
+    }
+}
+
+/// Compares `CC` bit by bit, and returns whether an exempted flag really came
+/// out differently from MAME.
+///
+/// Bit by bit rather than as a byte, so the summary can say `SEX V` rather than
+/// `SEX cc` — the difference between a report and a pile. A wrong flag is the
+/// single most likely thing to be looking at here.
+fn compare_flags(
+    expected: &State,
+    ours_cc: u8,
+    exempt: Option<&KnownDivergence>,
+    differ: &mut impl FnMut(&str, &str, String, String),
+) -> bool {
+    let mut diverged = false;
+    for (mask, name) in FLAGS {
+        let ours = ours_cc & mask != 0;
+        let mame = expected.cc & mask != 0;
+        match exempt {
+            // The one flag the entry covers: checked against the rule we claim
+            // to follow, not against MAME. Everything else still answers to
+            // MAME.
+            Some(entry) if entry.flag == mask => {
+                diverged = ours != mame;
+                let want = (entry.ours)(expected);
+                differ(
+                    name,
+                    name,
+                    format!("{} (exempt; MAME says {})", u8::from(want), u8::from(mame)),
+                    format!("{} (exempt; MAME says {})", u8::from(ours), u8::from(mame)),
+                );
+            }
+            _ => differ(name, name, byte(expected.cc & mask), byte(ours_cc & mask)),
+        }
+    }
+    diverged
 }
 
 const FLAGS: [(u8, &str); 8] = [
@@ -373,4 +500,79 @@ fn bytes(value: &Value) -> Vec<u8> {
         .iter()
         .map(|b| b.as_u64().expect("a byte") as u8)
         .collect()
+}
+
+/// An exemption must not become a blanket pass.
+///
+/// This is the test that earns `KNOWN_DIVERGENCES` its place over `#[ignore]`,
+/// so it checks the assertion is really as strong as the table claims: take a
+/// case the `DAA` entry covers, break one thing at a time, and require each
+/// break to be caught.
+#[test]
+fn an_exemption_does_not_excuse_anything_but_its_own_flag() {
+    let entry = divergence("DAA").expect("the DAA entry");
+    let cases =
+        load(&std::fs::read_to_string(corpus_dir().join("transfers/daa.json")).expect("daa.json"));
+    // A case where our V really does differ from MAME's, so the exemption is
+    // actually in play rather than dormant.
+    let case = cases
+        .iter()
+        .find(|c| replay("DAA", c, Some(entry)).diverged)
+        .expect("some DAA case must exercise the exemption")
+        .clone();
+
+    assert!(
+        replay("DAA", &case, Some(entry)).failure.is_none(),
+        "the unmutated case must pass, or this test proves nothing"
+    );
+
+    let broken = |mutate: fn(&mut Case)| {
+        let mut case = case.clone();
+        mutate(&mut case);
+        replay("DAA", &case, Some(entry)).failure.is_some()
+    };
+
+    assert!(
+        broken(|c| c.final_state.a ^= 0x01),
+        "a wrong A slipped through"
+    );
+    assert!(
+        broken(|c| c.cycles += 1),
+        "a wrong cycle count slipped through"
+    );
+    assert!(
+        broken(|c| c.final_state.cc ^= Ccr::C),
+        "a wrong C slipped through"
+    );
+    assert!(
+        broken(|c| c.final_state.cc ^= Ccr::Z),
+        "a wrong Z slipped through"
+    );
+    assert!(
+        broken(|c| c.final_state.pc ^= 0x0002),
+        "a wrong PC slipped through"
+    );
+    assert!(
+        broken(|c| c.final_state.scratch[0] ^= 0xFF),
+        "a wrong byte slipped through"
+    );
+
+    // And the exempted flag itself is asserted, not skipped: an entry whose
+    // rule is wrong must fail, or the exemption would be a hole rather than a
+    // redirection.
+    let wrong = KnownDivergence {
+        mnemonic: "DAA",
+        flag: Ccr::V,
+        name: "V",
+        ours: |_| true,
+    };
+    let always_set = cases
+        .iter()
+        .filter(|c| replay("DAA", c, Some(&wrong)).failure.is_some())
+        .count();
+    assert!(
+        always_set > 0,
+        "a rule claiming V is always set must fail somewhere, or the exempted \
+         flag is not being checked at all"
+    );
 }

@@ -5,11 +5,13 @@ cases, 221 opcodes, 32 cases each. Replaying it against `m6809` leaves **31
 cases disagreeing, across three distinct behaviours**. This file has one entry
 per behaviour, not one per case.
 
-**Nothing has been changed in `m6809` on the strength of this file.** A
-disagreement is information, not a verdict — some of these are ours to keep.
-Each entry says what we do, what MAME does, and what the sources say. A human
-decides; a later task applies the decisions and removes the `#[ignore]` from
-`crates/m6809/tests/corpus.rs`.
+**The decisions have been taken and applied.** Each entry keeps its evidence —
+that is the record — and now carries the decision and what was done about it.
+The replay test runs rather than being ignored: eleven of the thirty-one
+failures were fixed, and the twenty remaining are declared in
+`KNOWN_DIVERGENCES` in `crates/m6809/tests/corpus.rs`, where an exemption
+redirects one named flag to the rule we claim to follow and still checks every
+other field against MAME.
 
 The order of authority is `CLAUDE.md`'s: the Motorola datasheet, then
 hoglet67's [6809Decoder undocumented-behaviour
@@ -49,14 +51,36 @@ effective address in every case. Only the datum differs.
 * **6809Decoder**: does not cover it. The notes are about flags.
 * **MAME**: post-modified, unambiguously.
 
-`CLAUDE.md` already says how to settle this one: *"Settle it against MAME or a
+`CLAUDE.md` already said how to settle this one: *"Settle it against MAME or a
 real machine before anything depends on it."* MAME has now answered. It is also
 the physically plausible answer — the effective-address calculation writes the
 register file back before the store's data phase reads it, so the store sees
 the new value.
 
-**Recommendation: change `m6809`.** This is the one entry here where our
-behaviour looks like a plain bug rather than a considered divergence.
+### Decided: we were wrong, `m6809` changed
+
+`Cpu::st16` now computes the effective address **first** and reads the source
+register afterwards, which is what applies the auto-modification before the
+datum is taken. The old order was the bug.
+
+The fix is the rule, not the eleven cases: it covers every 16-bit store of an
+index register through a postbyte that modifies that same register. `STD` and
+the 8-bit stores are untouched — `D`, `A` and `B` are not index registers, so
+nothing modifies them during addressing.
+
+Two things the corpus could not see, covered by hand in `sixteen_bit.rs`:
+
+* **`STS ,S+`.** The generator never uses `S` as an index base, because `S` is
+  the one register an interrupt frame cannot choose. There is no corpus case
+  for it, so there is a written one.
+* **N and Z.** They describe the data stored, so they move with it — but every
+  address the corpus uses is `$70xx`, non-zero and positive under either
+  reading, so the flags agree both ways and the corpus cannot separate them.
+  `STX ,--X` with `X = $0002` stores `$0000` and separates them.
+
+This rests on **one oracle plus a plausible mechanism**, since the datasheet
+and the 6809Decoder notes are both silent. A divergence in a real program trace
+would be grounds to look again.
 
 ---
 
@@ -85,10 +109,21 @@ This is the interesting one, because MAME is not consistent with itself here:
 it follows the measured silicon on the two behaviours in entry 3 below, and the
 datasheet on this one.
 
-**Recommendation: keep ours.** `CLAUDE.md`'s hierarchy puts hoglet67's
-logic-analyzer captures above MAME, and this is precisely the case that
-hierarchy exists for. If the decision goes that way, the corpus case needs an
-exemption rather than a fix.
+### Decided: we keep ours
+
+`CLAUDE.md`'s hierarchy puts hoglet67's logic-analyzer captures above MAME, and
+this is precisely the case that hierarchy exists for. `alu::daa` is unchanged;
+its doc comment now records the divergence, so that someone debugging a `DAA`
+problem in two years finds the note before they find the disagreement.
+
+The twenty cases are exempted rather than deleted or loosened. The entry in
+`KNOWN_DIVERGENCES` names the mnemonic, the single flag, and what our value
+must be — computed from MAME's own recorded final `A` and `C`, which is the
+hoglet67 rule stated independently rather than a copy of `alu::daa`. Every
+other field of those cases is still checked against MAME, and
+`an_exemption_does_not_excuse_anything_but_its_own_flag` proves the assertion
+is that strong by breaking one field at a time and requiring each break to be
+caught.
 
 ---
 
@@ -124,7 +159,8 @@ does not. We do not. Nothing to decide.
 | `CMPX` | 128 | 62 | 0 |
 
 The datasheet calls H undefined after all of these; 6809Decoder says it is
-left alone; MAME leaves it alone; so do we. Nothing to decide.
+left alone; MAME leaves it alone; so do we. Nothing to decide, and nothing was
+changed.
 
 ---
 

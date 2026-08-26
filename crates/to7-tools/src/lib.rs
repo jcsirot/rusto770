@@ -60,6 +60,7 @@ pub mod batch;
 pub mod case;
 pub mod catalog;
 pub mod corpus;
+pub mod coverage;
 pub mod harvest;
 pub mod layout;
 pub mod rng;

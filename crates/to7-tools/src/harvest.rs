@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 
 use crate::batch::Manifest;
 use crate::corpus::{Case, Filed, SCRATCH_LEN, State};
+use crate::coverage::{self, Coverage};
 
 /// No 6809 instruction takes this many cycles, so anything at or above it
 /// means the two lines were not the two lines we thought.
@@ -209,6 +210,12 @@ pub struct BatchReport {
 pub struct Harvest {
     pub batches: Vec<BatchReport>,
     pub cases: Vec<Filed>,
+    /// How rich the corpus is, as opposed to whether it is correct.
+    ///
+    /// Measured per batch and kept here because the corpus files cannot supply
+    /// it afterwards: they are sorted by address, and a mnemonic's cases come
+    /// from every batch. See [`crate::coverage`].
+    pub coverage: Coverage,
 }
 
 /// Harvests every batch in `work_dir`.
@@ -234,6 +241,7 @@ pub fn all(work_dir: &Path) -> Result<Harvest, Box<dyn std::error::Error>> {
     }
 
     let mut harvest = Harvest::default();
+    let mut per_batch = Vec::new();
     for path in manifests {
         let manifest: Manifest = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
         let trace = work_dir.join(format!("{}.trace", manifest.batch));
@@ -248,8 +256,10 @@ pub fn all(work_dir: &Path) -> Result<Harvest, Box<dyn std::error::Error>> {
             discards: discards.len(),
             details: discards,
         });
+        per_batch.push(cases.iter().map(|filed| filed.case.clone()).collect());
         harvest.cases.extend(cases);
     }
+    harvest.coverage = coverage::measure(&per_batch);
     Ok(harvest)
 }
 

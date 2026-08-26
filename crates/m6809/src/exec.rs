@@ -789,17 +789,29 @@ impl Cpu {
     /// immediate store, `$8F` and `$CF` are not `STX` and `STU`, and the type
     /// makes writing one impossible.
     ///
-    /// The register is read **before** the effective address is computed, the
-    /// same order [`Cpu::st8`] uses. It only ever shows in a store whose own
-    /// index register is the one being stored — `STX ,X+` writes the X from
-    /// before the bump, not after. Neither the datasheet nor the
-    /// undocumented-behaviour notes say which the silicon does, so this is a
-    /// choice and not a finding; see the open questions in `CLAUDE.md`. The
-    /// address itself is unambiguous either way: post-increment addresses
-    /// from before the bump.
+    /// The effective address is computed **first**, and the register read
+    /// afterwards. That ordering is the whole instruction where a postbyte
+    /// auto-modifies the very register being stored: `STX ,X++` writes the `X`
+    /// from *after* the bump, because computing the address is what bumps it.
+    ///
+    /// It reverses what this did originally, and the reversal came from the
+    /// MAME-harvested corpus — eleven cases covering `,R+`, `,R++`, `,-R` and
+    /// `,--R` in both direct and indirect postbytes, all agreeing. Neither the
+    /// datasheet nor the undocumented-behaviour notes say anything about it,
+    /// so this rests on one oracle plus a plausible mechanism: on real
+    /// silicon the address calculation writes the index register back before
+    /// the store's data phase reads it. See `corpus/DISAGREEMENTS.md`.
+    ///
+    /// The address was never in dispute — post-increment addresses from before
+    /// the bump under either reading — and `STD` and the 8-bit stores are
+    /// untouched, because `D`, `A` and `B` are not index registers and nothing
+    /// modifies them during addressing.
+    ///
+    /// N and Z follow the datum, which is what "sets N and Z from the data
+    /// stored" means, so they move with it.
     fn st16<B: Bus>(&mut self, bus: &mut B, mode: MemMode, reg: Reg16) {
-        let value = self.reg16(reg);
         let addr = self.ea_mem(bus, mode);
+        let value = self.reg16(reg);
         self.set_nz16_clear_v(value);
         bus.write_u16(addr, value);
     }

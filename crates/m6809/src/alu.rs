@@ -348,12 +348,28 @@ pub const fn clr8() -> Alu8 {
 /// `DAA` is defined only after `ADDA` or `ADCA`. After a subtraction the
 /// result is meaningless; that is a property of the instruction, not a gap.
 ///
-/// # V
+/// # V, and a deliberate divergence from MAME
 ///
-/// The datasheet calls V undefined here. The silicon computes it as the new C
-/// **XOR** bit 7 of the result, per the 6809Decoder undocumented-behaviour
-/// notes, and that is what this returns — the same choice `sub8` makes about
-/// H, and for the same reason.
+/// The datasheet calls V undefined here and says it is cleared. The silicon
+/// computes it as the new C **XOR** bit 7 of the result, per the 6809Decoder
+/// undocumented-behaviour notes, and that is what this returns — the same
+/// choice `sub8` makes about H, and for the same reason.
+///
+/// **MAME disagrees, and we keep ours.** MAME clears V after every `DAA`,
+/// following the datasheet; the corpus harvested from it differs from us on 20
+/// of the 32 `DAA` cases, and those 20 are the only cases in the whole corpus
+/// that are exempted rather than fixed. `CLAUDE.md`'s source hierarchy puts
+/// hoglet67's logic-analyzer captures above MAME, and this is precisely the
+/// case that hierarchy exists for.
+///
+/// Worth recording alongside it: **MAME is not consistent with itself here.**
+/// It follows the measured silicon for `SEX` leaving V alone and for H
+/// surviving `SUB`, `CMP` and `NEG` — the corpus agrees with us on both, over
+/// cases that genuinely exercise them — and the datasheet only for this one.
+///
+/// If a real program ever misbehaves in a way that traces back to `DAA`'s V,
+/// **this is the first thing to reconsider.** The exemption is declared in
+/// `crates/m6809/tests/corpus.rs` and explained in `corpus/DISAGREEMENTS.md`.
 #[must_use]
 pub const fn daa(a: u8, half_carry: bool, carry_in: bool) -> Alu8 {
     let lsn = a & 0x0F;
