@@ -30,9 +30,13 @@ at the next instruction when the interrupt is masked.
 opcodes whose `PC` continues linearly, 32 cases each, with the machine state
 before and after each instruction and the cycles it cost. Nothing in the corpus
 is computed: MAME's trace records what the state actually was, so a bug in the
-harness cannot manufacture a wrong expectation. Thirty-one cases disagree,
-across three behaviours, and `corpus/DISAGREEMENTS.md` says what each one is
-and why nothing was changed to close the gap.
+harness cannot manufacture a wrong expectation. Thirty-one cases disagreed, across three
+behaviours; `corpus/DISAGREEMENTS.md` records each one with its evidence, the
+decision taken, and what was done about it. One was a bug on our side and is
+fixed — a 16-bit store through an auto-modifying postbyte writes the register
+from *after* the modification. One is ours to keep, and `DAA`'s `V` is declared
+as a known divergence narrow enough that a regression still fails. Two were
+expected and turned out not to exist.
 
 Next: `to7-core`, the bus and the machine around the CPU.
 
@@ -44,7 +48,7 @@ Next: `to7-core`, the bus and the machine around the CPU.
 | Multi-page opcode decoding | ✅ all three pages |
 | Interrupts | ✅ `SWI`/`RTI`, `NMI`/`FIRQ`/`IRQ`, `CWAI`/`SYNC` wake-up |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
-| MAME-harvested corpus | ✅ 7072 cases, 221 linear opcodes; branches and control flow deferred |
+| MAME-harvested corpus | ✅ 7072 cases, 221 linear opcodes, replayed on every run; branches and control flow deferred |
 | Disassembler | ⬜ |
 | TO7/70 bus | 🚧 next |
 | Video | ⬜ |

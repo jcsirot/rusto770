@@ -185,32 +185,49 @@ nothing to compare.
 
 ## What came out
 
-**31 cases of 7072 disagree, across three behaviours.** The full report is
+**31 cases of 7072 disagreed, across three behaviours.** The full report is
 [`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md); in one line each:
 
-1. **A sixteen-bit store through an auto-modifying postbyte.** We write the
+1. **A sixteen-bit store through an auto-modifying postbyte.** We wrote the
    register value from before the auto-modification, MAME the value from after.
-   Eleven cases, all four forms, direct and indirect. This settles an open
-   question `CLAUDE.md` has carried since the sixteen-bit block landed — and it
-   is the one entry that looks like a plain bug on our side.
+   Eleven cases, all four forms, direct and indirect. This settled an open
+   question `CLAUDE.md` had carried since the sixteen-bit block landed, and it
+   was the one entry that looked like a plain bug on our side. **Decided: we
+   were wrong.** `Cpu::st16` now computes the effective address first and reads
+   the register afterwards, which is what applies the auto-modification before
+   the datum is taken.
 2. **`DAA` and `V`.** MAME clears it always, following the datasheet; we
    compute `C_new XOR bit7(A_new)`, following hoglet67's logic-analyzer
-   captures. Twenty cases. `CLAUDE.md`'s source hierarchy puts the captures
-   above MAME, so this is probably ours to keep.
+   captures. Twenty cases. **Decided: we keep ours** — `CLAUDE.md`'s source
+   hierarchy puts the captures above MAME, and this is precisely the case that
+   hierarchy exists for.
 3. **The two disagreements expected in advance did not happen.** `SEX` leaving
    `V` alone and `H` surviving `SUB`/`CMP`/`NEG` are both genuinely exercised —
    thirteen `SEX` cases with `V` set on entry, 579 subtract-family cases with
-   `H` set — and MAME agrees with us on both.
+   `H` set — and MAME agrees with us on both. Nothing to decide.
 
 MAME is therefore not consistent with itself: it follows the measured silicon
-on the second pair and the datasheet on `DAA`.
+on the third pair and the datasheet on `DAA`.
 
-**Nothing in `m6809` was changed.** That was the point. The temptation to close
-a gap by editing our side is exactly the failure mode a differential corpus
-exists to catch, and some of these disagreements are ours to keep. The replay
-test carries `#[ignore]` with a message pointing at the report, so
-`cargo test --all` stays green and the red is a document rather than a broken
-build.
+**Finding and deciding were kept apart, and that is what made this work.** The
+sweep changed nothing; a human decided each entry afterwards; a third pass
+applied the decisions. Closing a gap by editing our side at the moment of
+discovery is the failure mode a differential corpus exists to catch.
+
+The replay test now runs rather than being ignored. The twenty `DAA` cases are
+declared in a `KNOWN_DIVERGENCES` table, and an entry there is not a pass: it
+names one flag and what our value must be, redirects that flag to the rule we
+claim to follow, and still checks every other field — the accumulator, the
+other flags, the cycle count, the scratch window — against MAME. A known
+divergence that changes shape becomes a failure again, and a test proves the
+assertion is that strong by breaking one field at a time and requiring each
+break to be caught.
+
+Two things the corpus could not see were covered by hand alongside decision 1:
+**`STS ,S+`**, which the generator cannot produce because `S` is the one
+register a frame cannot choose, and **N and Z**, which the corpus cannot
+separate because every address it uses is `$70xx` — non-zero and positive under
+either reading.
 
 ### The cycle tables, audited for the first time
 
@@ -290,6 +307,38 @@ green and smaller than it looked. It is the clearest illustration of why the
 harvested-not-predicted rule matters: it bounds the damage a harness bug can do
 to coverage, and coverage is checkable.
 
+### And now it is checked
+
+The shuffle was applied by reasoning, and reasoning is what produced the defect
+in the first place. So the harvest now measures the corpus it just built and
+fails if any figure leaves a band:
+
+| figure | measured | band |
+|---|---|---|
+| zero bytes in the operand range | **3.70 %** | under 8 % |
+| distinct byte values seen | **253** of 256 | at least 240 |
+| zero drift across a batch | **−0.62 points** | under 10 points |
+
+The zero share is nine times what a uniform draw would give — `CLR` writes
+zeros for a living — and that is the point of quoting the yardstick rather than
+demanding it. What the band catches is that figure moving by a factor of two,
+which is what an ordering accident does.
+
+The drift is the load-bearing figure. The distinct count is taken over the
+whole corpus and every batch starts from a freshly randomised window, so it
+would stay near 253 even if every batch decayed completely; only a comparison
+between a batch's opening and its closing can see decay at all. It comes out
+**negative**: batches end marginally *less* zero-heavy than they start. The
+shuffle did not merely help, it removed the decay.
+
+(Distinct byte values within a batch do still drift down slightly — around 38
+at the opening against 34 at the close, over a fifth of a batch each. That is
+the window holding twelve bytes and changing only when a case writes to it,
+rather than anything decaying, and it is too small a sample to band usefully.)
+
+The bands are guards against a future regression, not a demand that this corpus
+improve.
+
 ## Cost
 
 **About ninety minutes** for a full regeneration: thirteen batches at roughly
@@ -355,8 +404,6 @@ corpus has to be read back.
 
 ## What is still open
 
-- **The three disagreements.** A human decides each one; a later task applies
-  the decisions and removes the `#[ignore]`.
 - **Branches and control flow**, with a trampoline on both the taken and the
   fall-through path.
 - **`PULS CC` and `PULU CC`** are generated, but the `CC` they pull comes from
@@ -364,7 +411,8 @@ corpus has to be read back.
 - **`TFR` and `EXG` never name `PC`**, and never let anything but an
   accumulator flow into `CC`.
 - **Eight-bit PC-relative indexed modes**, out of reach of the current memory
-  map.
+  map. The fix is to place those cases at the end of the program, just below
+  `$7000`, where the window is within reach of a signed byte.
 
 One caveat to keep visible: **the `NMI` latch behaviour was copied from MAME**,
 so agreement there would prove nothing. It does not arise in this corpus —

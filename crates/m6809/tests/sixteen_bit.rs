@@ -695,3 +695,105 @@ fn a_16_bit_store_has_no_immediate_form() {
         );
     }
 }
+
+// ----------------------- a store whose postbyte modifies the register stored
+
+/// `STX ,X++` and its kin: which `X` reaches memory?
+///
+/// The address was never in question — post-increment addresses from before
+/// the bump — but the datum was, and neither the datasheet nor the
+/// undocumented-behaviour notes say. The MAME-harvested corpus settled it
+/// across eleven cases covering all four auto-modifying forms in both direct
+/// and indirect postbytes: **the value written is the one from after the
+/// modification**. See `corpus/DISAGREEMENTS.md`.
+///
+/// The corpus is a net, not an explanation, so the rule is written out here
+/// with its four forms and their arithmetic visible.
+#[test]
+fn a_16_bit_store_writes_the_register_from_after_its_postbyte_modified_it() {
+    // (program, X before, address written, value expected there)
+    let cases: [(&[u8], u16, u16, u16); 4] = [
+        (&[0xAF, 0x80], 0x2000, 0x2000, 0x2001), // STX ,X+   X becomes $2001
+        (&[0xAF, 0x81], 0x2000, 0x2000, 0x2002), // STX ,X++  X becomes $2002
+        (&[0xAF, 0x82], 0x2000, 0x1FFF, 0x1FFF), // STX ,-X   X becomes $1FFF
+        (&[0xAF, 0x83], 0x2000, 0x1FFE, 0x1FFE), // STX ,--X  X becomes $1FFE
+    ];
+    for (program, x, addr, expected) in cases {
+        let (mut cpu, mut bus) = load_hex(program);
+        cpu.x = x;
+        step(&mut cpu, &mut bus);
+        assert_eq!(
+            bus.read_u16(addr),
+            expected,
+            "program {program:02X?} wrote the wrong X"
+        );
+        assert_eq!(cpu.x, expected, "program {program:02X?} left X wrong");
+    }
+}
+
+/// `STS ,S+` is the one the corpus cannot reach.
+///
+/// The generator never uses `S` as an index base, because `S` is the one
+/// register an interrupt frame cannot choose — it is whatever the frame layout
+/// leaves. So the rule above is unobserved for `STS`, and this is the test
+/// that covers it instead.
+#[test]
+fn the_rule_holds_for_sts_which_the_corpus_cannot_reach() {
+    // STS ,S+ is $10 $EF with postbyte $E0: bit 7 set for a non-offset mode,
+    // bits 6-5 = 11 for S, and mode $0 for post-increment by one.
+    let (mut cpu, mut bus) = load_hex(&[0x10, 0xEF, 0xE0]);
+    cpu.s = 0x3000;
+    step(&mut cpu, &mut bus);
+    assert_eq!(bus.read_u16(0x3000), 0x3001);
+    assert_eq!(cpu.s, 0x3001);
+}
+
+/// The rule is about a register modified *by its own postbyte*, and nothing
+/// wider. `D` is not an index register, and a store through some other
+/// register's postbyte has nothing to modify.
+#[test]
+fn a_store_through_another_register_is_untouched_by_the_rule() {
+    // STD ,X++ -- X moves, D does not, so the stored word is D as it was.
+    let (mut cpu, mut bus) = load_hex(&[0xED, 0x81]);
+    cpu.x = 0x2000;
+    cpu.set_d(0xBEEF);
+    step(&mut cpu, &mut bus);
+    assert_eq!(bus.read_u16(0x2000), 0xBEEF);
+    assert_eq!(cpu.x, 0x2002);
+
+    // STX ,Y++ -- Y moves, X does not.
+    let (mut cpu, mut bus) = load_hex(&[0xAF, 0xA1]);
+    cpu.x = 0xCAFE;
+    cpu.y = 0x2000;
+    step(&mut cpu, &mut bus);
+    assert_eq!(bus.read_u16(0x2000), 0xCAFE);
+    assert_eq!(cpu.y, 0x2002);
+}
+
+/// N and Z describe the data stored, so they follow the modified value too.
+///
+/// The corpus cannot see this: every address it uses is `$70xx`, which is
+/// non-zero and positive whichever value is written, so the flags agree under
+/// both readings. It takes a hand-built case to separate them.
+#[test]
+fn the_flags_of_such_a_store_describe_the_value_that_reached_memory() {
+    // STX ,--X with X = $0002 stores $0000: Z set, N clear.
+    let (mut cpu, mut bus) = load_hex(&[0xAF, 0x83]);
+    cpu.x = 0x0002;
+    step(&mut cpu, &mut bus);
+    assert_eq!(bus.read_u16(0x0000), 0x0000);
+    assert!(cpu.cc.zero(), "the stored word is zero, so Z must be set");
+    assert!(!cpu.cc.negative());
+
+    // STX ,X+ with X = $7FFF stores $8000: N set, Z clear -- and the value
+    // from before the bump would have set neither.
+    let (mut cpu, mut bus) = load_hex(&[0xAF, 0x80]);
+    cpu.x = 0x7FFF;
+    step(&mut cpu, &mut bus);
+    assert_eq!(bus.read_u16(0x7FFF), 0x8000);
+    assert!(
+        cpu.cc.negative(),
+        "the stored word is negative, so N must be set"
+    );
+    assert!(!cpu.cc.zero());
+}

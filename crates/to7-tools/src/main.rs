@@ -13,7 +13,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use to7_tools::{batch, corpus, harvest};
+use to7_tools::{batch, corpus, coverage, harvest};
 
 #[derive(Debug, Parser)]
 #[command(about = "Generate and harvest the MAME-derived 6809 test corpus")]
@@ -155,6 +155,14 @@ fn run_harvest(work_dir: &Path, corpus_dir: &Path) -> Result<(), Box<dyn std::er
 
     let written = corpus::write_tree(corpus_dir, &harvested.cases)?;
     println!("\n{} cases in {} files", harvested.cases.len(), written);
+
+    // Correctness is checked everywhere else in this pipeline. This is the one
+    // measure of *richness* -- the `CLR` incident produced a corpus in which
+    // every case was correct and a long tail of them tested almost nothing.
+    println!("\ncoverage:\n{}", harvested.coverage);
+    if let Err(reasons) = coverage::check(&harvested.coverage) {
+        return Err(format!("the corpus is thinner than it should be:\n  {reasons}").into());
+    }
 
     // The expected discard count is zero, and a non-zero one is a fact about
     // the machine rather than noise to absorb. Say so with an exit code.
