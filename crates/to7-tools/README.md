@@ -117,16 +117,16 @@ register quickly enough.
 200 ms of emulated time is about 200 000 cycles — 119 829 traced instructions,
 9 MB. Grow it when we start matching that far.
 
-### The stand-in machine
+### The machine it runs
 
-`to7-core` does not exist yet, so the comparator runs the crudest machine that
-can execute the monitor at all: 64 KB of RAM, the monitor ROM at `$F000-$FFFF`,
-the MC6846's internal ROM at `$E800-$EFFF`, nothing decoded, no banking, no
-peripherals. Both ROMs are read straight out of a MAME romset zip.
+`to7-core`. Milestone 0 ran a stand-in — 64 KB of flat RAM with the two ROMs
+dropped in — and scored 31379; milestone 1 replaced it with the real memory
+map and the swap was four lines, because **the comparator is generic over
+`Bus`**. The stand-in is deleted rather than kept "just in case": a second
+machine is a second implementation to keep in step.
 
-Its crudeness *is* the measurement. **The comparator is generic over `Bus`**, so
-milestone 1 swaps `to7-core`'s real bus in and nothing else moves. That generic
-boundary is the part of this that outlives the stand-in.
+The ROMs are read out of a MAME romset zip by the tool and handed to
+`to7-core` as bytes. `to7-core` itself opens no files.
 
 ### Two things that silently desynchronise the two traces
 
@@ -154,16 +154,21 @@ its first instruction to match.
 
 ### What the RAM comes up holding
 
-MAME's `to770` powers on with `$39` through the cartridge space and `$FF` through
-the RAM, dumped with `save ram.bin,0x0000,0x10000` rather than guessed. The
-stand-in does the same, and this is not the machine being made cleverer: it is
-the memory's initial contents, not its decoding.
+MAME's `to770` powers on with `$FF` through the RAM and `$39` through the
+cartridge window, dumped with `save ram.bin,0x0000,0x10000` rather than
+guessed. `to7-core` does the same, and this is not the machine being made
+cleverer: it is the memory's initial contents, not its decoding.
 
 It matters more than it sounds. The monitor's fourth instruction is
 `CMPX <$FE`, testing for the warm-boot marker `$A55A` in RAM it has never
-written. With a zeroed memory the score is **4**; with MAME's fill it is
-**31379**, and what stops it then is a real finding rather than noise.
+written. With a zeroed memory the score is **4**.
 
+### The score, milestone by milestone
+
+| | score | what stopped it |
+|---|---|---|
+| 0 | 31379 | the video page flipped through the MC6846's port at `$E7C3` |
+| 1 | 47335 | a read of `$E7C8`, the system PIA's keyboard columns |
 
 ## Things about the MAME debugger that cost time to find out
 

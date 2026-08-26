@@ -42,9 +42,9 @@
 //!
 //! A different question with the same machinery: **how many instructions of
 //! the monitor's boot do we execute identically to MAME?** [`boot`] ties it
-//! together — [`standin`] is the crude machine that stands in until `to7-core`
-//! exists, [`run`] turns any [`m6809::Bus`] into a trace of the same shape
-//! MAME produces, and [`compare`] walks the two and says where they part.
+//! together — [`romset`] loads the ROMs, `to7-core` is the machine, [`run`]
+//! turns any [`m6809::Bus`] into a trace of the same shape MAME produces, and
+//! [`compare`] walks the two and says where they part.
 //!
 //! The score is the emulator's progress meter, and where it stops says what to
 //! build next. `crates/to7-tools/tests/boot_score.rs` keeps it from going
@@ -81,6 +81,6 @@ pub mod coverage;
 pub mod harvest;
 pub mod layout;
 pub mod rng;
+pub mod romset;
 pub mod run;
-pub mod standin;
 pub mod trace;

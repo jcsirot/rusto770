@@ -23,8 +23,8 @@ use std::path::Path;
 use m6809::{Cpu, Trap};
 
 use crate::compare::{self, Outcome};
+use crate::romset;
 use crate::run::{Trace, Watched};
-use crate::standin::StandIn;
 use crate::trace;
 
 /// How many instructions of ours MAME's trace does not contain.
@@ -62,7 +62,8 @@ pub fn compare_against(
     // registers, and a memory error reaches a register quickly enough.
     let reference = trace::parse(&text, 0)?;
 
-    let mut bus = Watched::new(StandIn::from_romset(romset)?);
+    let roms = romset::load(romset)?;
+    let mut bus = Watched::new(to7_core::Machine::new(&roms.monitor, &roms.mc6846));
     let mut cpu = Cpu::new();
     cpu.reset(&mut bus);
 

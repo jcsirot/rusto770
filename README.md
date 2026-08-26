@@ -38,16 +38,19 @@ from *after* the modification. One is ours to keep, and `DAA`'s `V` is declared
 as a known divergence narrow enough that a regression still fails. Two were
 expected and turned out not to exist.
 
-**And the boot is measured.** `to7-tools` runs a deliberately crude stand-in
-machine — 64 KB of flat RAM and the two ROMs, nothing decoded — against a MAME
-trace of the monitor actually booting, and reports how many instructions the
-two execute identically. Today: **31379**, stopping where the monitor flips the
-video bank through the MC6846's port at `$E7C3` and reads back a byte the other
-bank holds. That number is the progress meter for everything that follows, a
-test keeps it from going backwards, and where it stops is what says what to
-build next.
+**And the boot is measured.** `to7-tools` runs the machine against a MAME trace
+of the monitor actually booting and reports how many instructions the two
+execute identically. That number is the progress meter for everything that
+follows, a test keeps it from going backwards, and where it stops is what says
+what to build next — no guessing about which peripheral matters first.
 
-Next: `to7-core`, the bus and the machine around the CPU.
+**`to7-core` has begun.** The memory map, the cartridge window, base and banked
+RAM, and the two video pages with the one bit of the MC6846 that selects
+between them. Nothing else: no timer, no PIA, no gate array, no video output.
+The score went from **31379** to **47335**, and it now stops on a read of
+`$E7C8` — the system PIA, scanning the keyboard.
+
+Next: the system PIA, and the MC6846's timer behind it.
 
 | Component | Status |
 |---|---|
@@ -58,9 +61,11 @@ Next: `to7-core`, the bus and the machine around the CPU.
 | Interrupts | ✅ `SWI`/`RTI`, `NMI`/`FIRQ`/`IRQ`, `CWAI`/`SYNC` wake-up |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
 | MAME-harvested corpus | ✅ 7072 cases, 221 linear opcodes, replayed on every run; branches and control flow deferred |
-| Boot trace comparator | ✅ 31379 instructions matched against MAME, generic over `Bus` |
+| Boot trace comparator | ✅ 47335 instructions matched against MAME, generic over `Bus` |
+| TO7/70 memory map | ✅ cartridge window, RAM banks, the two video pages |
+| MC6846 | 🚧 the parallel port; timer deferred |
 | Disassembler | ⬜ |
-| TO7/70 bus | 🚧 next |
+| System and game PIAs | ⬜ next |
 | Video | ⬜ |
 | Keyboard, cassette, sound | ⬜ |
 | Frontend | ⬜ |
@@ -71,12 +76,12 @@ Next: `to7-core`, the bus and the machine around the CPU.
 crates/
   m6809/      the CPU alone, knows nothing about the TO7/70
   asm6809/    a small 6809 assembler, so tests can be read
+  to7-core/   the machine around the CPU: memory map and peripherals
   to7-tools/  the corpus pipeline and the boot trace comparator
 corpus/       the harvested cases, one file per mnemonic
 ```
 
-Coming: `to7-core` (bus, memory, video, PIA), `to7-desktop` (winit + pixels +
-cpal).
+Coming: `to7-desktop` (winit + pixels + cpal).
 
 The `m6809` crate is `no_std` by design: the `std` feature only serves the test
 utilities. That keeps the door open to WebAssembly.

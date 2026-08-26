@@ -24,6 +24,8 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 
+use to7_core::region_of;
+
 use crate::trace::TraceLine;
 
 /// How many matching lines the report shows before the divergence.
@@ -274,18 +276,33 @@ impl Outcome {
 
     /// What the divergence suggests, when it suggests something.
     ///
-    /// At most two lines: what the machine was touching, and what the shape of
-    /// the difference means. Deliberately silent when there is nothing solid
-    /// to say — a wrong hint costs more than no hint.
+    /// At most three lines: where the value came from, what the machine was
+    /// touching before, and what the shape of the difference means.
+    /// Deliberately silent when there is nothing solid to say — a wrong hint
+    /// costs more than no hint.
     #[must_use]
     pub fn hints(&self) -> Vec<String> {
         let mut hints = Vec::new();
+        let last = self.context.last();
 
-        // A peripheral access explains almost every divergence a machine with
-        // no peripherals will produce, and it is rarely the instruction that
-        // diverged: the monitor flips a bank bit, and the read that comes back
-        // wrong is several instructions later. So the whole context window is
-        // searched, not just the last line.
+        // Where the differing value was read from, named by the memory map.
+        // This is the hint that points straight at the answer: a byte that
+        // came back wrong out of the video window is a banking problem, and
+        // one out of `$E7C8` is a chip that does not exist yet.
+        let read = last.and_then(|m| m.ours.read);
+        if let Some(addr) = read {
+            hints.push(format!(
+                "the last read of the instruction before the difference was \
+                 ${addr:04X} — {}",
+                region_of(addr)
+            ));
+        }
+
+        // A peripheral access explains the divergences that are not at the
+        // address they happen at: the monitor flips a bank bit, and the read
+        // that comes back wrong is several instructions later. So the whole
+        // context window is searched, not just the last line — and skipped
+        // when it would only repeat the hint above.
         let touched = self
             .context
             .iter()
@@ -293,19 +310,17 @@ impl Outcome {
             .enumerate()
             .find_map(|(back, m)| m.ours.peripheral.map(|addr| (back, m, addr)));
         if let Some((back, m, addr)) = touched {
-            let what = if (0xE7C0..=0xE7C7).contains(&addr) {
-                "the MC6846 — its timer, its control registers and its port"
-            } else {
-                "a peripheral nothing here decodes yet; milestone 1 gives it a name"
-            };
-            let when = match back {
-                0 => "the last matching instruction".to_owned(),
-                n => format!("{} instructions before the difference", n + 1),
-            };
-            hints.push(format!(
-                "${:04X} touched ${addr:04X} — {when}: {what}",
-                m.ours.pc
-            ));
+            if Some(addr) != read {
+                let when = match back {
+                    0 => "the last matching instruction".to_owned(),
+                    n => format!("{} instructions before the difference", n + 1),
+                };
+                hints.push(format!(
+                    "${:04X} touched ${addr:04X} — {when}: {}",
+                    m.ours.pc,
+                    region_of(addr)
+                ));
+            }
         }
 
         match &self.divergence {
@@ -527,6 +542,36 @@ mod tests {
             "a peripheral was touched, so this is not the moment to blame an \
              instruction: {hints:?}"
         );
+    }
+
+    /// The hint that points straight at the answer: not what the instruction
+    /// was, but which part of the memory map the value came out of.
+    #[test]
+    fn the_hint_names_the_region_the_differing_value_came_from() {
+        let mut ours = lines(REFERENCE);
+        ours[3].read = Some(0x414C);
+        ours[4].b = 0x42;
+
+        let hints = compare(ours, lines(REFERENCE)).hints();
+        assert!(
+            hints[0].contains("$414C") && hints[0].contains("video window"),
+            "{hints:?}"
+        );
+    }
+
+    /// One address, one hint. Saying it twice in different words reads like
+    /// two clues.
+    #[test]
+    fn a_read_from_the_peripheral_it_just_touched_is_said_once() {
+        let mut ours = lines(REFERENCE);
+        ours[3].read = Some(0xE7C8);
+        ours[3].peripheral = Some(0xE7C8);
+        ours[4].b = 0x42;
+
+        let hints = compare(ours, lines(REFERENCE)).hints();
+        let named = hints.iter().filter(|h| h.contains("$E7C8")).count();
+        assert_eq!(named, 1, "{hints:?}");
+        assert!(hints[0].contains("system PIA"), "{hints:?}");
     }
 
     #[test]

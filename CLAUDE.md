@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 441 tests today, all must pass
+cargo test --all                              # 460 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -25,6 +25,11 @@ Run all four before declaring a change done. The last one is the one people
 forget: `m6809` is `no_std` and it stays that way.
 
 ## Invariants — do not break these without discussing it first
+
+**`to7-core` takes its ROMs as bytes and opens no files.** The Thomson ROMs
+are not redistributable and are not in this repository, so a machine that could
+only be built from a path could not be tested at all. The tool reads the romset
+zip and hands the bytes over.
 
 **`m6809` knows nothing about the TO7/70.** No machine-specific address, no
 peripheral, no `to7` import. It talks to the world only through `Bus`.
@@ -63,6 +68,9 @@ build graph, so `m6809` itself still has none and
 `cargo check -p m6809 --no-default-features` is unaffected. The rule was not
 quietly abandoned — it was applied to the one place where the corpus has to be
 read back.
+
+`to7-core` depends on `m6809` and nothing else. It is the machine, and it will
+be linked into a frontend one day: it stays as light as the CPU crate.
 
 `to7-tools` is a tool crate, not `no_std`, and nothing ships it, so it takes
 dependencies freely: `serde`, `serde_json`, `clap`, and `zip` with `flate2`

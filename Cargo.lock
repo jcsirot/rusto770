@@ -376,6 +376,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "to7-core"
+version = "0.1.0"
+dependencies = [
+ "m6809",
+]
+
+[[package]]
 name = "to7-tools"
 version = "0.1.0"
 dependencies = [
@@ -385,6 +392,7 @@ dependencies = [
  "m6809",
  "serde",
  "serde_json",
+ "to7-core",
  "zip",
 ]
 

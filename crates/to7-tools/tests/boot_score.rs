@@ -19,13 +19,16 @@ use to7_tools::boot;
 
 /// The score to beat, as measured on the day this test was written.
 ///
-/// Milestone 0, with a stand-in machine of 64 KB of flat RAM and the two ROMs:
-/// 31379 instructions. The monitor gets that far before it flips the video
-/// bank through the MC6846's port at `$E7C3` and reads back a byte that the
-/// other bank holds — which is what milestone 1 is for.
+/// Milestone 0, a stand-in machine of 64 KB of flat RAM and the two ROMs:
+/// **31379**. It stopped where the monitor flipped the video bank through the
+/// MC6846's port and read back a byte the other page held.
+///
+/// Milestone 1, `to7-core`'s memory map with those two video pages:
+/// **47335**. It stops on a read of `$E7C8`, the system PIA — which is what
+/// milestone 2 is for.
 ///
 /// **Raise this whenever the score rises.** It is the progress meter.
-const MIN_SCORE: usize = 31379;
+const MIN_SCORE: usize = 47335;
 
 /// The repository root, from this crate's manifest.
 fn root() -> PathBuf {

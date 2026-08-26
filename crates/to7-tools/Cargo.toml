@@ -14,6 +14,10 @@ asm6809 = { path = "../asm6809" }
 # opcodes the dispatcher implements and cannot drift from them. That decides
 # *what* is tested; every expectation still comes from MAME's trace.
 m6809 = { path = "../m6809" }
+# The boot comparator drives the real machine. Milestone 0's stand-in is gone:
+# a crude machine kept "just in case" is a second implementation to keep in
+# step with this one.
+to7-core = { path = "../to7-core" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

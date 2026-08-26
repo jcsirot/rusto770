@@ -1,8 +1,8 @@
 //! Running a machine of ours to produce the same kind of trace MAME does.
 //!
-//! **Generic over [`Bus`]**, which is the part of this that outlives milestone
-//! 0: the stand-in in [`crate::standin`] goes away when `to7-core` exists, and
-//! swapping the real bus in here changes nothing else.
+//! **Generic over [`Bus`]**, which is the part of this that outlived milestone
+//! 0: the stand-in machine it was written against is gone, `to7-core` took its
+//! place, and nothing in this module noticed.
 //!
 //! # One line per instruction, not per step
 //!
@@ -30,16 +30,20 @@ use crate::trace::TraceLine;
 /// peripheral". Nothing here decodes anything.
 pub const PERIPHERALS: RangeInclusive<u16> = 0xE7C0..=0xE7FF;
 
-/// A bus that notes when an access lands on a peripheral address.
+/// A bus that notes where an instruction went.
 ///
-/// It exists for one line of the divergence report: a stand-in with no
-/// peripherals diverges *because* the monitor read one, and saying which
-/// address it was turns a hunt into a sentence. The three interrupt lines are
-/// delegated untouched — a wrapper that swallowed them would be a trap waiting
-/// for milestone 1.
+/// It exists for two lines of the divergence report. **Where the value came
+/// from** — the last address read — names the region of the map that is
+/// missing, and **which peripheral was touched recently** explains the
+/// divergences that are not at the address they happen at: the monitor flips a
+/// bank bit and the read that comes back wrong is several instructions later.
+///
+/// The three interrupt lines are delegated untouched. A wrapper that swallowed
+/// them would be a trap set for the milestone that raises one.
 #[derive(Debug)]
 pub struct Watched<B> {
     inner: B,
+    read: Option<u16>,
     touched: Option<u16>,
 }
 
@@ -48,6 +52,7 @@ impl<B: Bus> Watched<B> {
     pub const fn new(inner: B) -> Self {
         Self {
             inner,
+            read: None,
             touched: None,
         }
     }
@@ -63,15 +68,16 @@ impl<B: Bus> Watched<B> {
         }
     }
 
-    /// Takes the peripheral address touched since this was last called.
-    fn take(&mut self) -> Option<u16> {
-        self.touched.take()
+    /// Takes what has been noted since this was last called.
+    fn take(&mut self) -> (Option<u16>, Option<u16>) {
+        (self.read.take(), self.touched.take())
     }
 }
 
 impl<B: Bus> Bus for Watched<B> {
     fn read(&mut self, addr: u16) -> u8 {
         self.note(addr);
+        self.read = Some(addr);
         self.inner.read(addr)
     }
 
@@ -167,6 +173,7 @@ impl<B: Bus> Iterator for Trace<'_, B> {
                 cc: self.cpu.cc.0,
                 scratch: Vec::new(),
                 disassembly: String::new(),
+                read: None,
                 peripheral: None,
             };
 
@@ -178,7 +185,7 @@ impl<B: Bus> Iterator for Trace<'_, B> {
                     return None;
                 }
                 Ok(step) if step.kind == StepKind::Instruction => {
-                    line.peripheral = self.bus.take();
+                    (line.read, line.peripheral) = self.bus.take();
                     self.remaining -= 1;
                     return Some(line);
                 }

@@ -68,6 +68,13 @@ pub struct TraceLine {
     /// Nothing is parsed out of it — the comparison is on numbers. A line
     /// produced by a machine of ours leaves it empty.
     pub disassembly: String,
+    /// The last address this line's instruction read, if any.
+    ///
+    /// Only a machine of ours fills this in. "The last read" is a heuristic
+    /// and a good one: an instruction fetches its opcode and its operand
+    /// first and reads its datum last, so for everything that loads or
+    /// compares, this is where the value that differs came from.
+    pub read: Option<u16>,
     /// A peripheral address this line's instruction touched, if any.
     ///
     /// Only a machine of ours fills this in, from [`crate::run::Watched`]: a
@@ -147,6 +154,7 @@ pub fn parse_line(
         cc: get("CC")? as u8,
         scratch,
         disassembly: disassembly.trim().to_owned(),
+        read: None,
         peripheral: None,
     }))
 }
