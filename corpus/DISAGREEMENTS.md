@@ -92,12 +92,14 @@ exemption rather than a fix.
 
 ---
 
-## 3. The two disagreements this task expected, which did not happen
+## 3. The two disagreements that were expected, and did not happen
 
-`prompts/corpus-02-coverage.md` predicted two, and told me not to treat them as
-settled just because it predicted them. Neither is a disagreement: **MAME
-agrees with us on both**, and both are genuinely exercised rather than merely
-untested.
+Two were expected before the sweep ran, because `CLAUDE.md` already records
+both as places where we knowingly follow hoglet67's captures against the
+datasheet. Neither turned out to be a disagreement: **MAME agrees with us on
+both**, and both are genuinely exercised rather than merely untested — which is
+the part worth checking, since a behaviour no case reaches agrees with
+everything.
 
 ### `SEX` leaves V unchanged
 

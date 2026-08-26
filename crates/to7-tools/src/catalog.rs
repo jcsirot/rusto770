@@ -36,8 +36,12 @@ impl Op {
     }
 }
 
-/// The corpus is split along the lines the earlier prompts used, so a failure
-/// points at a group someone has a mental model of.
+/// The corpus is split along the same lines as the hand-written suite: each
+/// group has a counterpart in `crates/m6809/tests/` covering the same
+/// instructions — `loads` and `load_store.rs`, `rmw` and
+/// `read_modify_write.rs`, and the four that share a name outright. So a
+/// failure points at a group someone already has a mental model of, and at the
+/// tests to read beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     Loads,

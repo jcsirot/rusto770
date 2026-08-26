@@ -55,10 +55,11 @@ generate  ──►  run MAME  ──►  harvest  ──►  replay
                debugscript                  test suite
 ```
 
-**Task 1** built all four at forty cases on `ADDA`/`ADDB`, small enough that
-every field of the resulting JSON could be read by hand before anything was
-scaled up. **Task 2** widened it to every opcode whose `PC` continues linearly
-and produced the disagreement report.
+It was built in two passes. **The first** built all four stages at forty cases
+on `ADDA`/`ADDB` — small enough that every field of the resulting JSON could be
+read by hand before anything was scaled up, and the place where the design was
+confirmed. **The second** widened it to every opcode whose `PC` continues
+linearly and produced the disagreement report.
 
 ## The shape of a case
 
@@ -196,7 +197,7 @@ nothing to compare.
    compute `C_new XOR bit7(A_new)`, following hoglet67's logic-analyzer
    captures. Twenty cases. `CLAUDE.md`'s source hierarchy puts the captures
    above MAME, so this is probably ours to keep.
-3. **The two disagreements the task expected did not happen.** `SEX` leaving
+3. **The two disagreements expected in advance did not happen.** `SEX` leaving
    `V` alone and `H` surviving `SUB`/`CMP`/`NEG` are both genuinely exercised —
    thirteen `SEX` cases with `V` set on entry, 579 subtract-family cases with
    `H` set — and MAME agrees with us on both.
@@ -221,7 +222,7 @@ opcode, and until now nothing independent had ever looked at them.
 
 ### Discards
 
-**Zero, across all thirteen batches.** The reasoning in `corpus-00` holds: the
+**Zero, across all thirteen batches**, which is what the design predicts: the
 debugscript sets `PC` before the first instruction, so the monitor ROM never
 runs, so the MC6846 timer is never armed and both PIA control registers stay at
 zero, so nothing can raise `IRQ` or `FIRQ` during a run. The `PC`-continuity
