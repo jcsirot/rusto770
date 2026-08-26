@@ -1,0 +1,536 @@
+[
+  {
+    "group": "arithmetic",
+    "mnemonic": "ADCA",
+    "file": "arithmetic/adca.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "ADCB",
+    "file": "arithmetic/adcb.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "ADDA",
+    "file": "arithmetic/adda.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "ADDB",
+    "file": "arithmetic/addb.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "ADDD",
+    "file": "arithmetic/addd.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "ANDA",
+    "file": "arithmetic/anda.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "ANDB",
+    "file": "arithmetic/andb.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "BITA",
+    "file": "arithmetic/bita.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "BITB",
+    "file": "arithmetic/bitb.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "CMPA",
+    "file": "arithmetic/cmpa.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "CMPB",
+    "file": "arithmetic/cmpb.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "CMPD",
+    "file": "arithmetic/cmpd.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "CMPS",
+    "file": "arithmetic/cmps.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "CMPU",
+    "file": "arithmetic/cmpu.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "CMPX",
+    "file": "arithmetic/cmpx.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "CMPY",
+    "file": "arithmetic/cmpy.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "EORA",
+    "file": "arithmetic/eora.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "EORB",
+    "file": "arithmetic/eorb.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "ORA",
+    "file": "arithmetic/ora.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "ORB",
+    "file": "arithmetic/orb.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "SBCA",
+    "file": "arithmetic/sbca.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "SBCB",
+    "file": "arithmetic/sbcb.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "SUBA",
+    "file": "arithmetic/suba.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "SUBB",
+    "file": "arithmetic/subb.json",
+    "cases": 128
+  },
+  {
+    "group": "arithmetic",
+    "mnemonic": "SUBD",
+    "file": "arithmetic/subd.json",
+    "cases": 128
+  },
+  {
+    "group": "loads",
+    "mnemonic": "LDA",
+    "file": "loads/lda.json",
+    "cases": 128
+  },
+  {
+    "group": "loads",
+    "mnemonic": "LDB",
+    "file": "loads/ldb.json",
+    "cases": 128
+  },
+  {
+    "group": "loads",
+    "mnemonic": "LDD",
+    "file": "loads/ldd.json",
+    "cases": 128
+  },
+  {
+    "group": "loads",
+    "mnemonic": "LDS",
+    "file": "loads/lds.json",
+    "cases": 128
+  },
+  {
+    "group": "loads",
+    "mnemonic": "LDU",
+    "file": "loads/ldu.json",
+    "cases": 128
+  },
+  {
+    "group": "loads",
+    "mnemonic": "LDX",
+    "file": "loads/ldx.json",
+    "cases": 128
+  },
+  {
+    "group": "loads",
+    "mnemonic": "LDY",
+    "file": "loads/ldy.json",
+    "cases": 128
+  },
+  {
+    "group": "loads",
+    "mnemonic": "STA",
+    "file": "loads/sta.json",
+    "cases": 96
+  },
+  {
+    "group": "loads",
+    "mnemonic": "STB",
+    "file": "loads/stb.json",
+    "cases": 96
+  },
+  {
+    "group": "loads",
+    "mnemonic": "STD",
+    "file": "loads/std.json",
+    "cases": 96
+  },
+  {
+    "group": "loads",
+    "mnemonic": "STS",
+    "file": "loads/sts.json",
+    "cases": 96
+  },
+  {
+    "group": "loads",
+    "mnemonic": "STU",
+    "file": "loads/stu.json",
+    "cases": 96
+  },
+  {
+    "group": "loads",
+    "mnemonic": "STX",
+    "file": "loads/stx.json",
+    "cases": 96
+  },
+  {
+    "group": "loads",
+    "mnemonic": "STY",
+    "file": "loads/sty.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "ASL",
+    "file": "rmw/asl.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "ASLA",
+    "file": "rmw/asla.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "ASLB",
+    "file": "rmw/aslb.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "ASR",
+    "file": "rmw/asr.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "ASRA",
+    "file": "rmw/asra.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "ASRB",
+    "file": "rmw/asrb.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "CLR",
+    "file": "rmw/clr.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "CLRA",
+    "file": "rmw/clra.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "CLRB",
+    "file": "rmw/clrb.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "COM",
+    "file": "rmw/com.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "COMA",
+    "file": "rmw/coma.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "COMB",
+    "file": "rmw/comb.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "DEC",
+    "file": "rmw/dec.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "DECA",
+    "file": "rmw/deca.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "DECB",
+    "file": "rmw/decb.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "INC",
+    "file": "rmw/inc.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "INCA",
+    "file": "rmw/inca.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "INCB",
+    "file": "rmw/incb.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "LSR",
+    "file": "rmw/lsr.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "LSRA",
+    "file": "rmw/lsra.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "LSRB",
+    "file": "rmw/lsrb.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "NEG",
+    "file": "rmw/neg.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "NEGA",
+    "file": "rmw/nega.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "NEGB",
+    "file": "rmw/negb.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "ROL",
+    "file": "rmw/rol.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "ROLA",
+    "file": "rmw/rola.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "ROLB",
+    "file": "rmw/rolb.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "ROR",
+    "file": "rmw/ror.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "RORA",
+    "file": "rmw/rora.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "RORB",
+    "file": "rmw/rorb.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "TST",
+    "file": "rmw/tst.json",
+    "cases": 96
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "TSTA",
+    "file": "rmw/tsta.json",
+    "cases": 32
+  },
+  {
+    "group": "rmw",
+    "mnemonic": "TSTB",
+    "file": "rmw/tstb.json",
+    "cases": 32
+  },
+  {
+    "group": "sixteen_bit",
+    "mnemonic": "LEAS",
+    "file": "sixteen_bit/leas.json",
+    "cases": 32
+  },
+  {
+    "group": "sixteen_bit",
+    "mnemonic": "LEAU",
+    "file": "sixteen_bit/leau.json",
+    "cases": 32
+  },
+  {
+    "group": "sixteen_bit",
+    "mnemonic": "LEAX",
+    "file": "sixteen_bit/leax.json",
+    "cases": 32
+  },
+  {
+    "group": "sixteen_bit",
+    "mnemonic": "LEAY",
+    "file": "sixteen_bit/leay.json",
+    "cases": 32
+  },
+  {
+    "group": "stack",
+    "mnemonic": "PSHS",
+    "file": "stack/pshs.json",
+    "cases": 32
+  },
+  {
+    "group": "stack",
+    "mnemonic": "PSHU",
+    "file": "stack/pshu.json",
+    "cases": 32
+  },
+  {
+    "group": "stack",
+    "mnemonic": "PULS",
+    "file": "stack/puls.json",
+    "cases": 32
+  },
+  {
+    "group": "stack",
+    "mnemonic": "PULU",
+    "file": "stack/pulu.json",
+    "cases": 32
+  },
+  {
+    "group": "transfers",
+    "mnemonic": "ABX",
+    "file": "transfers/abx.json",
+    "cases": 32
+  },
+  {
+    "group": "transfers",
+    "mnemonic": "ANDCC",
+    "file": "transfers/andcc.json",
+    "cases": 32
+  },
+  {
+    "group": "transfers",
+    "mnemonic": "DAA",
+    "file": "transfers/daa.json",
+    "cases": 32
+  },
+  {
+    "group": "transfers",
+    "mnemonic": "EXG",
+    "file": "transfers/exg.json",
+    "cases": 32
+  },
+  {
+    "group": "transfers",
+    "mnemonic": "MUL",
+    "file": "transfers/mul.json",
+    "cases": 32
+  },
+  {
+    "group": "transfers",
+    "mnemonic": "NOP",
+    "file": "transfers/nop.json",
+    "cases": 32
+  },
+  {
+    "group": "transfers",
+    "mnemonic": "ORCC",
+    "file": "transfers/orcc.json",
+    "cases": 32
+  },
+  {
+    "group": "transfers",
+    "mnemonic": "SEX",
+    "file": "transfers/sex.json",
+    "cases": 32
+  },
+  {
+    "group": "transfers",
+    "mnemonic": "TFR",
+    "file": "transfers/tfr.json",
+    "cases": 32
+  }
+]

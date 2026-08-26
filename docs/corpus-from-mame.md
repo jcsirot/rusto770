@@ -1,0 +1,372 @@
+# Building a 6809 test corpus from MAME
+
+A design record for the work that produced `crates/to7-tools`, `corpus/`, and
+`crates/m6809/tests/corpus.rs`.
+
+This is the *why*. For how to rebuild the corpus, see
+[`crates/to7-tools/README.md`](../crates/to7-tools/README.md); for what came
+out of it, see [`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md).
+
+---
+
+## Why
+
+`CLAUDE.md` has said since day one that there is **no ready-made 6809 test
+suite** — no `SingleStepTests` JSON set, no ZEXALL equivalent. Every test in
+this repository was written by hand from the datasheet, which makes the tests
+the only safety net and makes a systematic mistake in reading the datasheet
+invisible: the same misreading produces both the implementation and the test.
+
+MAME has a `to770` driver with an `MC6809E` at 1 MHz, a 6809 core written by
+other people from the same documents, and a debugger that dumps one line per
+instruction with the full register set and a cumulative cycle counter. That is
+an independent implementation with a machine-readable output. This work drives
+it, harvests what comes out, and freezes the result as a corpus the test suite
+replays with no MAME, no ROM and no network.
+
+## The rule everything else follows from
+
+**The corpus is harvested, not predicted.**
+
+Nothing in the pipeline computes an expected 6809 result. The generator puts
+the CPU into many different states and runs many different instructions;
+MAME's trace records what the state actually was before and after each one.
+
+The consequence is worth stating plainly, because it is what makes the whole
+thing trustworthy: **a bug in the generator cannot manufacture a wrong
+expectation.** It can only mean a state was tested that nobody intended to
+test — harmless, because the trace says which state it really was. Every class
+of harness bug degrades coverage rather than corrupting it.
+
+There is one exception by construction, and it is the reason so much of the
+design is about addresses: a case that *writes* somewhere the trace does not
+record produces a corpus that cannot see the write. That failure is silent. It
+is why the generator computes the complete set of addresses each instruction
+will touch, constructively, and asserts they are all inside the logged window
+before anything is assembled.
+
+## The pipeline
+
+Four stages, in two passes over the work.
+
+```
+generate  ──►  run MAME  ──►  harvest  ──►  replay
+ to7-tools     to770 +        to7-tools     m6809's
+               debugscript                  test suite
+```
+
+It was built in two passes. **The first** built all four stages at forty cases
+on `ADDA`/`ADDB` — small enough that every field of the resulting JSON could be
+read by hand before anything was scaled up, and the place where the design was
+confirmed. **The second** widened it to every opcode whose `PC` continues
+linearly and produced the disagreement report.
+
+## The shape of a case
+
+```
+case_N:   <the instruction under test>
+tramp_N:  lds   #frame_{N+1}
+          rti
+```
+
+plus a twelve-byte interrupt frame elsewhere in RAM holding `CC A B DP X Y U
+PC` — the stacking order `stack.rs` already defines — whose `PC` field is the
+address of `case_N`.
+
+Two instructions set the entire machine. `LDS` points at the next frame and
+`RTI` pulls eight registers out of it in one go, landing on the next case. That
+buys two things: **two traced lines per case instead of seven**, and **no setup
+code whose correctness matters** — if the setup were wrong the trace would say
+so, and the case would remain valid, merely testing a state nobody intended.
+
+`S` is the one register a frame cannot choose: after the `RTI` it is whatever
+the frame layout leaves. That is fine for almost everything — the corpus does
+not need to *control* `S`, only to vary it, and the trace records what it
+really was — but it forces one of the two variations below.
+
+### Variation 1: a prologue, for `PSHS` and `PULS`
+
+`S` after the `RTI` is out among the frames. A `PSHS` from there would write
+twelve bytes the corpus cannot see, straight through the frames of later cases
+— the silent failure, and a derailed run on top.
+
+So for those cases the frame's `PC` points one instruction earlier:
+
+```
+pre_N:    lds   #$700C          ; puts S inside the scratch window
+case_N:   pshs  cc,a,b,x
+tramp_N:  lds   #frame_{N+1}
+          rti
+```
+
+The generated assembly carries that reasoning as a comment above every such
+case, because the layout looks arbitrary without it.
+
+### Variation 2: a guard, for `PULS CC`
+
+`PULS CC` takes its new `CC` from the scratch window, which holds whatever
+earlier cases left there. If that byte comes back with `E` clear, the
+trampoline's `RTI` pulls three bytes instead of twelve and the run ends. Those
+cases get an `ORCC #$D0` before the `LDS`.
+
+Everywhere else the value flowing into `CC` is one the generator chose, and it
+is chosen with `E`, `F` and `I` set — including `ANDCC`'s mask and whatever a
+`TFR`/`EXG` moves into `CC`.
+
+## The memory map, and why every boundary is where it is
+
+```
+$6000 ┌──────────────────────────┐
+      │  program: cases and      │
+      │  their trampolines       │
+$7000 ├──────────────────────────┤
+      │  $7000-$700B  operands   │  the only memory the trace records
+      │  $700C-$700D  headroom   │
+      │  $700E-$700F  pointer    │  for the indirect indexed modes
+$7010 ├──────────────────────────┤
+      │  interrupt frames        │
+$9FFD ├──────────────────────────┤
+      │  halt                    │
+$9FFF └──────────────────────────┘
+```
+
+**The window is sixteen bytes because `tracelog` takes seventeen arguments.**
+`totalcycles` and the eight registers spend nine of them, which leaves eight
+`w@` words. Nothing can be added without dropping something else. Everything
+else in this map follows from that one number.
+
+**`DP` is `$70`** in every frame, so direct-mode operands land in the window.
+
+**Operand addresses are drawn from `$7004-$700B`**, leaving four bytes of
+headroom at each end: `,--X` subtracts before it accesses, so a register may
+sit two bytes below the address it reaches, and a sixteen-bit access at the top
+of the range needs a byte after it. The headroom is *inside* the logged window
+rather than outside it, which is the difference between a case that works and
+one that reads a byte the replay cannot restore.
+
+**`$700E-$700F` holds a fixed pointer**, and this one took a while to get
+right. An indirect indexed postbyte reads two bytes of scratch and goes
+wherever they point — with random scratch, anywhere, including the ROM and the
+PIAs at `$E7C0`, where a read has side effects a `FlatBus` replay cannot
+reproduce. So the pointer cannot be left to chance. But it cannot simply be
+planted at generation time either, because a store in an earlier case would
+overwrite it before a later case reads it. It lives above the operand range,
+where **nothing in a batch ever writes**: eight-bit writes stop at `$700B`,
+sixteen-bit ones at `$700A`, and a full `PSHS` with `S` at `$700C` writes
+exactly `$7000-$700B`. Planted once at batch start, it survives the whole run.
+`layout.rs` asserts the gap; `case.rs` asserts every write in the whole sweep
+stays inside it.
+
+## What is covered
+
+Every opcode **whose `PC` continues linearly**: 221 of the 268 implemented,
+thirty-two cases each, **7072 cases** in 89 files across six groups.
+
+The 47 excluded are every branch short and long, `JMP`, `JSR`, `BSR`, `LBSR`,
+`RTS`, `RTI`, `SWI`/`SWI2`/`SWI3`, `CWAI` and `SYNC`. The trampoline after each
+case depends on the instruction falling through to it.
+
+They are **deferred, not abandoned**, and the gap is narrower than it looks:
+the branch conditions already have a *better* oracle than MAME in
+`branches.rs`, which checks all 65536 operand pairs against Rust's own `i8` and
+`u8` ordering, and the interrupt instructions have `interrupts.rs`. A later
+task brings branches in with a trampoline on both the taken and the
+fall-through path.
+
+Indexed opcodes cycle through **twenty forms** — the five-bit, eight-bit and
+sixteen-bit constant offsets, the three accumulator offsets, all four
+auto-modifying forms, sixteen-bit PC-relative, extended indirect, and the
+indirect variants of all of them. Eight-bit PC-relative is absent and that is a
+limitation rather than an oversight: the program lives at `$6000` and the
+window at `$7000`, four kilobytes apart and out of reach of a signed byte.
+
+Undocumented opcodes are absent by policy: they trap in `m6809`, so there is
+nothing to compare.
+
+## What came out
+
+**31 cases of 7072 disagree, across three behaviours.** The full report is
+[`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md); in one line each:
+
+1. **A sixteen-bit store through an auto-modifying postbyte.** We write the
+   register value from before the auto-modification, MAME the value from after.
+   Eleven cases, all four forms, direct and indirect. This settles an open
+   question `CLAUDE.md` has carried since the sixteen-bit block landed — and it
+   is the one entry that looks like a plain bug on our side.
+2. **`DAA` and `V`.** MAME clears it always, following the datasheet; we
+   compute `C_new XOR bit7(A_new)`, following hoglet67's logic-analyzer
+   captures. Twenty cases. `CLAUDE.md`'s source hierarchy puts the captures
+   above MAME, so this is probably ours to keep.
+3. **The two disagreements expected in advance did not happen.** `SEX` leaving
+   `V` alone and `H` surviving `SUB`/`CMP`/`NEG` are both genuinely exercised —
+   thirteen `SEX` cases with `V` set on entry, 579 subtract-family cases with
+   `H` set — and MAME agrees with us on both.
+
+MAME is therefore not consistent with itself: it follows the measured silicon
+on the second pair and the datasheet on `DAA`.
+
+**Nothing in `m6809` was changed.** That was the point. The temptation to close
+a gap by editing our side is exactly the failure mode a differential corpus
+exists to catch, and some of these disagreements are ours to keep. The replay
+test carries `#[ignore]` with a message pointing at the report, so
+`cargo test --all` stays green and the red is a document rather than a broken
+build.
+
+### The cycle tables, audited for the first time
+
+**685 distinct (opcode, cycle-count) pairs across all 221 opcodes, including
+the extra cycles the indexed postbyte adds, and not one contradicts MAME.**
+
+Those 268 numbers were transcribed from the datasheet by hand, one line per
+opcode, and until now nothing independent had ever looked at them.
+
+### Discards
+
+**Zero, across all thirteen batches**, which is what the design predicts: the
+debugscript sets `PC` before the first instruction, so the monitor ROM never
+runs, so the MC6846 timer is never armed and both PIA control registers stay at
+zero, so nothing can raise `IRQ` or `FIRQ` during a run. The `PC`-continuity
+check that would catch one anyway is still there — it is the only evidence an
+interrupt would leave, since a vector fetch produces no trace line at all.
+
+## What cost time, and what it taught
+
+Four things went wrong. Each is worth recording because none of them announced
+itself.
+
+### The debugger's right-hand side is an expression, not a literal
+
+`b@607C = CC` does not store `$CC`. `CC` is the condition code register, so it
+stored whatever `CC` held when the script ran. That byte happened to be the low
+half of an `LDS #` operand, so `S` came back off the twelve-byte frame grid,
+the following `RTI` pulled a frame out of alignment, and the `PC` vanished into
+video RAM.
+
+Of the 256 byte values, `CC` is the only one that spells a debugger symbol —
+but `0B` is the `0b` binary prefix with no digits after it and reads as zero,
+which corrupted twenty-one more bytes in the same batch. Both failed silently.
+
+Every literal the generator emits now carries a `0x`, which settles the class
+rather than the two members of it we tripped over, and two tests are named
+after the two values.
+
+### A runaway `PC` does not stop
+
+Unmapped memory reads as `$FF`, which disassembles as `STU $FFFF`, so the CPU
+walks forward three bytes at a time for ever. The first bad run produced
+**199770 trace lines and 28 MB** before it was killed by hand.
+
+Every access a batch makes is inside base RAM, so a read anywhere else is an
+opcode fetch by a `PC` that is no longer ours. A read watchpoint over
+everything outside `$6000-$9FFF` now stops the run where it left.
+
+### MAME's MC6809E reads `$FFFF` during its internal cycles
+
+The first version of that watchpoint fired on the sixth case of the batch. The
+five before it were immediate-mode, two cycles, no internal cycle; the sixth
+was direct-mode, four cycles, one internal cycle.
+
+What made this diagnosable in a single run was putting **`wpaddr` in the
+message**, not just `curpc`: `!! stray access at FFFF from pc 6028` says
+immediately that the `PC` was exactly where it should be and the address was
+not one of ours. The watchpoint now excludes that one address; `$FFFE` is still
+watched, so a real vector fetch is still caught.
+
+### The opcode table is not a random order
+
+The first full sweep ran clean and produced a trace whose last line read
+`S4=0000 S6=0000 S8=0000 SA=0000` — the entire operand range at zero.
+
+The read-modify-writes sit together at the bottom of page one, so every `CLR`
+case ran before every `TST` case. `CLR` zeroes its operand, nothing
+re-randomises the window inside a batch, and the long tail of the sweep was
+reading nothing but zeros. `ADDA <$07` with a zero operand tests very little.
+
+A Fisher-Yates shuffle before packing scatters the stores and pushes — whose
+operands are register values — among the instructions that read.
+
+**This defect would never have failed a test.** The corpus would have been
+green and smaller than it looked. It is the clearest illustration of why the
+harvested-not-predicted rule matters: it bounds the damage a harness bug can do
+to coverage, and coverage is checkable.
+
+## Cost
+
+**About ninety minutes** for a full regeneration: thirteen batches at roughly
+six and a half minutes each, 21336 trace lines in total.
+
+Almost all of that is the debugger script, which pokes the program into memory
+one `b@` line at a time — around 10700 lines per batch. The forty-case batch
+task 1 started from had 900 lines and took twenty seconds.
+
+**That number says the corpus should not be regenerated in CI.** The committed
+JSON is what the test suite consumes; regeneration is a deliberate act. If it
+ever needs to be faster, MAME's `load` command reads a raw binary in one go and
+would turn 10700 debugger statements into one.
+
+## What the pipeline checks about itself
+
+The corpus is only as good as the assertions around it, so they are listed here
+rather than left to be discovered:
+
+- **Every address every case touches is inside the logged window**, over the
+  whole sweep, and every address it *writes* is inside the operand range and
+  below the indirect pointer.
+- **The assembler agrees with the layout**: each case encodes to the length the
+  packing predicted, and begins with the opcode the catalog named. A prediction
+  that is never confronted is how a layout quietly goes wrong.
+- **No generated `CC` can clear `E`** without the case asking for the
+  trampoline guard, and no register postbyte names `PC` where writing it would
+  jump.
+- **Regeneration is deterministic**: the same seed produces byte-identical
+  assembly, scripts and manifests. Verified after the fact against the files
+  MAME actually ran.
+- **The corpus writer round-trips**: what it produces is parsed back through
+  `serde` and compared, so a field added to the schema and forgotten in the
+  hand-written JSON layout fails as a missing field.
+- **`corpus/index.json` lists every file and its case count**, and the replay
+  test fails on any file that is absent or the wrong size. Without it a corpus
+  file that went missing would simply stop being replayed.
+
+The reader in the replay test deliberately does not share the schema with the
+writer, and does not use `serde`'s derive. A writer and a reader that agree
+because they are the same code agree about nothing.
+
+## Dependencies
+
+`to7-tools` is a tool crate, not `no_std`, and nothing ships it, so it takes
+`serde`, `serde_json` and `clap` freely. It also depends on `m6809` itself: the
+sweep is driven by the opcode table rather than by a second copy of it, so it
+covers exactly the opcodes the dispatcher implements and cannot drift from
+them. That decides *what* is tested; every expectation still comes from the
+trace.
+
+It does **not** take `rand`. A corpus has to be reproducible in five years, and
+that means owning the sampling algorithm rather than depending on a crate's
+staying the same. `SplitMix64` is sixteen lines, and its published reference
+vector is a test — if that test ever changes, every committed corpus stops
+being reproducible.
+
+`m6809` gains `serde_json` as a dev-dependency, for the replay test alone.
+Dev-dependencies are not in the library's build graph, so the crate itself
+still has none and `cargo check -p m6809 --no-default-features` is unaffected.
+The rule was not quietly abandoned; it was applied to the one place where the
+corpus has to be read back.
+
+## What is still open
+
+- **The three disagreements.** A human decides each one; a later task applies
+  the decisions and removes the `#[ignore]`.
+- **Branches and control flow**, with a trampoline on both the taken and the
+  fall-through path.
+- **`PULS CC` and `PULU CC`** are generated, but the `CC` they pull comes from
+  the window and cannot be chosen.
+- **`TFR` and `EXG` never name `PC`**, and never let anything but an
+  accumulator flow into `CC`.
+- **Eight-bit PC-relative indexed modes**, out of reach of the current memory
+  map.
+
+One caveat to keep visible: **the `NMI` latch behaviour was copied from MAME**,
+so agreement there would prove nothing. It does not arise in this corpus —
+`NMI` is not an instruction — but it is why the corpus is described as an
+independent oracle *almost* everywhere rather than everywhere.

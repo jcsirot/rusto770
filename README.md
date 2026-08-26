@@ -25,6 +25,15 @@ edge-triggered and inhibited until the first `LDS`, `IRQ` sets `I` alone so a
 datasheet describes — `CWAI` without stacking a second frame, `SYNC` resuming
 at the next instruction when the interrupt is masked.
 
+**The CPU is also under an independent oracle now.** `to7-tools` drives MAME's
+`to770` driver and harvests a corpus of 7072 cases — every one of the 221
+opcodes whose `PC` continues linearly, 32 cases each, with the machine state
+before and after each instruction and the cycles it cost. Nothing in the corpus
+is computed: MAME's trace records what the state actually was, so a bug in the
+harness cannot manufacture a wrong expectation. Thirty-one cases disagree,
+across three behaviours, and `corpus/DISAGREEMENTS.md` says what each one is
+and why nothing was changed to close the gap.
+
 Next: `to7-core`, the bus and the machine around the CPU.
 
 | Component | Status |
@@ -35,6 +44,7 @@ Next: `to7-core`, the bus and the machine around the CPU.
 | Multi-page opcode decoding | ✅ all three pages |
 | Interrupts | ✅ `SWI`/`RTI`, `NMI`/`FIRQ`/`IRQ`, `CWAI`/`SYNC` wake-up |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
+| MAME-harvested corpus | ✅ 7072 cases, 221 linear opcodes; branches and control flow deferred |
 | Disassembler | ⬜ |
 | TO7/70 bus | 🚧 next |
 | Video | ⬜ |
@@ -47,10 +57,12 @@ Next: `to7-core`, the bus and the machine around the CPU.
 crates/
   m6809/      the CPU alone, knows nothing about the TO7/70
   asm6809/    a small 6809 assembler, so tests can be read
+  to7-tools/  the corpus pipeline: generate, run MAME, harvest, replay
+corpus/       the harvested cases, one file per mnemonic
 ```
 
 Coming: `to7-core` (bus, memory, video, PIA), `to7-desktop` (winit + pixels +
-cpal), `to7-tools` (test generator, trace comparator, disassembler).
+cpal).
 
 The `m6809` crate is `no_std` by design: the `std` feature only serves the test
 utilities. That keeps the door open to WebAssembly.
@@ -145,6 +157,12 @@ register order, and so do the interrupt sequence and `RTI`: two mistakes that
 match cancel out and every round-trip still passes. So one test puts a
 distinguishable value in every register and reads the twelve raw bytes back off
 the stack. It is the only thing standing between us and a symmetric bug.
+
+## Design records
+
+- [Building a 6809 test corpus from MAME](docs/corpus-from-mame.md) — why the
+  corpus is harvested rather than predicted, how a case is shaped, what the
+  memory map costs, and the four things that went wrong on the way.
 
 ## References
 

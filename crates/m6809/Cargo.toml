@@ -21,6 +21,9 @@ std = []
 # lets the assembler live outside `m6809`, which keeps `m6809` dependency-free
 # and `no_std`.
 asm6809 = { path = "../asm6809" }
+# The corpus replay test reads JSON. A dev-dependency is not in the library's
+# build graph, so `m6809` itself still has none: see `tests/corpus.rs`.
+serde_json = "1"
 
 [lints]
 workspace = true
