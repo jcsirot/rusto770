@@ -1,5 +1,7 @@
-//! Tools around the emulator. Today: the 6809 test corpus, harvested from
-//! MAME.
+//! Tools around the emulator, both of them built on MAME's `to770` driver: the
+//! 6809 test corpus harvested from traces of instructions run in isolation,
+//! and the boot comparator that runs a machine of ours against a trace of the
+//! monitor actually booting.
 //!
 //! # Why this exists
 //!
@@ -31,9 +33,22 @@
 //!    [`layout`] describes.
 //! 2. MAME runs the scripts and writes traces. See the crate's `README.md`
 //!    for the command line and for how long it takes.
-//! 3. [`harvest`] reads the traces and the manifests, and [`corpus`] writes
+//! 3. [`trace`] reads the trace lines, [`harvest`] pairs them with the
+//!    manifests, and [`corpus`] writes
 //!    the result as `corpus/<group>/<mnemonic>.json`.
 //! 4. `crates/m6809/tests/corpus.rs` replays it.
+//!
+//! # The boot comparator
+//!
+//! A different question with the same machinery: **how many instructions of
+//! the monitor's boot do we execute identically to MAME?** [`boot`] ties it
+//! together — [`standin`] is the crude machine that stands in until `to7-core`
+//! exists, [`run`] turns any [`m6809::Bus`] into a trace of the same shape
+//! MAME produces, and [`compare`] walks the two and says where they part.
+//!
+//! The score is the emulator's progress meter, and where it stops says what to
+//! build next. `crates/to7-tools/tests/boot_score.rs` keeps it from going
+//! backwards.
 //!
 //! # What the sweep covers, and the gap that is a decision
 //!
@@ -57,10 +72,15 @@
 //! zero-dependency invariant.
 
 pub mod batch;
+pub mod boot;
 pub mod case;
 pub mod catalog;
+pub mod compare;
 pub mod corpus;
 pub mod coverage;
 pub mod harvest;
 pub mod layout;
 pub mod rng;
+pub mod run;
+pub mod standin;
+pub mod trace;

@@ -1,6 +1,12 @@
 # to7-tools
 
-Tools around the emulator. Today: the 6809 test corpus, harvested from MAME.
+Tools around the emulator, both of them built on MAME's `to770` driver and its
+debugger:
+
+- the **6809 test corpus**, harvested from traces of instructions run in
+  isolation, replayed by `m6809`'s test suite;
+- the **boot comparator**, which runs a machine of ours against a trace of the
+  monitor actually booting and says how far the two agree.
 
 There is no ready-made 6809 test suite — no `SingleStepTests` JSON set, no
 ZEXALL equivalent. MAME has a `to770` driver with an independent 6809 core and
@@ -29,7 +35,7 @@ corpus/stack/pshs.json          32 cases
 `corpus/DISAGREEMENTS.md` says where `m6809` and MAME differ, and why nothing
 was changed to close the gap.
 
-## Regenerating
+## Regenerating the corpus
 
 Verified with **MAME 0.281** and the `to770` romset.
 
@@ -72,6 +78,92 @@ batch-00    1658 lines    549 cases    0 discarded
 not.** The monitor never runs, so the MC6846 timer is never armed and both PIA
 control registers stay at zero: nothing on the machine can raise `IRQ` or
 `FIRQ` during a run.
+
+## The boot comparator
+
+One question, one number: **how many instructions of the TO7/70 monitor's boot
+do we execute identically to MAME before diverging?** That number is the
+progress meter for the emulator, and the point where it stops says what to
+build next. No guessing about which peripheral matters first — the machine says
+so.
+
+```sh
+cargo run -p to7-tools -- boot-script --out-dir work
+MAME=/opt/local/bin/mame MAME_HOME=~/Games/mame work/run-boot.sh
+cargo run -p to7-tools -- boot
+```
+
+`crates/to7-tools/tests/boot_score.rs` asserts the score never goes backwards.
+It needs `roms/to770.zip` and `work/boot.tr`, neither of which is committed, and
+**skips with a message naming what is missing** when they are not there.
+
+### Capturing MAME's side
+
+Same technique as the corpus, minus the hijack: **the monitor must run**, which
+is the whole point, so nothing is poked and no `PC` is set. `boot-script` writes
+a debugger script holding exactly the two commands below, then `trace off` and
+`quit`. Typed by hand into `mame to770 -window -debug` they do the same thing:
+
+```
+trace boot.tr,,noloop,{tracelog "%d A=%02X B=%02X X=%04X Y=%04X U=%04X S=%04X DP=%02X CC=%02X | ",totalcycles,a,b,x,y,u,s,dp,cc}
+gtime 200
+```
+
+then `trace off`. They are written down here because the trace is an input
+nobody can regenerate without them. The corpus's scratch-window words are
+dropped: comparing a boot is about registers, and a memory error reaches a
+register quickly enough.
+
+200 ms of emulated time is about 200 000 cycles — 119 829 traced instructions,
+9 MB. Grow it when we start matching that far.
+
+### The stand-in machine
+
+`to7-core` does not exist yet, so the comparator runs the crudest machine that
+can execute the monitor at all: 64 KB of RAM, the monitor ROM at `$F000-$FFFF`,
+the MC6846's internal ROM at `$E800-$EFFF`, nothing decoded, no banking, no
+peripherals. Both ROMs are read straight out of a MAME romset zip.
+
+Its crudeness *is* the measurement. **The comparator is generic over `Bus`**, so
+milestone 1 swaps `to7-core`'s real bus in and nothing else moves. That generic
+boundary is the part of this that outlives the stand-in.
+
+### Two things that silently desynchronise the two traces
+
+Both produce a comparator that blames the wrong instruction, which is worse
+than no comparator at all. Both are handled and tested.
+
+**Cycle deltas, never absolute counts.** MAME's first traced line already sits
+at `totalcycles = 6` — it charged the reset sequence, and `Cpu::reset` charges
+nothing. The two counters are offset by a constant for ever, so what is
+compared is the difference between consecutive lines: the cost of one
+instruction.
+
+**A step that takes an interrupt emits no line.** MAME traces executed
+instructions; a vector fetch is not one, and its cost shows up as a larger
+delta before the handler's first instruction. So we emit one line per
+*instruction*, not per `Cpu::step` — which is why `step` returns a `StepKind`.
+Nothing at milestone 0 can raise an interrupt; this is here for the milestone
+that can.
+
+**And one that is not a desynchronisation but looks like one.** MAME does not
+trace the first instruction it executes after the debugger lets it go. The
+`to770` RESET vector is `$F98D` and the first line of a boot trace is `$F98F`
+with `B` already loaded: the `LDB #$60` at `$F98D` ran untraced. Our side drops
+its first instruction to match.
+
+### What the RAM comes up holding
+
+MAME's `to770` powers on with `$39` through the cartridge space and `$FF` through
+the RAM, dumped with `save ram.bin,0x0000,0x10000` rather than guessed. The
+stand-in does the same, and this is not the machine being made cleverer: it is
+the memory's initial contents, not its decoding.
+
+It matters more than it sounds. The monitor's fourth instruction is
+`CMPX <$FE`, testing for the warm-boot marker `$A55A` in RAM it has never
+written. With a zeroed memory the score is **4**; with MAME's fill it is
+**31379**, and what stops it then is a real finding rather than noise.
+
 
 ## Things about the MAME debugger that cost time to find out
 

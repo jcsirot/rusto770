@@ -267,7 +267,7 @@ fn replay(mnemonic: &str, case: &Case, exempt: Option<&KnownDivergence>) -> Outc
     cpu.pc = case.initial.pc;
 
     let cycles = match cpu.step(&mut bus) {
-        Ok(cycles) => u64::from(cycles),
+        Ok(step) => u64::from(step.cycles),
         Err(trap) => {
             return Outcome {
                 failure: Some(Failure {

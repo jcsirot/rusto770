@@ -80,7 +80,7 @@ pub use bus::Bus;
 #[cfg(feature = "std")]
 pub use bus::FlatBus;
 pub use cpu::{Cpu, CpuState, vectors};
-pub use exec::Trap;
+pub use exec::{Step, StepKind, Trap};
 pub use flags::Ccr;
 pub use indexed::{IndexMode, IndexReg, Indexed};
 pub use opcodes::{

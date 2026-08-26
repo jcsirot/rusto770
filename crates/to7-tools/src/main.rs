@@ -1,9 +1,20 @@
 //! The corpus pipeline's command line.
 //!
+//! Two pipelines share it. The corpus:
+//!
 //! ```sh
 //! cargo run -p to7-tools -- generate --out-dir work
 //! MAME_HOME=~/Games/mame work/run-mame.sh
 //! cargo run -p to7-tools -- harvest --work-dir work --corpus-dir corpus
+//! ```
+//!
+//! and the boot comparison, which is the progress meter for the emulator
+//! itself:
+//!
+//! ```sh
+//! cargo run -p to7-tools -- boot-script --out-dir work
+//! MAME_HOME=~/Games/mame work/run-boot.sh
+//! cargo run -p to7-tools -- boot
 //! ```
 
 use std::fmt::Write as _;
@@ -13,7 +24,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use to7_tools::{batch, corpus, coverage, harvest};
+use to7_tools::{batch, boot, corpus, coverage, harvest};
 
 #[derive(Debug, Parser)]
 #[command(about = "Generate and harvest the MAME-derived 6809 test corpus")]
@@ -44,6 +55,27 @@ enum Command {
         #[arg(long, default_value = "corpus")]
         corpus_dir: PathBuf,
     },
+    /// Writes the debugger script that captures MAME's boot trace, and the
+    /// shell script that runs it.
+    BootScript {
+        /// Where the scripts go. MAME writes the trace here too.
+        #[arg(long, default_value = "work")]
+        out_dir: PathBuf,
+        /// Milliseconds of emulated time to trace. 200 ms is about 200 000
+        /// cycles; grow it once we match that far.
+        #[arg(long, default_value_t = 200)]
+        ms: u32,
+    },
+    /// Runs the stand-in machine against MAME's boot trace and reports how
+    /// many instructions agree.
+    Boot {
+        /// MAME's trace, as `run-boot.sh` leaves it.
+        #[arg(long, default_value = "work/boot.tr")]
+        trace: PathBuf,
+        /// The MAME romset zip holding the monitor and the MC6846's ROM.
+        #[arg(long, default_value = "roms/to770.zip")]
+        romset: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -67,6 +99,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             work_dir,
             corpus_dir,
         } => run_harvest(&work_dir, &corpus_dir),
+        Command::BootScript { out_dir, ms } => boot_script(&out_dir, ms),
+        Command::Boot { trace, romset } => run_boot(&trace, &romset),
     }
 }
 
@@ -172,6 +206,42 @@ fn run_harvest(work_dir: &Path, corpus_dir: &Path) -> Result<(), Box<dyn std::er
     } else {
         Err(format!("{discards} case(s) discarded").into())
     }
+}
+
+/// Writes the boot capture's two scripts.
+fn boot_script(out_dir: &Path, ms: u32) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(out_dir)?;
+    // MAME resolves both paths against its own working directory, which is not
+    // ours: absolute paths are what make the capture reproducible.
+    let absolute = std::path::absolute(out_dir)?;
+    let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
+    let trace_file = format!("{dir}/boot.tr");
+    let script_file = format!("{dir}/boot.dbg");
+
+    write(Path::new(&script_file), &boot::debugscript(&trace_file, ms))?;
+    let runner = out_dir.join("run-boot.sh");
+    write(&runner, &boot::runner_script(&script_file, &trace_file))?;
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
+
+    println!("{ms} ms of emulated time, traced to {trace_file}");
+    println!("next: {}", runner.display());
+    Ok(())
+}
+
+/// Runs the comparison and prints the report.
+fn run_boot(trace: &Path, romset: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let run = boot::compare_against(romset, trace)?;
+    print!("{}", run.outcome.report());
+    if let Some(trap) = run.trap {
+        println!("\nour machine trapped: {trap:?}");
+    }
+    if run.stalled {
+        println!(
+            "\nour machine stopped fetching: a CWAI or a SYNC waiting for an interrupt \
+             the stand-in has no way to raise"
+        );
+    }
+    Ok(())
 }
 
 fn write(path: &Path, contents: &str) -> std::io::Result<()> {

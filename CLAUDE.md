@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 419 tests today, all must pass
+cargo test --all                              # 441 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -65,9 +65,13 @@ quietly abandoned — it was applied to the one place where the corpus has to be
 read back.
 
 `to7-tools` is a tool crate, not `no_std`, and nothing ships it, so it takes
-dependencies freely: `serde`, `serde_json` and `clap`. It does **not** take
-`rand` — the corpus must be reproducible in five years and that means owning
-the sampling algorithm rather than depending on a crate's staying the same.
+dependencies freely: `serde`, `serde_json`, `clap`, and `zip` with `flate2`
+behind it — the boot comparator reads its ROMs out of a MAME romset zip, whose
+entries are deflated, and hand-writing an inflate here would be absurd. `zip`
+is pinned to 7.x because `rust-toolchain.toml` pins 1.85 and `zip` 8 wants
+1.88. It does **not** take `rand` — the corpus must be reproducible in five
+years and that means owning the sampling algorithm rather than depending on a
+crate's staying the same.
 
 ## Source of truth for 6809 behaviour
 
@@ -181,5 +185,16 @@ tests are the only safety net. Treat them accordingly.
   split between instruction and wake-up is worth revisiting against a trace.
 
 - Whether cycle accuracy needs to go finer than instruction-level is not
-  settled. The `step() -> cycles` shape keeps both options open; do not add
-  anything that closes one off.
+  settled. `step()` returning one `Step` per call keeps both options open; do
+  not add anything that closes one off.
+
+  The other half of that question **is** settled. `step()` used to return a
+  bare cycle count, and whether it should also say *what* the step did was
+  deferred in group E "until the trace comparator exists and says what it
+  needs". The comparator needs it: MAME's traces carry one line per executed
+  instruction and none for an interrupt's vector fetch, so a comparator that
+  cannot tell the two apart slips by one line at the first interrupt and blames
+  the wrong instruction from then on. Hence `StepKind`. Inferring it from
+  outside — watching the first bus access, or matching `PC` against the vector
+  table — was weighed and rejected: both guess at what the CPU knows for
+  certain, and both have blind spots.

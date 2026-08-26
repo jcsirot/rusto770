@@ -17,6 +17,16 @@ m6809 = { path = "../m6809" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The boot comparator reads the two TO7/70 ROMs straight out of a MAME romset
+# zip, whose entries are deflated: an inflate is needed and is not something to
+# write by hand here. Version 7 rather than 8 because `rust-toolchain.toml`
+# pins 1.85 and zip 8 requires 1.88. Decompression only: no compression
+# backend, no encryption, no timestamps.
+zip = { version = "7.2", default-features = false, features = ["deflate-flate2"] }
+# Named here only to pick zip's inflate backend: `deflate-flate2` turns flate2
+# on but leaves the choice of backend to whoever depends on it. `rust_backend`
+# is miniz_oxide, so nothing here needs a C toolchain.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [lints]
 workspace = true
