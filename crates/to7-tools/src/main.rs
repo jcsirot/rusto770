@@ -61,9 +61,14 @@ enum Command {
         /// Where the scripts go. MAME writes the trace here too.
         #[arg(long, default_value = "work")]
         out_dir: PathBuf,
-        /// Milliseconds of emulated time to trace. 200 ms is about 200 000
-        /// cycles; grow it once we match that far.
-        #[arg(long, default_value_t = 200)]
+        /// Milliseconds of emulated time to trace.
+        ///
+        /// 200 ms was milestone 0's starting point and milestone 2 matched
+        /// every line of it, so the default grew with the score. 500 ms is
+        /// about 312 000 instructions and 24 MB, and covers the whole boot
+        /// plus the idle loop it settles into. Grow it again when there is
+        /// something past that worth comparing.
+        #[arg(long, default_value_t = 500)]
         ms: u32,
     },
     /// Runs the stand-in machine against MAME's boot trace and reports how

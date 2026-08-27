@@ -16,6 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use to7_tools::boot;
+use to7_tools::compare::Divergence;
 
 /// The score to beat, as measured on the day this test was written.
 ///
@@ -24,11 +25,17 @@ use to7_tools::boot;
 /// MC6846's port and read back a byte the other page held.
 ///
 /// Milestone 1, `to7-core`'s memory map with those two video pages:
-/// **47335**. It stops on a read of `$E7C8`, the system PIA — which is what
-/// milestone 2 is for.
+/// **47335**. It stopped on a read of `$E7C8`, the system PIA, scanning the
+/// keyboard.
+///
+/// Milestone 2, the two MC6821s: **312287**, and *nothing diverges any
+/// more*. The monitor boots to its idle loop and stays there, and what limits
+/// the number now is how much of MAME's trace we captured — 500 ms of emulated
+/// time. See [`the_boot_score_does_not_go_backwards`] for what that changes
+/// about this test.
 ///
 /// **Raise this whenever the score rises.** It is the progress meter.
-const MIN_SCORE: usize = 47335;
+const MIN_SCORE: usize = 312_287;
 
 /// The repository root, from this crate's manifest.
 fn root() -> PathBuf {
@@ -38,6 +45,19 @@ fn root() -> PathBuf {
         .expect("the workspace root is two levels up from this crate")
 }
 
+/// The score never goes backwards.
+///
+/// # Two ways to fall short, and only one of them is a regression
+///
+/// Since milestone 2 the two traces do not diverge at all: the comparison
+/// stops because MAME's trace ends, so the score is bounded by how long a
+/// capture was taken rather than by anything about the emulator. A shorter
+/// capture than the one [`MIN_SCORE`] came from therefore scores lower without
+/// anything being wrong, and that must not read as a regression — it is a
+/// missing input, like a missing ROM, and it skips with a message saying so.
+///
+/// A real regression looks different and still fails: the two traces disagree
+/// somewhere, and the score is the line they disagreed on.
 #[test]
 fn the_boot_score_does_not_go_backwards() {
     let romset = root().join("roms/to770.zip");
@@ -64,6 +84,18 @@ fn the_boot_score_does_not_go_backwards() {
     }
 
     let run = boot::compare_against(&romset, &trace).expect("both inputs are present");
+    let short_reference = matches!(run.outcome.divergence, Divergence::ReferenceExhausted);
+
+    if run.outcome.matched < MIN_SCORE && short_reference {
+        eprintln!(
+            "skipped: the two traces never disagreed, and MAME's ran out after {} \n\
+             instructions — fewer than the {MIN_SCORE} this test was written against.\n  \
+             capture a longer one: cargo run -p to7-tools -- boot-script --ms 500",
+            run.outcome.matched
+        );
+        return;
+    }
+
     assert!(
         run.outcome.matched >= MIN_SCORE,
         "the boot score went backwards: {} instructions, was at least {MIN_SCORE}\n\n{}",

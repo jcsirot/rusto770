@@ -114,8 +114,12 @@ nobody can regenerate without them. The corpus's scratch-window words are
 dropped: comparing a boot is about registers, and a memory error reaches a
 register quickly enough.
 
-200 ms of emulated time is about 200 000 cycles — 119 829 traced instructions,
-9 MB. Grow it when we start matching that far.
+`--ms` is how much emulated time to trace. 200 ms — 119 829 instructions, 9 MB
+— was enough until milestone 2 matched every line of it; the default is 500 ms
+now, about 312 000 instructions and 24 MB, which covers the whole boot and the
+idle loop the monitor settles into. **Grow it when the comparator says the
+reference ran out**, which it says on its own rather than letting a short
+reference read as a perfect score.
 
 ### The machine it runs
 
@@ -169,6 +173,14 @@ written. With a zeroed memory the score is **4**.
 |---|---|---|
 | 0 | 31379 | the video page flipped through the MC6846's port at `$E7C3` |
 | 1 | 47335 | a read of `$E7C8`, the system PIA's keyboard columns |
+| 2 | 312287 | **nothing** — MAME's trace ended and we were still agreeing |
+
+From milestone 2 on, the score says how much of MAME's trace was captured
+rather than how far the emulator gets: the monitor boots to its idle loop and
+we follow it there, instruction for instruction and cycle for cycle. The next
+wall will be something that *needs* an interrupt — the 50 Hz video signal on
+the system PIA's `CA1` is the obvious candidate, and nothing enables it in the
+boot.
 
 ## Things about the MAME debugger that cost time to find out
 

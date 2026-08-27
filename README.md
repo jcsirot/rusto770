@@ -45,12 +45,19 @@ follows, a test keeps it from going backwards, and where it stops is what says
 what to build next — no guessing about which peripheral matters first.
 
 **`to7-core` has begun.** The memory map, the cartridge window, base and banked
-RAM, and the two video pages with the one bit of the MC6846 that selects
-between them. Nothing else: no timer, no PIA, no gate array, no video output.
-The score went from **31379** to **47335**, and it now stops on a read of
-`$E7C8` — the system PIA, scanning the keyboard.
+RAM, the two video pages with the one bit of the MC6846 that selects between
+them, and both MC6821 PIAs with their interrupt lines wired — the system PIA to
+`FIRQ`, the game PIA to `IRQ`.
 
-Next: the system PIA, and the MC6846's timer behind it.
+**The monitor now boots.** The score went 31379 → 47335 → **312287**, and that
+last number is not a wall: nothing diverges any more. The monitor reaches its
+idle loop, polls the keyboard, and we follow it there instruction for
+instruction and cycle for cycle until MAME's trace runs out. What limits the
+number is how much of that trace was captured.
+
+Still absent, and deliberately: the MC6846's timer, the video gate array, sound,
+and the 50 Hz signal on the system PIA's `CA1`. The next wall will be something
+that needs one of them.
 
 | Component | Status |
 |---|---|
@@ -61,12 +68,13 @@ Next: the system PIA, and the MC6846's timer behind it.
 | Interrupts | ✅ `SWI`/`RTI`, `NMI`/`FIRQ`/`IRQ`, `CWAI`/`SYNC` wake-up |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
 | MAME-harvested corpus | ✅ 7072 cases, 221 linear opcodes, replayed on every run; branches and control flow deferred |
-| Boot trace comparator | ✅ 47335 instructions matched against MAME, generic over `Bus` |
+| Boot trace comparator | ✅ 312287 instructions matched against MAME, no divergence left |
 | TO7/70 memory map | ✅ cartridge window, RAM banks, the two video pages |
 | MC6846 | 🚧 the parallel port; timer deferred |
+| System and game PIAs | ✅ MC6821, both instances, `FIRQ`/`IRQ` wired |
 | Disassembler | ⬜ |
-| System and game PIAs | ⬜ next |
-| Video | ⬜ |
+| Video timing | ⬜ next — the 50 Hz signal on the system PIA's `CA1` |
+| Video output | ⬜ |
 | Keyboard, cassette, sound | ⬜ |
 | Frontend | ⬜ |
 

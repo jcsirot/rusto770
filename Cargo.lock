@@ -379,6 +379,7 @@ dependencies = [
 name = "to7-core"
 version = "0.1.0"
 dependencies = [
+ "asm6809",
  "m6809",
 ]
 

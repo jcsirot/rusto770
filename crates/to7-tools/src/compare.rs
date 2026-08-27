@@ -283,6 +283,14 @@ impl Outcome {
     #[must_use]
     pub fn hints(&self) -> Vec<String> {
         let mut hints = Vec::new();
+
+        // Nothing to explain when the two traces never disagreed: one of them
+        // simply ended. Saying where the last instruction read from would read
+        // like a diagnosis of a divergence that did not happen.
+        match self.divergence {
+            Divergence::State { .. } | Divergence::Cycles { .. } => {}
+            Divergence::ReferenceExhausted | Divergence::OursEnded { .. } => return hints,
+        }
         let last = self.context.last();
 
         // Where the differing value was read from, named by the memory map.
@@ -398,6 +406,15 @@ mod tests {
         let mut kept: Vec<&str> = text.lines().collect();
         kept.remove(n);
         kept.join("\n") + "\n"
+    }
+
+    /// A run that never disagreed has nothing to diagnose, and a hint there
+    /// would read as a diagnosis of a divergence that did not happen.
+    #[test]
+    fn a_run_that_never_diverged_offers_no_hints() {
+        let mut ours = lines(REFERENCE);
+        ours[4].read = Some(0x414C);
+        assert!(compare(ours, lines(REFERENCE)).hints().is_empty());
     }
 
     #[test]

@@ -33,8 +33,10 @@
 
 pub mod machine;
 pub mod mc6846;
+pub mod pia;
 pub mod regions;
 
 pub use machine::{MC6846_ROM_LEN, MONITOR_LEN, Machine};
 pub use mc6846::Mc6846;
+pub use pia::Pia;
 pub use regions::{REGIONS, Region, region_of};
