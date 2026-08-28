@@ -90,12 +90,21 @@ pub enum Divergence {
     },
 }
 
+/// No 6809 instruction costs fewer than two cycles, so a lower average is not
+/// a slow machine — it is arithmetically impossible, and something is
+/// miscounting.
+pub const MINIMUM_CYCLES_PER_INSTRUCTION: f64 = 2.0;
+
 /// How far the two traces agreed, and what went wrong where they stopped.
 #[derive(Debug, Clone)]
 pub struct Outcome {
     /// The score: trace lines that agreed in full — same `PC`, same eight
     /// registers, and reached at the same cost as MAME reached them.
     pub matched: usize,
+    /// The reference's cycle counter at the first and last matching line.
+    ///
+    /// `None` until two lines have matched, because one line spans nothing.
+    pub span: Option<(u64, u64)>,
     /// The last few matching lines, oldest first.
     pub context: Vec<Matched>,
     pub divergence: Divergence,
@@ -116,9 +125,11 @@ where
     let mut matched = 0usize;
     let mut context: VecDeque<Matched> = VecDeque::with_capacity(CONTEXT + 1);
     let mut previous: Option<(TraceLine, TraceLine)> = None;
+    let mut span: Option<(u64, u64)> = None;
 
-    let outcome = |matched, context: VecDeque<Matched>, divergence| Outcome {
+    let outcome = |matched, span, context: VecDeque<Matched>, divergence| Outcome {
         matched,
+        span,
         context: context.into_iter().collect(),
         divergence,
     };
@@ -128,10 +139,11 @@ where
             (Some(mine), Some(theirs)) => (mine, theirs),
             // The reference ran out. Said out loud, because a short reference
             // must not read as a perfect score.
-            (_, None) => return outcome(matched, context, Divergence::ReferenceExhausted),
+            (_, None) => return outcome(matched, span, context, Divergence::ReferenceExhausted),
             (None, Some(theirs)) => {
                 return outcome(
                     matched,
+                    span,
                     context,
                     Divergence::OursEnded { reference: theirs },
                 );
@@ -142,6 +154,7 @@ where
         if !fields.is_empty() {
             return outcome(
                 matched,
+                span,
                 context,
                 Divergence::State {
                     ours: mine,
@@ -159,6 +172,7 @@ where
             if ours_delta != reference_delta {
                 return outcome(
                     matched,
+                    span,
                     context,
                     Divergence::Cycles {
                         instruction: last_theirs.clone(),
@@ -170,6 +184,10 @@ where
         }
 
         matched += 1;
+        span = Some(match span {
+            None => (theirs.cycles, theirs.cycles),
+            Some((first, _)) => (first, theirs.cycles),
+        });
         context.push_back(Matched {
             ours: mine.clone(),
             reference: theirs.clone(),
@@ -214,6 +232,41 @@ fn diff(ours: &TraceLine, reference: &TraceLine) -> Vec<FieldDiff> {
 }
 
 impl Outcome {
+    /// The mean cost of the instructions that matched, in cycles.
+    ///
+    /// Measured over the *span* — the reference's cycle counter from the first
+    /// matching line to the last — divided by the instructions in between. A
+    /// line carries the state going into its instruction, so `n` lines bound
+    /// `n - 1` instructions.
+    ///
+    /// `None` when fewer than two lines matched, which spans nothing.
+    #[must_use]
+    // A cycle count would have to reach 2^53 — nine hundred years at 1 MHz —
+    // before an f64 lost a whole cycle of it, and this is a printed average.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn cycles_per_instruction(&self) -> Option<f64> {
+        let (first, last) = self.span?;
+        let instructions = self.matched.checked_sub(1)?;
+        if instructions == 0 {
+            return None;
+        }
+        Some((last - first) as f64 / instructions as f64)
+    }
+
+    /// The ratio, when it is one no 6809 could produce.
+    ///
+    /// A mean below two cycles per instruction is not a fast machine, it is
+    /// arithmetic that does not add up: a trace whose lines are not one per
+    /// instruction, a cycle field read from the wrong column, two traces that
+    /// slipped apart. This check costs one division and has no false
+    /// positives, which is exactly the kind nobody should have to remember to
+    /// run by hand.
+    #[must_use]
+    pub fn implausible_cycle_rate(&self) -> Option<f64> {
+        self.cycles_per_instruction()
+            .filter(|rate| *rate < MINIMUM_CYCLES_PER_INSTRUCTION)
+    }
+
     /// The whole report: the score, the context, the difference field by
     /// field, and a hint when there is an obvious one.
     #[must_use]
@@ -221,6 +274,9 @@ impl Outcome {
         // On its own line, and always spelled the same way, so that it can be
         // grepped out of a build log.
         let mut s = format!("score: {} instructions matched\n", self.matched);
+        if let (Some((first, last)), Some(rate)) = (self.span, self.cycles_per_instruction()) {
+            let _ = writeln!(s, "cycles: {first} to {last}, {rate:.2} per instruction");
+        }
 
         if !self.context.is_empty() {
             s.push_str("\nlast matching lines:\n");
@@ -415,6 +471,50 @@ mod tests {
         let mut ours = lines(REFERENCE);
         ours[4].read = Some(0x414C);
         assert!(compare(ours, lines(REFERENCE)).hints().is_empty());
+    }
+
+    /// The arithmetic that caught a wrong unit in the documentation: cycles
+    /// over instructions, which for a 6809 cannot be below two.
+    #[test]
+    fn the_cycle_rate_is_measured_over_the_span_of_the_matching_lines() {
+        let outcome = compare(lines(REFERENCE), lines(REFERENCE));
+
+        assert_eq!(outcome.span, Some((6, 27)));
+        // Five instructions between the six lines, 21 cycles across them.
+        assert_eq!(outcome.cycles_per_instruction(), Some(21.0 / 5.0));
+        assert!(outcome.implausible_cycle_rate().is_none());
+        assert!(outcome.report().contains("4.20 per instruction"));
+    }
+
+    /// A rate below two means something is miscounting — most likely two
+    /// traces that are no longer one line per instruction.
+    #[test]
+    fn a_cycle_rate_no_6809_could_produce_is_caught() {
+        let one_cycle_each: Vec<TraceLine> = lines(REFERENCE)
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut l)| {
+                l.cycles = 6 + i as u64;
+                l
+            })
+            .collect();
+
+        let outcome = compare(one_cycle_each.clone(), one_cycle_each);
+        assert_eq!(outcome.cycles_per_instruction(), Some(1.0));
+        assert_eq!(outcome.implausible_cycle_rate(), Some(1.0));
+    }
+
+    /// One line spans nothing, so there is no rate to report and nothing to
+    /// declare implausible.
+    #[test]
+    fn a_single_matching_line_has_no_rate() {
+        let mut ours = lines(REFERENCE);
+        ours[1].a = 0x42;
+
+        let outcome = compare(ours, lines(REFERENCE));
+        assert_eq!(outcome.matched, 1);
+        assert_eq!(outcome.cycles_per_instruction(), None);
+        assert!(outcome.implausible_cycle_rate().is_none());
     }
 
     #[test]

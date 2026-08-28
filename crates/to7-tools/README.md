@@ -106,7 +106,7 @@ a debugger script holding exactly the two commands below, then `trace off` and
 
 ```
 trace boot.tr,,noloop,{tracelog "%d A=%02X B=%02X X=%04X Y=%04X U=%04X S=%04X DP=%02X CC=%02X | ",totalcycles,a,b,x,y,u,s,dp,cc}
-gtime 200
+gtime 500
 ```
 
 then `trace off`. They are written down here because the trace is an input
@@ -114,12 +114,36 @@ nobody can regenerate without them. The corpus's scratch-window words are
 dropped: comparing a boot is about registers, and a memory error reaches a
 register quickly enough.
 
-`--ms` is how much emulated time to trace. 200 ms — 119 829 instructions, 9 MB
-— was enough until milestone 2 matched every line of it; the default is 500 ms
-now, about 312 000 instructions and 24 MB, which covers the whole boot and the
-idle loop the monitor settles into. **Grow it when the comparator says the
-reference ran out**, which it says on its own rather than letting a short
-reference read as a perfect score.
+### A capture is identified by the cycle it ends at
+
+**Not by the number `gtime` takes.** At the 1 MHz the `to770` driver gives its
+`MC6809E`, `gtime 500` ought to mean 500 000 cycles; the trace it produces ends
+at **1 280 008**. Whatever that argument counts, this project does not
+interpret it — and does not need to, because the trace carries cycles, and
+cycles are exact and need no clock.
+
+So `--gtime` is named after the command rather than after a unit, and every
+capture is recorded by its end cycle count. The default, 500, gives 312 287
+instructions over 1 280 008 cycles — **4.10 cycles per instruction**, an
+ordinary average for a 6809. **Grow it when the comparator says the reference
+ran out**, which it says on its own rather than letting a short reference read
+as a perfect score.
+
+A cycle bound would have been better still, and MAME 0.281 will not give one.
+Measured rather than assumed: `go totalcycles>=N` and any other condition
+containing `=` aborts the command outright — the script carries on to `quit`
+and the trace comes out empty; `go totalcycles>N` parses and never fires;
+`step N` bounds by instructions and single-steps at some six hundred a second,
+nine minutes for this capture.
+
+### Cycles per instruction, checked every run
+
+The comparator reports the mean cost of the instructions that matched and
+**fails below 2.0**. No 6809 instruction costs fewer than two cycles, so a
+lower average is not a fast machine — it is a trace that is not one line per
+instruction, a cycle field read from the wrong column, or two traces that
+slipped apart. It is one division with no false positives, and it is how the
+wrong unit above was noticed in the first place.
 
 ### The machine it runs
 
@@ -175,12 +199,15 @@ written. With a zeroed memory the score is **4**.
 | 1 | 47335 | a read of `$E7C8`, the system PIA's keyboard columns |
 | 2 | 312287 | **nothing** — MAME's trace ended and we were still agreeing |
 
+Milestones 0 and 1 were measured against a capture ending at 512 006 cycles,
+milestone 2 against one ending at 1 280 008.
+
 From milestone 2 on, the score says how much of MAME's trace was captured
-rather than how far the emulator gets: the monitor boots to its idle loop and
-we follow it there, instruction for instruction and cycle for cycle. The next
-wall will be something that *needs* an interrupt — the 50 Hz video signal on
-the system PIA's `CA1` is the obvious candidate, and nothing enables it in the
-boot.
+rather than how far the emulator gets: the two traces agree for the whole
+capture, which ends inside a delay loop at `$F1C3` with 262 iterations still to
+run. What the monitor does after that, nobody here has seen. The next wall will
+be something that *needs* an interrupt — the 50 Hz video signal on the system
+PIA's `CA1` is the obvious candidate, and nothing enables it in the boot.
 
 ## Things about the MAME debugger that cost time to find out
 

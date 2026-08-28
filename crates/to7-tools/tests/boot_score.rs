@@ -20,19 +20,29 @@ use to7_tools::compare::Divergence;
 
 /// The score to beat, as measured on the day this test was written.
 ///
+/// A capture is identified by **the cycle count its last line carries**, not
+/// by the number handed to MAME's `gtime`, whose unit this project does not
+/// interpret. See `boot::debugscript`.
+///
 /// Milestone 0, a stand-in machine of 64 KB of flat RAM and the two ROMs:
-/// **31379**. It stopped where the monitor flipped the video bank through the
-/// MC6846's port and read back a byte the other page held.
+/// **31379** against a capture ending at 512 006 cycles. It stopped where the
+/// monitor flipped the video page through the MC6846's port and read back a
+/// byte the other page held.
 ///
 /// Milestone 1, `to7-core`'s memory map with those two video pages:
-/// **47335**. It stopped on a read of `$E7C8`, the system PIA, scanning the
-/// keyboard.
+/// **47335**, same capture. It stopped on a read of `$E7C8`, the system PIA,
+/// scanning the keyboard.
 ///
-/// Milestone 2, the two MC6821s: **312287**, and *nothing diverges any
-/// more*. The monitor boots to its idle loop and stays there, and what limits
-/// the number now is how much of MAME's trace we captured — 500 ms of emulated
-/// time. See [`the_boot_score_does_not_go_backwards`] for what that changes
-/// about this test.
+/// Milestone 2, the two MC6821s: **312287** against a capture ending at
+/// **1 280 008 cycles** — 4.10 cycles per instruction, an ordinary average
+/// for a 6809 — and *nothing diverges any more*. The capture ends inside a
+/// delay loop at `$F1C3` with 262 iterations still to run, which is as much
+/// as the evidence supports: the two traces agree for the whole capture, and
+/// what the monitor does after it is not known.
+///
+/// Because nothing diverges, this number now says how much of MAME's trace
+/// was captured rather than how far the emulator gets. See
+/// [`the_boot_score_does_not_go_backwards`] for what that changes.
 ///
 /// **Raise this whenever the score rises.** It is the progress meter.
 const MIN_SCORE: usize = 312_287;
@@ -90,7 +100,7 @@ fn the_boot_score_does_not_go_backwards() {
         eprintln!(
             "skipped: the two traces never disagreed, and MAME's ran out after {} \n\
              instructions — fewer than the {MIN_SCORE} this test was written against.\n  \
-             capture a longer one: cargo run -p to7-tools -- boot-script --ms 500",
+             capture a longer one: cargo run -p to7-tools -- boot-script",
             run.outcome.matched
         );
         return;
@@ -100,6 +110,18 @@ fn the_boot_score_does_not_go_backwards() {
         run.outcome.matched >= MIN_SCORE,
         "the boot score went backwards: {} instructions, was at least {MIN_SCORE}\n\n{}",
         run.outcome.matched,
+        run.outcome.report()
+    );
+
+    // The arithmetic that caught a wrong unit in this very file's doc comment.
+    // No 6809 instruction costs fewer than two cycles, so a lower mean is not
+    // a fast machine — it is a trace that is not one line per instruction, or
+    // a cycle field read from the wrong place.
+    assert_eq!(
+        run.outcome.implausible_cycle_rate(),
+        None,
+        "{:?} cycles per instruction\n\n{}",
+        run.outcome.cycles_per_instruction(),
         run.outcome.report()
     );
 }

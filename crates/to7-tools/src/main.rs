@@ -24,6 +24,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use to7_tools::compare::MINIMUM_CYCLES_PER_INSTRUCTION;
 use to7_tools::{batch, boot, corpus, coverage, harvest};
 
 #[derive(Debug, Parser)]
@@ -61,15 +62,19 @@ enum Command {
         /// Where the scripts go. MAME writes the trace here too.
         #[arg(long, default_value = "work")]
         out_dir: PathBuf,
-        /// Milliseconds of emulated time to trace.
+        /// How long to let the machine run, as MAME's `gtime` counts it.
         ///
-        /// 200 ms was milestone 0's starting point and milestone 2 matched
-        /// every line of it, so the default grew with the score. 500 ms is
-        /// about 312 000 instructions and 24 MB, and covers the whole boot
-        /// plus the idle loop it settles into. Grow it again when there is
-        /// something past that worth comparing.
-        #[arg(long, default_value_t = 500)]
-        ms: u32,
+        /// Named after the command and not after a unit: `gtime 500` produces
+        /// a capture ending at 1 280 008 cycles, which is not the 500 000 that
+        /// 500 milliseconds at 1 MHz would be, and this project does not
+        /// interpret the difference. **A capture is identified by the cycle
+        /// count it ends at**, which its last line carries.
+        ///
+        /// The default reproduces the committed boot score: 312 287
+        /// instructions, 24 MB. Raise it when there is something past that
+        /// worth comparing.
+        #[arg(long, default_value_t = boot::DEFAULT_GTIME)]
+        gtime: boot::Gtime,
     },
     /// Runs the stand-in machine against MAME's boot trace and reports how
     /// many instructions agree.
@@ -104,7 +109,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             work_dir,
             corpus_dir,
         } => run_harvest(&work_dir, &corpus_dir),
-        Command::BootScript { out_dir, ms } => boot_script(&out_dir, ms),
+        Command::BootScript { out_dir, gtime } => boot_script(&out_dir, gtime),
         Command::Boot { trace, romset } => run_boot(&trace, &romset),
     }
 }
@@ -214,7 +219,7 @@ fn run_harvest(work_dir: &Path, corpus_dir: &Path) -> Result<(), Box<dyn std::er
 }
 
 /// Writes the boot capture's two scripts.
-fn boot_script(out_dir: &Path, ms: u32) -> Result<(), Box<dyn std::error::Error>> {
+fn boot_script(out_dir: &Path, gtime: boot::Gtime) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out_dir)?;
     // MAME resolves both paths against its own working directory, which is not
     // ours: absolute paths are what make the capture reproducible.
@@ -223,12 +228,15 @@ fn boot_script(out_dir: &Path, ms: u32) -> Result<(), Box<dyn std::error::Error>
     let trace_file = format!("{dir}/boot.tr");
     let script_file = format!("{dir}/boot.dbg");
 
-    write(Path::new(&script_file), &boot::debugscript(&trace_file, ms))?;
+    write(
+        Path::new(&script_file),
+        &boot::debugscript(&trace_file, gtime),
+    )?;
     let runner = out_dir.join("run-boot.sh");
     write(&runner, &boot::runner_script(&script_file, &trace_file))?;
     std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
 
-    println!("{ms} ms of emulated time, traced to {trace_file}");
+    println!("gtime {gtime}, traced to {trace_file}");
     println!("next: {}", runner.display());
     Ok(())
 }
@@ -243,8 +251,20 @@ fn run_boot(trace: &Path, romset: &Path) -> Result<(), Box<dyn std::error::Error
     if run.stalled {
         println!(
             "\nour machine stopped fetching: a CWAI or a SYNC waiting for an interrupt \
-             the stand-in has no way to raise"
+             nothing on this machine can raise"
         );
+    }
+
+    // One division, no false positives: no 6809 instruction costs fewer than
+    // two cycles, so a lower mean means something is miscounting rather than
+    // that the machine is fast.
+    if let Some(rate) = run.outcome.implausible_cycle_rate() {
+        return Err(format!(
+            "{rate:.2} cycles per instruction, and no 6809 averages under \
+             {MINIMUM_CYCLES_PER_INSTRUCTION}: the two traces are not one line per \
+             instruction, or a cycle field is being read from the wrong place"
+        )
+        .into());
     }
     Ok(())
 }
