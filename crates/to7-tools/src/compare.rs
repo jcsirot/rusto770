@@ -28,6 +28,10 @@ use to7_core::region_of;
 
 use crate::trace::TraceLine;
 
+/// The cycle span of the matching lines on both clocks: the reference's, then
+/// ours. Two `Option`s because one line spans nothing.
+type Spans = (Option<(u64, u64)>, Option<(u64, u64)>);
+
 /// How many matching lines the report shows before the divergence.
 pub const CONTEXT: usize = 5;
 
@@ -105,6 +109,10 @@ pub struct Outcome {
     ///
     /// `None` until two lines have matched, because one line spans nothing.
     pub span: Option<(u64, u64)>,
+    /// The same two lines on **our** counter, which reads lower: MAME charges
+    /// the reset sequence and `Cpu::reset` charges nothing. The difference of
+    /// the two firsts is that charge, measured rather than assumed.
+    pub ours_span: Option<(u64, u64)>,
     /// The last few matching lines, oldest first.
     pub context: Vec<Matched>,
     pub divergence: Divergence,
@@ -126,24 +134,34 @@ where
     let mut context: VecDeque<Matched> = VecDeque::with_capacity(CONTEXT + 1);
     let mut previous: Option<(TraceLine, TraceLine)> = None;
     let mut span: Option<(u64, u64)> = None;
+    let mut ours_span: Option<(u64, u64)> = None;
 
-    let outcome = |matched, span, context: VecDeque<Matched>, divergence| Outcome {
-        matched,
-        span,
-        context: context.into_iter().collect(),
-        divergence,
-    };
+    let outcome =
+        |matched, (span, ours_span): Spans, context: VecDeque<Matched>, divergence| Outcome {
+            matched,
+            span,
+            ours_span,
+            context: context.into_iter().collect(),
+            divergence,
+        };
 
     loop {
         let (mine, theirs) = match (ours.next(), reference.next()) {
             (Some(mine), Some(theirs)) => (mine, theirs),
             // The reference ran out. Said out loud, because a short reference
             // must not read as a perfect score.
-            (_, None) => return outcome(matched, span, context, Divergence::ReferenceExhausted),
+            (_, None) => {
+                return outcome(
+                    matched,
+                    (span, ours_span),
+                    context,
+                    Divergence::ReferenceExhausted,
+                );
+            }
             (None, Some(theirs)) => {
                 return outcome(
                     matched,
-                    span,
+                    (span, ours_span),
                     context,
                     Divergence::OursEnded { reference: theirs },
                 );
@@ -154,7 +172,7 @@ where
         if !fields.is_empty() {
             return outcome(
                 matched,
-                span,
+                (span, ours_span),
                 context,
                 Divergence::State {
                     ours: mine,
@@ -172,7 +190,7 @@ where
             if ours_delta != reference_delta {
                 return outcome(
                     matched,
-                    span,
+                    (span, ours_span),
                     context,
                     Divergence::Cycles {
                         instruction: last_theirs.clone(),
@@ -188,6 +206,10 @@ where
             None => (theirs.cycles, theirs.cycles),
             Some((first, _)) => (first, theirs.cycles),
         });
+        ours_span = Some(match ours_span {
+            None => (mine.cycles, mine.cycles),
+            Some((first, _)) => (first, mine.cycles),
+        });
         context.push_back(Matched {
             ours: mine.clone(),
             reference: theirs.clone(),
@@ -197,6 +219,217 @@ where
         }
         previous = Some((mine, theirs));
     }
+}
+
+/// Why a window could not be compared.
+#[derive(Debug, Clone)]
+pub enum WindowError {
+    /// We arrived at the window's cycle in a different state.
+    ///
+    /// Comparing anyway would blame instructions that are fine, or — worse —
+    /// let the two traces re-converge on a score that means nothing. So this
+    /// stops, and shows both machines.
+    NotAligned {
+        expected: TraceLine,
+        /// Where we were at that cycle, or `None` if we never got there.
+        found: Option<TraceLine>,
+    },
+    /// The window starts after the last cycle we are known to agree through,
+    /// which would leave a stretch nobody ever checked.
+    Gap { start: u64, verified_through: u64 },
+}
+
+impl std::fmt::Display for WindowError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAligned {
+                expected,
+                found: Some(found),
+            } => write!(
+                f,
+                "the window could not be aligned. at that cycle:\n                   ours {}\n  MAME {}",
+                line(found),
+                line(expected)
+            ),
+            Self::NotAligned {
+                expected,
+                found: None,
+            } => write!(
+                f,
+                "the window could not be aligned: our machine stopped before \
+                 reaching its cycle\n  MAME {}",
+                line(expected)
+            ),
+            Self::Gap {
+                start,
+                verified_through,
+            } => write!(
+                f,
+                "the window starts at cycle {start} and we are only verified through \
+                 {verified_through}: comparing it would leave {} cycles nobody checked",
+                start - verified_through
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WindowError {}
+
+/// How far from the cycle it claims a window may open, by default.
+///
+/// A window starts from a save state, and **MAME's cycle counter does not come
+/// back from a reload exactly where it left**: measured at four cycles adrift
+/// on a real capture. So the counter locates the window and the state
+/// identifies it — neither alone is enough. Wide enough to absorb that drift,
+/// far too narrow to reach a different pass through a loop.
+pub const ALIGNMENT_TOLERANCE: u64 = 256;
+
+/// A window compared, and where it sits on the timeline.
+#[derive(Debug, Clone)]
+pub struct WindowOutcome {
+    pub outcome: Outcome,
+    /// Where the window opens, on **our** clock read in MAME's units. That is
+    /// the clock the high-water mark is kept in, and the one the capture from
+    /// reset established.
+    pub start: u64,
+    /// Where the last matching line sits on the same clock. The new high-water
+    /// mark when the window agrees all through.
+    pub end: u64,
+    /// What the window's own counter said, minus what ours did: the drift the
+    /// state reload introduced. Reported, never relied on.
+    pub skew: i64,
+}
+
+/// Compares a window of MAME's trace, which starts somewhere other than reset.
+///
+/// A whole capture from reset does not scale — the monitor spends its time in
+/// two-instruction delay loops, and `noloop` writes every repetition to disk —
+/// so a capture covers only the part that has not been verified yet. Our
+/// machine has no such problem: it runs from reset in seconds and writes
+/// nothing, so it runs from reset and **discards its own lines until it
+/// reaches the window's start**.
+///
+/// # Alignment is asserted, never assumed, and never searched for
+///
+/// We run to the window's **cycle** and then check that the state there is the
+/// state the window opens on — `PC` and all eight registers, nothing less.
+///
+/// Searching for the state instead is the obvious implementation and it is
+/// wrong, which was found out the hard way. The monitor's delay loops re-enter
+/// with identical registers, so the state a window opens on occurs many times;
+/// the search matched an occurrence **a million cycles early**, the two
+/// machines then ran the same loop in step, and sixty-four thousand
+/// instructions "matched" from a position that meant nothing. A cycle is
+/// unique and a state is not.
+///
+/// This relies on MAME's counter surviving the state reload a window starts
+/// from — measured, and the state check is what catches it if that ever stops
+/// being true.
+///
+/// # And gaps are refused
+///
+/// A window only proves anything if everything before it was verified.
+/// Nothing in the capture mechanism enforces that, so this does: a window
+/// starting past `verified_through` — the cycle we are known to agree through,
+/// in MAME's counting — is refused. Starting *before* it is fine; overlap
+/// costs a little time and proves the same thing twice.
+///
+/// `our_offset` is what to add to our cycle counter to read it in MAME's:
+/// MAME charges the reset sequence before its first traced line and
+/// `Cpu::reset` charges nothing.
+///
+/// # Errors
+///
+/// If the window cannot be aligned, or starts past `verified_through`.
+// The error carries two whole trace lines because that is the report: what the
+// window said and what we had. Boxing it would make every caller unwrap it to
+// print the one message it exists for.
+#[allow(clippy::result_large_err)]
+pub fn compare_window<O, R>(
+    ours: O,
+    window: R,
+    verified_through: u64,
+    our_offset: u64,
+    tolerance: u64,
+) -> Result<WindowOutcome, WindowError>
+where
+    O: IntoIterator<Item = TraceLine>,
+    R: IntoIterator<Item = TraceLine>,
+{
+    let mut window = window.into_iter().peekable();
+    let Some(first) = window.peek().cloned() else {
+        return Err(WindowError::NotAligned {
+            expected: TraceLine::default(),
+            found: None,
+        });
+    };
+
+    if first.cycles > verified_through {
+        return Err(WindowError::Gap {
+            start: first.cycles,
+            verified_through,
+        });
+    }
+
+    // Run to where the window claims to open, and look for its state within a
+    // narrow band around it. The cycle localises, the state identifies.
+    let target = first.cycles;
+    let mut ours = ours
+        .into_iter()
+        .skip_while(|l| l.cycles + our_offset + tolerance < target)
+        .peekable();
+
+    // Where we were at the cycle the window claims, for the error message.
+    let mut at_the_cycle = None;
+    let start = loop {
+        let Some(line) = ours.peek() else {
+            return Err(WindowError::NotAligned {
+                expected: first,
+                found: at_the_cycle,
+            });
+        };
+        if line.cycles + our_offset > target + tolerance {
+            return Err(WindowError::NotAligned {
+                expected: first,
+                found: at_the_cycle.or_else(|| ours.next()),
+            });
+        }
+        if same_state(line, &first) {
+            break ours.next().expect("just peeked");
+        }
+        let line = ours.next().expect("just peeked");
+        if line.cycles + our_offset <= target {
+            at_the_cycle = Some(line);
+        }
+    };
+
+    let start_cycle = start.cycles + our_offset;
+    let skew = target as i64 - start_cycle as i64;
+
+    // The line that aligned belongs to both sides: it is the window's first.
+    let outcome = compare(std::iter::once(start).chain(ours), window);
+
+    // On our clock, not the window's. Every delta matched, so the two elapsed
+    // the same number of cycles — and the mark stays on the clock the capture
+    // from reset established rather than inheriting the reload's drift.
+    let end = outcome
+        .span
+        .map_or(start_cycle, |(first, last)| start_cycle + (last - first));
+
+    Ok(WindowOutcome {
+        outcome,
+        start: start_cycle,
+        end,
+        skew,
+    })
+}
+
+/// Whether two lines describe the same machine: `PC` and the eight registers./// Whether two lines describe the same machine: `PC` and the eight registers.
+///
+/// Cycle counters are deliberately not part of it — see [`compare_window`].
+#[must_use]
+pub fn same_state(a: &TraceLine, b: &TraceLine) -> bool {
+    diff(a, b).is_empty()
 }
 
 /// Which of `PC` and the eight registers differ, in the order a report reads
@@ -462,6 +695,155 @@ mod tests {
         let mut kept: Vec<&str> = text.lines().collect();
         kept.remove(n);
         kept.join("\n") + "\n"
+    }
+
+    // ===================================== windows
+
+    /// The verified high-water mark the window tests use, in MAME's counting.
+    const VERIFIED: u64 = 100;
+
+    /// A tolerance to scale with these six lines and their twenty-one cycles.
+    /// The real one absorbs a state reload's drift; here it must be smaller
+    /// than the gap between two lines.
+    const TOLERANCE: u64 = 2;
+
+    /// Our side of the same run: the same lines with cycle counters offset the
+    /// way ours really are — MAME charges the reset sequence, we do not.
+    fn ours_offset_by(offset: u64) -> Vec<TraceLine> {
+        lines(REFERENCE)
+            .into_iter()
+            .map(|mut l| {
+                l.cycles -= offset;
+                l
+            })
+            .collect()
+    }
+
+    /// A window is a slice of the reference starting somewhere other than the
+    /// beginning. Its cycle counter is MAME's own and continues the capture it
+    /// follows — the state reload a window starts from preserves it.
+    fn window_from(n: usize) -> Vec<TraceLine> {
+        lines(REFERENCE)[n..].to_vec()
+    }
+
+    #[test]
+    fn a_window_aligns_at_its_cycle_and_checks_the_state_there() {
+        let window = window_from(2);
+
+        let run = compare_window(ours_offset_by(6), window, VERIFIED, 6, TOLERANCE)
+            .expect("we pass through that cycle in that state");
+
+        assert_eq!(
+            run.start, 15,
+            "the window's first cycle, in MAME's counting"
+        );
+        assert_eq!(run.outcome.matched, 4, "the window's four lines");
+        assert!(matches!(
+            run.outcome.divergence,
+            Divergence::ReferenceExhausted
+        ));
+    }
+
+    /// The failure that would otherwise produce nonsense: comparing from a
+    /// point our machine is not at blames instructions that are fine.
+    #[test]
+    fn a_window_whose_state_we_do_not_share_is_not_compared_at_all() {
+        let mut window = window_from(2);
+        window[0].x = 0xDEAD;
+
+        let error = compare_window(ours_offset_by(6), window, VERIFIED, 6, TOLERANCE)
+            .expect_err("our X at that cycle is not $DEAD");
+
+        let WindowError::NotAligned { expected, found } = error else {
+            panic!("expected an alignment failure, got {error:?}");
+        };
+        assert_eq!(expected.x, 0xDEAD);
+        assert_eq!(
+            found.expect("we did reach the cycle").x,
+            0x0000,
+            "what we really had there"
+        );
+    }
+
+    /// The bug this alignment was rewritten to prevent. The monitor's delay
+    /// loops re-enter with identical registers, so the state a window opens on
+    /// occurs many times; matching on state alone lined a real window up a
+    /// million cycles early, and sixty-four thousand instructions "agreed"
+    /// from a position that meant nothing.
+    #[test]
+    fn a_window_does_not_align_on_the_same_state_at_the_wrong_cycle() {
+        // The same state as line 2, reached again much later: exactly the
+        // shape of a loop coming round again.
+        let mut window = window_from(2);
+        let repeat = window[0].cycles + 60;
+        for line in &mut window {
+            line.cycles += 60;
+        }
+
+        let error = compare_window(ours_offset_by(6), window, VERIFIED, 6, TOLERANCE)
+            .expect_err("we are somewhere else by that cycle");
+
+        let WindowError::NotAligned { found, .. } = error else {
+            panic!("expected an alignment failure, got {error:?}");
+        };
+        assert!(
+            found.is_none() || found.unwrap().cycles + 6 >= repeat,
+            "it must not have wound back to the earlier occurrence"
+        );
+    }
+
+    /// A window past the high-water mark would leave a stretch nobody ever
+    /// checked while the score implied otherwise.
+    #[test]
+    fn a_window_starting_past_the_verified_mark_is_refused() {
+        let error = compare_window(ours_offset_by(6), window_from(2), 10, 6, TOLERANCE)
+            .expect_err("the window starts at cycle 15, past 10");
+
+        let WindowError::Gap {
+            start,
+            verified_through,
+        } = error
+        else {
+            panic!("expected a gap, got {error:?}");
+        };
+        assert_eq!((start, verified_through), (15, 10));
+    }
+
+    /// Overlap is fine, gaps are not: a window starting exactly at the mark is
+    /// accepted, and so is one starting before it.
+    #[test]
+    fn a_window_starting_at_or_before_the_verified_mark_is_accepted() {
+        for verified in [15, 100] {
+            let run = compare_window(ours_offset_by(6), window_from(2), verified, 6, TOLERANCE)
+                .unwrap_or_else(|e| panic!("verified through {verified}: {e}"));
+            assert_eq!(run.start, 15);
+        }
+    }
+
+    /// Where the high-water mark moves to, in MAME's counting.
+    #[test]
+    fn a_window_that_agrees_all_through_reports_where_it_ended() {
+        let run = compare_window(ours_offset_by(6), window_from(2), VERIFIED, 6, TOLERANCE)
+            .expect("aligned");
+
+        assert_eq!(run.end, 27, "the reference's last cycle");
+    }
+
+    /// A divergence inside a window is reported like any other, with the score
+    /// counted from the window's start.
+    #[test]
+    fn a_divergence_inside_a_window_is_reported_from_the_windows_start() {
+        let mut window = window_from(2);
+        window[2].b = 0x42;
+
+        let run =
+            compare_window(ours_offset_by(6), window, VERIFIED, 6, TOLERANCE).expect("aligned");
+
+        assert_eq!(run.outcome.matched, 2);
+        let Divergence::State { fields, .. } = &run.outcome.divergence else {
+            panic!("expected a state divergence");
+        };
+        assert_eq!(fields[0].name, "B");
     }
 
     /// A run that never disagreed has nothing to diagnose, and a hint there

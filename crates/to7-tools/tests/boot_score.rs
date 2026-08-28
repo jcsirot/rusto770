@@ -15,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
-use to7_tools::boot;
+use to7_tools::boot::{self, BOOT_CAPTURE_END_CYCLE, MAME_RESET_CHARGE, VERIFIED_THROUGH_CYCLE};
 use to7_tools::compare::Divergence;
 
 /// The score to beat, as measured on the day this test was written.
@@ -39,6 +39,10 @@ use to7_tools::compare::Divergence;
 /// delay loop at `$F1C3` with 262 iterations still to run, which is as much
 /// as the evidence supports: the two traces agree for the whole capture, and
 /// what the monitor does after it is not known.
+///
+/// Past that point the record is kept in cycles rather than instructions,
+/// because captures are now **windows** — see `boot::VERIFIED_THROUGH_CYCLE`.
+/// This number stays the floor for the run from reset.
 ///
 /// Because nothing diverges, this number now says how much of MAME's trace
 /// was captured rather than how far the emulator gets. See
@@ -111,6 +115,35 @@ fn the_boot_score_does_not_go_backwards() {
         "the boot score went backwards: {} instructions, was at least {MIN_SCORE}\n\n{}",
         run.outcome.matched,
         run.outcome.report()
+    );
+
+    // The record has two halves and they must not contradict each other. This
+    // capture ends at `BOOT_CAPTURE_END_CYCLE`; `VERIFIED_THROUGH_CYCLE` is
+    // the cumulative mark, which windows carry further and which therefore may
+    // never claim *less* than what a run from reset just proved.
+    let (_, last) = run.outcome.span.expect("more than one line matched");
+    assert!(
+        last >= BOOT_CAPTURE_END_CYCLE,
+        "the score run ends at cycle {last}, before the {BOOT_CAPTURE_END_CYCLE} \
+         this test was written against"
+    );
+    assert!(
+        VERIFIED_THROUGH_CYCLE >= last,
+        "the high-water mark claims {VERIFIED_THROUGH_CYCLE}, and a run from reset \
+         just verified through {last}"
+    );
+
+    // The two clocks' offset, measured rather than assumed. Nothing in the
+    // comparison itself would notice it being wrong — it compares deltas — but
+    // a window is placed on the timeline with it, and a window placed wrong is
+    // a score that means nothing.
+    let (theirs, _) = run.outcome.span.expect("more than one line matched");
+    let (ours, _) = run.outcome.ours_span.expect("more than one line matched");
+    assert_eq!(
+        theirs - ours,
+        MAME_RESET_CHARGE,
+        "MAME's counter runs {} ahead of ours, not {MAME_RESET_CHARGE}",
+        theirs - ours
     );
 
     // The arithmetic that caught a wrong unit in this very file's doc comment.

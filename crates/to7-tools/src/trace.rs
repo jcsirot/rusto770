@@ -47,7 +47,7 @@ impl std::error::Error for TraceError {}
 
 /// One parsed trace line: the machine as it was before the instruction the
 /// line disassembles.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TraceLine {
     /// MAME's cumulative cycle counter.
     pub cycles: u64,

@@ -24,7 +24,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use to7_tools::compare::MINIMUM_CYCLES_PER_INSTRUCTION;
+use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
 use to7_tools::{batch, boot, corpus, coverage, harvest};
 
 #[derive(Debug, Parser)]
@@ -76,6 +76,34 @@ enum Command {
         #[arg(long, default_value_t = boot::DEFAULT_GTIME)]
         gtime: boot::Gtime,
     },
+    /// Writes the two debugger scripts that capture a window of the boot,
+    /// starting where the last capture stopped.
+    WindowScript {
+        /// Where the scripts go. MAME writes the trace here too.
+        #[arg(long, default_value = "work")]
+        out_dir: PathBuf,
+        /// How far to run before saving the window's starting point, as
+        /// MAME's `gtime` counts it. The default reaches the cycle we are
+        /// verified through.
+        #[arg(long, default_value_t = boot::DEFAULT_GTIME)]
+        start: boot::Gtime,
+        /// How much to trace from there. 100 is about 40 000 instructions.
+        #[arg(long, default_value_t = 100)]
+        length: boot::Gtime,
+    },
+    /// Runs our machine from reset, lines it up with a window of MAME's trace,
+    /// and compares from there.
+    Window {
+        /// MAME's window trace, as `run-window.sh` leaves it.
+        #[arg(long, default_value = "work/window.tr")]
+        trace: PathBuf,
+        #[arg(long, default_value = "roms/to770.zip")]
+        romset: PathBuf,
+        /// The cycle we are verified through. A window starting past it is
+        /// refused, because it would leave a stretch nobody checked.
+        #[arg(long, default_value_t = boot::VERIFIED_THROUGH_CYCLE)]
+        verified_through: u64,
+    },
     /// Runs the stand-in machine against MAME's boot trace and reports how
     /// many instructions agree.
     Boot {
@@ -110,6 +138,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             corpus_dir,
         } => run_harvest(&work_dir, &corpus_dir),
         Command::BootScript { out_dir, gtime } => boot_script(&out_dir, gtime),
+        Command::WindowScript {
+            out_dir,
+            start,
+            length,
+        } => window_script(&out_dir, start, length),
+        Command::Window {
+            trace,
+            romset,
+            verified_through,
+        } => run_window(&trace, &romset, verified_through),
         Command::Boot { trace, romset } => run_boot(&trace, &romset),
     }
 }
@@ -238,6 +276,82 @@ fn boot_script(out_dir: &Path, gtime: boot::Gtime) -> Result<(), Box<dyn std::er
 
     println!("gtime {gtime}, traced to {trace_file}");
     println!("next: {}", runner.display());
+    Ok(())
+}
+
+/// Writes a window capture's two debugger scripts and their runner.
+fn window_script(
+    out_dir: &Path,
+    start: boot::Gtime,
+    length: boot::Gtime,
+) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(out_dir)?;
+    let absolute = std::path::absolute(out_dir)?;
+    let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
+    let trace_file = format!("{dir}/window.tr");
+    let save_script = format!("{dir}/window-save.dbg");
+    let trace_script = format!("{dir}/window-trace.dbg");
+
+    let (save, trace) = boot::window_scripts(&trace_file, start, length);
+    write(Path::new(&save_script), &save)?;
+    write(Path::new(&trace_script), &trace)?;
+
+    let runner = out_dir.join("run-window.sh");
+    write(
+        &runner,
+        &boot::window_runner(&save_script, &trace_script, &trace_file),
+    )?;
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
+
+    println!("window: gtime {start} to reach the start, then {length} traced");
+    println!("next: {}", runner.display());
+    Ok(())
+}
+
+/// Aligns a window against our machine and prints the report.
+fn run_window(
+    trace: &Path,
+    romset: &Path,
+    verified_through: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let run = boot::compare_window_against(romset, trace, verified_through)?;
+    println!(
+        "window: cycles {} to {}, aligned ({} cycles of reload drift)",
+        run.window.start, run.window.end, run.window.skew
+    );
+    print!("{}", run.window.outcome.report());
+    if let Some(trap) = run.trap {
+        println!("\nour machine trapped: {trap:?}");
+    }
+    if run.stalled {
+        println!(
+            "\nour machine stopped fetching: a CWAI or a SYNC waiting for an interrupt \
+             nothing on this machine can raise"
+        );
+    }
+    if let Some(rate) = run.window.outcome.implausible_cycle_rate() {
+        return Err(format!(
+            "{rate:.2} cycles per instruction, and no 6809 averages under \
+             {MINIMUM_CYCLES_PER_INSTRUCTION}"
+        )
+        .into());
+    }
+
+    // The high-water mark only moves when the window agreed all the way
+    // through, and it only ever moves *forward*: a window that ended before
+    // the mark proved something already proved.
+    match run.window.outcome.divergence {
+        Divergence::ReferenceExhausted if run.window.end > verified_through => println!(
+            "\nverified through cycle {} — raise VERIFIED_THROUGH_CYCLE to it",
+            run.window.end
+        ),
+        Divergence::ReferenceExhausted => println!(
+            "\nthe window agreed all through and ended at cycle {}, inside ground \
+             already verified: the mark stays at {verified_through}",
+            run.window.end
+        ),
+        _ => println!("\nthe high-water mark does not move: the window diverged"),
+    }
     Ok(())
 }
 

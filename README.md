@@ -50,10 +50,10 @@ them, and both MC6821 PIAs with their interrupt lines wired — the system PIA t
 `FIRQ`, the game PIA to `IRQ`.
 
 **The score went 31379 → 47335 → 312287**, and that last number is not a wall:
-nothing diverges any more. The two traces agree for the whole capture — 1 280
-008 cycles, 4.10 per instruction — and it ends inside one of the monitor's
-delay loops. What limits the number is how much of MAME's trace was captured,
-not the emulator.
+nothing diverges any more. What limits it is how much of MAME's trace was
+captured, not the emulator — so captures are now **windows**, each one starting
+from a save state where the last stopped, and the record is a high-water mark:
+**verified from reset through cycle 1 536 009**.
 
 Still absent, and deliberately: the MC6846's timer, the video gate array, sound,
 and the 50 Hz signal on the system PIA's `CA1`. The next wall will be something
@@ -68,7 +68,8 @@ that needs one of them.
 | Interrupts | ✅ `SWI`/`RTI`, `NMI`/`FIRQ`/`IRQ`, `CWAI`/`SYNC` wake-up |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
 | MAME-harvested corpus | ✅ 7072 cases, 221 linear opcodes, replayed on every run; branches and control flow deferred |
-| Boot trace comparator | ✅ 312287 instructions over 1 280 008 cycles, no divergence left |
+| Boot trace comparator | ✅ verified from reset through cycle 1 536 009, no divergence left |
+| Windowed capture | ✅ save-state anchored, alignment asserted, gaps refused |
 | TO7/70 memory map | ✅ cartridge window, RAM banks, the two video pages |
 | MC6846 | 🚧 the parallel port; timer deferred |
 | System and game PIAs | ✅ MC6821, both instances, `FIRQ`/`IRQ` wired |
