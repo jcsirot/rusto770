@@ -293,6 +293,89 @@ run. What the monitor does after that, nobody here has seen. The next wall will
 be something that *needs* an interrupt — the 50 Hz video signal on the system
 PIA's `CA1` is the obvious candidate, and nothing enables it in the boot.
 
+## The video RAM comparison
+
+A different question again, with the same oracle: **do the sixteen kilobytes
+our machine computed equal the sixteen kilobytes MAME computed, at the same
+cycle?** Every byte of video RAM is the product of the memory map, the page
+switching, the MC6846's port, both PIAs and every instruction that ran, so
+comparing it is a dense check on all of that — 16 KB instead of the hundreds of
+megabytes of trace the same stretch of execution would cost, and it reaches
+into ground the trace comparison has never covered.
+
+```sh
+cargo run -p to7-tools -- video-settle                 # when does the screen settle?
+cargo run -p to7-tools -- video-script --out-dir work
+MAME=/opt/local/bin/mame MAME_HOME=~/Games/mame work/run-video.sh
+cargo run -p to7-tools -- video                        # compare, and render the PNG
+```
+
+### Choosing the cycle instead of guessing it
+
+`video-settle` runs our machine alone — no MAME, no trace, nothing written —
+and reports how much of video RAM changed between samples. The monitor writes
+15 828 of the 16 384 bytes and is **done by cycle 225 004**; nothing changes
+again through six million cycles. That is what picks the capture point, and it
+takes seconds rather than a MAME run that turns out to have been aimed wrong.
+
+### Two dumps, because only one page is visible at a time
+
+The window at `$4000-$5FFF` shows one 8 KB page, so the script forces bit 0 of
+the MC6846's port either way and saves twice. **Writing to an I/O register
+during a capture is a deliberate perturbation**, and safe only because the run
+is over: `gtime` has stopped the machine and the script quits. The chip's own
+registers are dumped *before* the poke, so its real port value survives, and
+they are compared too.
+
+The cycle the dumps were taken at is recorded by a one-line trace around a
+single `step`, placed **after** the dumps — that step executes an instruction,
+and an instruction can write to video RAM.
+
+### What it found
+
+| capture | cycle | bytes matching |
+|---|---|---|
+| `gtime 780` … `830` | 1 920 011 … 2 096 008 | 16 384 of 16 384 |
+| `gtime 1000` … `1800` | 4 096 007 … 6 144 011 | 16 384 of 16 384 |
+| `gtime 2000` | 8 192 010 | 16 384 of 16 384 |
+
+Eleven capture points, no differing byte anywhere, and the MC6846's eight
+registers agreeing at each. Our machine also lands **exactly** on MAME's cycle
+every time rather than overshooting it, which is its own check: an instruction
+is indivisible, so an instruction boundary of ours falls where MAME's debugger
+stopped only if the two agree about every instruction before it.
+
+This is not the same claim as the high-water mark. `boot::VERIFIED_THROUGH_CYCLE`
+means every instruction was compared one by one; this means the *end state* of
+video RAM agrees after a stretch nobody walked. Cheaper, wider, weaker — and
+kept apart on purpose: nothing here raises that mark.
+
+### MAME's screenshot shows a glyph its own video RAM does not contain
+
+Worth knowing before anyone compares screenshots and panics. MAME's snapshots
+of the first seconds of the boot carry a small crossed circle below the tape
+drawing that our render does not have — and it is **not** a difference in what
+the machine computed:
+
+* MAME's debugger has a `snap` command, so its rendering can be taken at the
+  *exact* instant of the dumps. At cycle 2 048 011 the snapshot shows the
+  glyph and the video RAM it was taken from does not contain it;
+* a write watchpoint over `$4000-$5FFF` shows MAME writing to video RAM **not
+  once** in the 1 024 003 cycles after that point;
+* the glyph is gone from MAME's own snapshots at five and eight emulated
+  seconds, with no video RAM write to account for its going.
+
+So it is stale content in MAME's incrementally-updated screen bitmap — the
+lines carrying it were last scanned when it was in video RAM, and were not
+redrawn until something dirtied them again. A frame computed from video RAM on
+demand, which is what `to7-core` does, cannot reproduce that and should not
+try. (This is inference about MAME's compositor from its behaviour, not a
+reading of its code.)
+
+`docs/to770-boot-screen.png` is committed: it is our own render, about a
+kilobyte, and it is what the README shows. No ROM, dump, trace or state file
+is committed, and none ever will be.
+
 ## Things about the MAME debugger that cost time to find out
 
 **The right-hand side of an assignment is an expression, not a literal.** Two
