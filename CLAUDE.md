@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 493 tests today, all must pass
+cargo test --all                              # 519 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -42,6 +42,13 @@ interrupt; reads have side effects. Do not "simplify" this to `&self`.
 
 **`unsafe` is forbidden** at the workspace level. There is no reason for a
 6809 emulator to need it.
+
+**`to7-core` renders to palette indices and stops there.** A frame is 320 x
+200 indices plus the border's, computed from video RAM on demand — no beam, no
+`tick`, no scheduler, because nothing in the boot waits for the screen. Turning
+that into an image file is `to7-tools`' job: the core crate takes no image
+dependency, and it will be linked into a frontend that has its own opinion
+about pixels.
 
 **Indexed decoding stays pure.** `indexed::decode` takes a postbyte plus two
 operand bytes and returns an `IndexMode`. It touches neither CPU nor bus.
@@ -73,13 +80,22 @@ read back.
 be linked into a frontend one day: it stays as light as the CPU crate.
 
 `to7-tools` is a tool crate, not `no_std`, and nothing ships it, so it takes
-dependencies freely: `serde`, `serde_json`, `clap`, and `zip` with `flate2`
-behind it — the boot comparator reads its ROMs out of a MAME romset zip, whose
-entries are deflated, and hand-writing an inflate here would be absurd. `zip`
-is pinned to 7.x because `rust-toolchain.toml` pins 1.85 and `zip` 8 wants
-1.88. It does **not** take `rand` — the corpus must be reproducible in five
-years and that means owning the sampling algorithm rather than depending on a
-crate's staying the same.
+dependencies freely: `serde`, `serde_json`, `clap`, `png`, and `zip` with
+`flate2` behind it — the boot comparator reads its ROMs out of a MAME romset
+zip, whose entries are deflated, and hand-writing an inflate here would be
+absurd. `zip` is pinned to 7.x because `rust-toolchain.toml` pins 1.85 and
+`zip` 8 wants 1.88.
+
+`png` is there for the same reason as `zip`, and it replaced sixty lines that
+did the job. **An emulator is complicated enough on its own**: a file format
+that has nothing to do with a 6809 does not belong next to one, however small
+the subset needed. "It is only eighty lines" is how a codebase acquires a
+second subject.
+
+It does **not** take `rand` — the corpus must be reproducible in five years and
+that means owning the sampling algorithm rather than depending on a crate's
+staying the same. That is not the same argument: a sampling algorithm decides
+what the corpus *is*, and a PNG writer decides nothing at all.
 
 ## Source of truth for 6809 behaviour
 

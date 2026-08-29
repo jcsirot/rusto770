@@ -50,6 +50,19 @@
 //! build next. `crates/to7-tools/tests/boot_score.rs` keeps it from going
 //! backwards.
 //!
+//! # The screen
+//!
+//! A third question, same oracle, much cheaper than a trace: **do the sixteen
+//! kilobytes our machine computed equal the sixteen kilobytes MAME computed,
+//! at the same cycle?** [`video`] captures MAME's copy, compares ours against
+//! it, and renders the frame `to7-core` builds — the `png` crate writes the
+//! file, because the picture belongs in the tool and not in the machine.
+//!
+//! Every byte of video RAM is downstream of the memory map, the page
+//! switching, the MC6846's port, both PIAs and every instruction that ran, so
+//! sixteen kilobytes check a stretch of execution that would cost hundreds of
+//! megabytes of trace to walk line by line.
+//!
 //! # What the sweep covers, and the gap that is a decision
 //!
 //! Every opcode **whose `PC` continues linearly**, and only those. Every
@@ -84,3 +97,4 @@ pub mod rng;
 pub mod romset;
 pub mod run;
 pub mod trace;
+pub mod video;

@@ -55,6 +55,21 @@ captured, not the emulator — so captures are now **windows**, each one startin
 from a save state where the last stopped, and the record is a high-water mark:
 **verified from reset through cycle 1 536 009**.
 
+**And the machine has a screen.** `to7-core` turns the two video pages into a
+320 x 200 frame of palette indices — the colour encoding, the palette and the
+border taken from MAME's `to_video.cpp` and `thomson_m.cpp` and cited where
+they are used — and `to7-tools` renders it to a PNG and compares the bytes
+behind it against MAME's own video RAM.
+
+![the TO7/70 startup screen](docs/to770-boot-screen.png)
+
+That is the monitor's startup screen, rendered from our video RAM at cycle
+**2 048 011**, and **all 16 384 bytes of it match MAME's**, both pages, at that
+cycle and at ten others out to cycle 8 192 010. The capture point is half a
+million cycles past the instruction-by-instruction mark, so a stretch of
+execution nobody had ever checked is now checked at its end state — 16 KB
+instead of the hundreds of megabytes of trace the same ground would cost.
+
 Still absent, and deliberately: the MC6846's timer, the video gate array, sound,
 and the 50 Hz signal on the system PIA's `CA1`. The next wall will be something
 that needs one of them.
@@ -74,8 +89,10 @@ that needs one of them.
 | MC6846 | 🚧 the parallel port; timer deferred |
 | System and game PIAs | ✅ MC6821, both instances, `FIRQ`/`IRQ` wired |
 | Disassembler | ⬜ |
+| Video RAM vs MAME | ✅ 16 384 of 16 384 bytes, both pages, at cycle 2 048 011 |
+| Video output | ✅ 320 x 200 frame, computed on demand; PNG in the tool |
 | Video timing | ⬜ next — the 50 Hz signal on the system PIA's `CA1` |
-| Video output | ⬜ |
+| Video gate array | ⬜ `$E7E4-$E7E7`: beam position and lightpen |
 | Keyboard, cassette, sound | ⬜ |
 | Frontend | ⬜ |
 

@@ -16,6 +16,16 @@
 //! MAME_HOME=~/Games/mame work/run-boot.sh
 //! cargo run -p to7-tools -- boot
 //! ```
+//!
+//! The screen is a third, and shares the same oracle — 16 KB of video RAM
+//! against MAME's, and the picture behind it:
+//!
+//! ```sh
+//! cargo run -p to7-tools -- video-settle          # when does the screen settle?
+//! cargo run -p to7-tools -- video-script --out-dir work
+//! MAME_HOME=~/Games/mame work/run-video.sh
+//! cargo run -p to7-tools -- video
+//! ```
 
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
@@ -25,10 +35,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
-use to7_tools::{batch, boot, corpus, coverage, harvest};
+use to7_tools::{batch, boot, corpus, coverage, harvest, romset, video};
 
 #[derive(Debug, Parser)]
-#[command(about = "Generate and harvest the MAME-derived 6809 test corpus")]
+#[command(about = "The MAME-derived corpus, the boot comparison, and the screen")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -104,6 +114,48 @@ enum Command {
         #[arg(long, default_value_t = boot::VERIFIED_THROUGH_CYCLE)]
         verified_through: u64,
     },
+    /// Writes the debugger script that dumps both video pages out of MAME,
+    /// and the shell script that runs it.
+    VideoScript {
+        /// Where the scripts go. MAME writes the dumps here too.
+        #[arg(long, default_value = "work")]
+        out_dir: PathBuf,
+        /// How long to let the machine run before dumping, as MAME's `gtime`
+        /// counts it. Pick it with `video-settle`, which says when video RAM
+        /// stops changing; the default is the one that was picked that way.
+        #[arg(long, default_value_t = video::DEFAULT_GTIME)]
+        gtime: boot::Gtime,
+    },
+    /// Runs our machine alone and reports when video RAM stops changing.
+    ///
+    /// No MAME and no trace: this is what chooses the cycle a capture is taken
+    /// at, instead of guessing one and finding out after a MAME run.
+    VideoSettle {
+        #[arg(long, default_value = "roms/to770.zip")]
+        romset: PathBuf,
+        /// How far to run, in cycles on MAME's counter.
+        #[arg(long, default_value_t = 4_000_000)]
+        until: u64,
+        /// How often to look at video RAM.
+        #[arg(long, default_value_t = 100_000)]
+        every: u64,
+    },
+    /// Compares our video RAM against MAME's dumps and renders the screen.
+    Video {
+        #[arg(long, default_value = "roms/to770.zip")]
+        romset: PathBuf,
+        /// Where `run-video.sh` left MAME's dumps.
+        #[arg(long, default_value = "work")]
+        dumps_dir: PathBuf,
+        /// Render at this cycle instead of the captured one. Skips the
+        /// comparison: there is nothing to compare against at a cycle MAME
+        /// was not stopped at.
+        #[arg(long)]
+        at_cycle: Option<u64>,
+        /// Where the rendered screen goes.
+        #[arg(long, default_value = "work/screen.png")]
+        png: PathBuf,
+    },
     /// Runs the stand-in machine against MAME's boot trace and reports how
     /// many instructions agree.
     Boot {
@@ -148,6 +200,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             romset,
             verified_through,
         } => run_window(&trace, &romset, verified_through),
+        Command::VideoScript { out_dir, gtime } => video_script(&out_dir, gtime),
+        Command::VideoSettle {
+            romset,
+            until,
+            every,
+        } => video_settle(&romset, until, every),
+        Command::Video {
+            romset,
+            dumps_dir,
+            at_cycle,
+            png,
+        } => run_video(&romset, &dumps_dir, at_cycle, &png),
         Command::Boot { trace, romset } => run_boot(&trace, &romset),
     }
 }
@@ -381,6 +445,112 @@ fn run_boot(trace: &Path, romset: &Path) -> Result<(), Box<dyn std::error::Error
         .into());
     }
     Ok(())
+}
+
+/// Writes the video capture's script and its runner.
+fn video_script(out_dir: &Path, gtime: boot::Gtime) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(out_dir)?;
+    // MAME resolves every path against its own working directory, which is not
+    // ours: absolute paths are what make the capture reproducible.
+    let absolute = std::path::absolute(out_dir)?;
+    let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
+    let script_file = format!("{dir}/video.dbg");
+
+    write(Path::new(&script_file), &video::debugscript(dir, gtime))?;
+    let runner = out_dir.join("run-video.sh");
+    write(&runner, &video::runner(&script_file, dir))?;
+    std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
+
+    println!("gtime {gtime}, both video pages dumped to {dir}");
+    println!("next: {}", runner.display());
+    Ok(())
+}
+
+/// Runs our machine alone and prints when video RAM settles.
+fn video_settle(romset: &Path, until: u64, every: u64) -> Result<(), Box<dyn std::error::Error>> {
+    let roms = romset::load(romset)?;
+    print!("{}", video::settle(&roms, until, every).report());
+    Ok(())
+}
+
+/// Compares video RAM against MAME's dumps and renders the screen.
+fn run_video(
+    romset: &Path,
+    dumps_dir: &Path,
+    at_cycle: Option<u64>,
+    png: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let roms = romset::load(romset)?;
+
+    // `--at-cycle` renders without comparing, which is what the settle hunt
+    // and a quick look need. Without it the capture decides the cycle: there
+    // is nothing to compare against at a cycle MAME was not stopped at.
+    let capture = match at_cycle {
+        Some(_) => None,
+        None => Some(video::read_capture(dumps_dir)?),
+    };
+    let cycle = at_cycle.unwrap_or_else(|| capture.as_ref().expect("read above").cycle);
+
+    let ran = video::run_to_cycle(&roms, cycle);
+    println!(
+        "our machine: {} instructions to cycle {}",
+        ran.instructions, ran.cycles
+    );
+    if ran.cycles != cycle {
+        println!(
+            "note: we stopped at {} rather than {cycle} — no instruction boundary \
+             falls on it, so we ran to the first one past it",
+            ran.cycles
+        );
+    }
+    if let Some(trap) = ran.trap {
+        println!("our machine trapped: {trap:?}");
+    }
+    if ran.idle_cycles > 0 {
+        println!(
+            "{} cycles were spent in a CWAI or a SYNC: this machine has no timer \
+             and no 50 Hz signal to wake one",
+            ran.idle_cycles
+        );
+    }
+
+    if let Some(capture) = &capture {
+        print!("{}", video::compare(&ran.machine, capture).report());
+        if let Some(theirs) = &capture.mc6846 {
+            report_the_mc6846(&ran.machine, theirs);
+        }
+    }
+
+    let frame = ran.machine.frame();
+    let border = frame.border() as usize;
+    std::fs::write(png, video::png(&frame))?;
+    println!(
+        "\nscreen: {}x{} written to {}, border index {border} ({})",
+        to7_core::WIDTH,
+        to7_core::HEIGHT,
+        png.display(),
+        to7_core::video::COLOUR_NAMES[border]
+    );
+    Ok(())
+}
+
+/// The MC6846's register file, ours against MAME's.
+///
+/// A cross-check rather than the measurement: the port drives the video page
+/// and the border, so a disagreement here explains a disagreement in the
+/// pages, and agreement says the two machines are looking at the same screen.
+fn report_the_mc6846(machine: &to7_core::Machine, theirs: &[u8]) {
+    let ours: Vec<u8> = (0..8).map(|reg| machine.mc6846().read(reg)).collect();
+    if ours == theirs {
+        println!("the MC6846's eight registers agree, the port among them");
+        return;
+    }
+    println!("the MC6846 differs:");
+    for (reg, (ours, theirs)) in ours.iter().zip(theirs.iter()).enumerate() {
+        if ours != theirs {
+            println!("  $E7C{reg}: ours ${ours:02X}, MAME ${theirs:02X}");
+        }
+    }
 }
 
 fn write(path: &Path, contents: &str) -> std::io::Result<()> {

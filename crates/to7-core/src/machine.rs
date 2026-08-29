@@ -60,6 +60,7 @@ use m6809::Bus;
 
 use crate::mc6846::Mc6846;
 use crate::pia::{Pia, Pins, Reg};
+use crate::video::{self, Frame};
 
 /// The monitor ROM's size, `$F000-$FFFF`.
 pub const MONITOR_LEN: usize = 0x1000;
@@ -290,6 +291,34 @@ impl Machine {
             0xF000..=0xFFFF => self.monitor[addr as usize - 0xF000],
             _ => unreachable!("every address is either RAM or matched here"),
         }
+    }
+
+    /// All 16 KB of video RAM: the *forme* page, then the *couleur* page.
+    ///
+    /// The window's current selection does not come into it. The screen reads
+    /// the same two pages whatever the CPU sees at `$4000-$5FFF` — MAME's
+    /// `m_vpage` is set only by the TO8/TO9 video devices and stays at zero
+    /// here — so this is the whole of what the screen scans, in a fixed order,
+    /// and it is what the video RAM comparison is taken from.
+    #[must_use]
+    pub fn video_ram(&self) -> &[u8] {
+        &self.ram[VRAM..VRAM + 2 * VIDEO_PAGE_LEN]
+    }
+
+    /// The picture the two pages currently describe.
+    ///
+    /// Computed here and now, from memory. Nothing is scanned out, nothing is
+    /// buffered, and asking twice with nothing in between gives the same
+    /// answer — there is no beam on this machine yet, and the monitor's boot
+    /// never waits for one.
+    #[must_use]
+    pub fn frame(&self) -> Frame {
+        let (forme, couleur) = self.video_ram().split_at(VIDEO_PAGE_LEN);
+        Frame::from_pages(
+            forme,
+            couleur,
+            video::border_index(self.mc6846.port_output()),
+        )
     }
 
     /// Points the video window at the page the port's bit 0 selects.
@@ -550,6 +579,74 @@ mod tests {
         m.write(0xA000, 0x77);
         assert_eq!(m.read(0xA000), 0x77);
         assert_eq!(m.ram[BANKED_RAM], 0x77, "bank 0, at the start of the banks");
+    }
+
+    // ============================================== the screen
+
+    /// The screen reads the same two pages whichever one the CPU's window
+    /// happens to show. A machine that rendered "the visible page" would draw
+    /// the couleur page as shapes every time the monitor left bit 0 clear.
+    #[test]
+    fn the_frame_reads_both_pages_whichever_one_the_window_shows() {
+        let mut m = machine();
+        enable_the_port(&mut m);
+
+        m.write(0xE7C3, 0x01); // the forme page
+        m.write(0x4000, 0xFF);
+        m.write(0xE7C3, 0x00); // the couleur page
+        m.write(0x4000, 0b1100_1010); // foreground 1, background 2
+
+        let seen_from_the_couleur_page = m.frame();
+        m.write(0xE7C3, 0x01);
+        let seen_from_the_forme_page = m.frame();
+
+        assert_eq!(
+            seen_from_the_couleur_page.pixel(0, 0),
+            1,
+            "lit, in colour 1"
+        );
+        assert_eq!(
+            seen_from_the_forme_page.pixels(),
+            seen_from_the_couleur_page.pixels(),
+            "flipping the window moves nothing on the screen"
+        );
+    }
+
+    /// Sixteen kilobytes, forme page first — the order the video RAM
+    /// comparison against MAME is taken in.
+    #[test]
+    fn video_ram_is_both_pages_with_the_forme_one_first() {
+        let mut m = machine();
+        enable_the_port(&mut m);
+
+        m.write(0xE7C3, 0x01);
+        m.write(0x4000, 0x11);
+        m.write(0xE7C3, 0x00);
+        m.write(0x4000, 0x22);
+
+        let vram = m.video_ram();
+        assert_eq!(vram.len(), 2 * VIDEO_PAGE_LEN);
+        assert_eq!(vram[0], 0x11, "the page bit 0 selects when it is set");
+        assert_eq!(vram[VIDEO_PAGE_LEN], 0x22);
+    }
+
+    /// The border comes off the same port that moves the window, and the two
+    /// must not be read as one: bit 0 selects a page, bits 2 and 4-6 colour
+    /// the border.
+    #[test]
+    fn the_border_follows_the_mc6846s_port() {
+        let mut m = machine();
+        enable_the_port(&mut m);
+
+        assert_eq!(m.frame().border(), 8, "nothing driven: grey");
+
+        m.write(0xE7C3, 0x15); // bits 0, 2 and 4
+        assert_eq!(
+            m.frame().border(),
+            1,
+            "bit 4 on, bit 2 clearing the high bit"
+        );
+        assert_eq!(m.video_page, 0, "and bit 0 still moved the window");
     }
 
     // ============================================== the two PIAs
