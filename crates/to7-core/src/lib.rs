@@ -21,10 +21,12 @@
 //!
 //! # How far it goes
 //!
-//! Milestone 1: the memory map, the video window's two pages, and the part of
-//! the MC6846 that selects between them. No timer, no PIA, no gate array, no
-//! video output — and nothing counts cycles but the CPU, because nothing else
-//! moves yet.
+//! The memory map, the video window's two pages and the part of the MC6846
+//! that selects between them; both PIAs and their interrupt lines; and the
+//! screen those two pages describe. No timer, no gate array, no sound — and
+//! nothing counts cycles but the CPU, because nothing else moves yet. A
+//! [`Frame`] is computed on demand rather than scanned out by a beam: see
+//! [`video`].
 //!
 //! The gaps are not hidden. Reads of an unbuilt peripheral return zero, and
 //! `crates/to7-tools`'s boot comparator stops at the first place where that
@@ -35,8 +37,10 @@ pub mod machine;
 pub mod mc6846;
 pub mod pia;
 pub mod regions;
+pub mod video;
 
 pub use machine::{MC6846_ROM_LEN, MONITOR_LEN, Machine};
 pub use mc6846::Mc6846;
 pub use pia::Pia;
 pub use regions::{REGIONS, Region, region_of};
+pub use video::{Frame, HEIGHT, WIDTH};
