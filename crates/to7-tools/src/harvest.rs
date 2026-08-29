@@ -1,18 +1,12 @@
 //! Turning a MAME trace into corpus cases.
 //!
-//! # What a trace line is
-//!
-//! The trace action runs **before** the instruction the line disassembles, so
-//! a line carries the state the machine was in *going into* that instruction:
-//!
-//! ```text
-//! 6 A=00 B=60 X=0000 Y=0000 U=0000 S=0000 DP=00 CC=50 S0=FFFF ... SE=FFFF | F98F: TFR    B,DP
-//! ```
-//!
-//! That is what makes two consecutive lines enough. For a case at `$6010`,
-//! the line whose `PC` is `$6010` is the state before the instruction under
-//! test, and the next line — the trampoline — is the state after it. The
-//! difference of the two `totalcycles` is what MAME charged.
+//! [`crate::trace`] reads the lines; this module pairs them. The trace action
+//! runs **before** the instruction its line disassembles, so a line carries
+//! the state going *into* that instruction — which is what makes two
+//! consecutive lines enough. For a case at `$6010`, the line whose `PC` is
+//! `$6010` is the state before the instruction under test, and the next line —
+//! the trampoline — is the state after it. The difference of the two
+//! `totalcycles` is what MAME charged.
 //!
 //! # What is checked, and why loudly
 //!
@@ -28,70 +22,7 @@ use std::path::{Path, PathBuf};
 use crate::batch::Manifest;
 use crate::corpus::{Case, Filed, SCRATCH_LEN, State};
 use crate::coverage::{self, Coverage};
-
-/// No 6809 instruction takes this many cycles, so anything at or above it
-/// means the two lines were not the two lines we thought.
-const CYCLE_CEILING: u64 = 25;
-
-/// A trace line that does not say what it should.
-#[derive(Debug)]
-pub struct TraceError {
-    pub line_number: usize,
-    pub line: String,
-    pub reason: String,
-}
-
-impl fmt::Display for TraceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "trace line {}: {}\n  {}",
-            self.line_number, self.reason, self.line
-        )
-    }
-}
-
-impl std::error::Error for TraceError {}
-
-/// One parsed trace line: the machine as it was before the instruction the
-/// line disassembles.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TraceLine {
-    /// MAME's cumulative cycle counter.
-    pub cycles: u64,
-    /// The address of the instruction on this line.
-    pub pc: u16,
-    pub a: u8,
-    pub b: u8,
-    pub x: u16,
-    pub y: u16,
-    pub u: u16,
-    pub s: u16,
-    pub dp: u8,
-    pub cc: u8,
-    /// The scratch window, as the eight logged words flattened big-endian.
-    pub scratch: Vec<u8>,
-    /// MAME's own disassembly, kept only so an error message can quote it.
-    pub disassembly: String,
-}
-
-impl TraceLine {
-    /// The corpus state this line records.
-    fn state(&self) -> State {
-        State {
-            a: self.a,
-            b: self.b,
-            x: self.x,
-            y: self.y,
-            u: self.u,
-            s: self.s,
-            dp: self.dp,
-            cc: self.cc,
-            pc: self.pc,
-            scratch: self.scratch.clone(),
-        }
-    }
-}
+use crate::trace::TraceLine;
 
 /// A case that was generated and did not survive the trace.
 #[derive(Debug, Clone)]
@@ -107,89 +38,25 @@ impl fmt::Display for Discard {
     }
 }
 
-/// Parses one trace line, or `None` if it is not one.
-///
-/// # Errors
-///
-/// If the line looks like a trace line — it carries the ` | ` the action
-/// prints — and then does not parse. Skipping those quietly is how a corpus
-/// silently loses half its cases.
-pub fn parse_line(line_number: usize, line: &str) -> Result<Option<TraceLine>, TraceError> {
-    let Some((fields, tail)) = line.split_once(" | ") else {
-        return Ok(None);
-    };
-
-    let fail = |reason: &str| TraceError {
-        line_number,
-        line: line.to_owned(),
-        reason: reason.to_owned(),
-    };
-
-    let mut words = fields.split_whitespace();
-    let cycles: u64 = words
-        .next()
-        .ok_or_else(|| fail("no totalcycles"))?
-        .parse()
-        .map_err(|_| fail("totalcycles is not a number"))?;
-
-    let mut named = std::collections::HashMap::new();
-    for word in words {
-        let (key, value) = word
-            .split_once('=')
-            .ok_or_else(|| fail(&format!("`{word}` is not `KEY=VALUE`")))?;
-        let value = u32::from_str_radix(value, 16)
-            .map_err(|_| fail(&format!("`{word}` has a non-hex value")))?;
-        named.insert(key.to_owned(), value);
+/// The corpus state one trace line records.
+fn state(line: &TraceLine) -> State {
+    State {
+        a: line.a,
+        b: line.b,
+        x: line.x,
+        y: line.y,
+        u: line.u,
+        s: line.s,
+        dp: line.dp,
+        cc: line.cc,
+        pc: line.pc,
+        scratch: line.scratch.clone(),
     }
-
-    let get = |key: &str| {
-        named
-            .get(key)
-            .copied()
-            .ok_or_else(|| fail(&format!("no `{key}` field")))
-    };
-
-    let mut scratch = Vec::with_capacity(SCRATCH_LEN);
-    for offset in (0..SCRATCH_LEN).step_by(2) {
-        let word = get(&format!("S{offset:X}"))? as u16;
-        scratch.extend_from_slice(&word.to_be_bytes());
-    }
-
-    let (pc, disassembly) = tail
-        .split_once(':')
-        .ok_or_else(|| fail("no `PC:` after the separator"))?;
-    let pc = u16::from_str_radix(pc.trim(), 16).map_err(|_| fail("PC is not hex"))?;
-
-    Ok(Some(TraceLine {
-        cycles,
-        pc,
-        a: get("A")? as u8,
-        b: get("B")? as u8,
-        x: get("X")? as u16,
-        y: get("Y")? as u16,
-        u: get("U")? as u16,
-        s: get("S")? as u16,
-        dp: get("DP")? as u8,
-        cc: get("CC")? as u8,
-        scratch,
-        disassembly: disassembly.trim().to_owned(),
-    }))
 }
 
-/// Parses a whole trace.
-///
-/// # Errors
-///
-/// If any line that looks like a trace line does not parse.
-pub fn parse(trace: &str) -> Result<Vec<TraceLine>, TraceError> {
-    let mut lines = Vec::new();
-    for (n, line) in trace.lines().enumerate() {
-        if let Some(parsed) = parse_line(n + 1, line)? {
-            lines.push(parsed);
-        }
-    }
-    Ok(lines)
-}
+/// No 6809 instruction takes this many cycles, so anything at or above it
+/// means the two lines were not the two lines we thought.
+const CYCLE_CEILING: u64 = 25;
 
 /// What one batch's trace yielded, for the run's own report.
 #[derive(Debug, Clone)]
@@ -247,7 +114,9 @@ pub fn all(work_dir: &Path) -> Result<Harvest, Box<dyn std::error::Error>> {
         let trace = work_dir.join(format!("{}.trace", manifest.batch));
         let text =
             std::fs::read_to_string(&trace).map_err(|e| format!("{}: {e}", trace.display()))?;
-        let lines = parse(&text)?;
+        // A corpus trace carries the eight scratch words, and a line missing
+        // one is an error rather than a shorter window nobody checked.
+        let lines = crate::trace::parse(&text, SCRATCH_LEN / 2)?;
         let (cases, discards) = one(&lines, &manifest);
         harvest.batches.push(BatchReport {
             batch: manifest.batch.clone(),
@@ -326,8 +195,8 @@ pub fn one(lines: &[TraceLine], manifest: &Manifest) -> (Vec<Filed>, Vec<Discard
             case: Case {
                 name: case.name.clone(),
                 bytes: case.bytes.clone(),
-                initial: before.state(),
-                final_state: after.state(),
+                initial: state(before),
+                final_state: state(after),
                 cycles,
             },
         });
@@ -344,47 +213,4 @@ pub fn one(lines: &[TraceLine], manifest: &Manifest) -> (Vec<Filed>, Vec<Discard
     }
 
     (cases, discards)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const LINE: &str = "6 A=00 B=60 X=0000 Y=0000 U=0000 S=0000 DP=00 CC=50 \
-                        S0=FFFF S2=FFFF S4=FFFF S6=FFFF S8=FFFF SA=FFFF SC=FFFF SE=FFFF \
-                        | F98F: TFR    B,DP";
-
-    #[test]
-    fn a_real_trace_line_parses_field_by_field() {
-        let line = parse_line(1, LINE).unwrap().unwrap();
-        assert_eq!(line.cycles, 6);
-        assert_eq!(line.pc, 0xF98F);
-        assert_eq!(line.a, 0x00);
-        assert_eq!(line.b, 0x60);
-        assert_eq!(line.cc, 0x50);
-        assert_eq!(line.scratch, vec![0xFF; SCRATCH_LEN]);
-        assert_eq!(line.disassembly, "TFR    B,DP");
-    }
-
-    #[test]
-    fn a_line_without_the_separator_is_not_a_trace_line() {
-        assert!(parse_line(1, "some MAME banner").unwrap().is_none());
-    }
-
-    /// A line that looks like a trace line and does not parse must stop the
-    /// run, not vanish from it.
-    #[test]
-    fn a_mangled_trace_line_is_an_error_not_a_skip() {
-        let mangled = LINE.replace("CC=50", "CC=zz");
-        assert!(parse_line(1, &mangled).is_err());
-    }
-
-    #[test]
-    fn the_scratch_window_is_read_big_endian() {
-        let line = LINE
-            .replace("S0=FFFF", "S0=1234")
-            .replace("S2=FFFF", "S2=5678");
-        let parsed = parse_line(1, &line).unwrap().unwrap();
-        assert_eq!(&parsed.scratch[0..4], &[0x12, 0x34, 0x56, 0x78]);
-    }
 }

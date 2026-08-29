@@ -1,0 +1,21 @@
+[package]
+name = "to7-core"
+description = "The TO7/70 around the CPU: the memory map and its peripherals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+m6809 = { path = "../m6809" }
+
+[dev-dependencies]
+# Program-shaped tests are written in assembly, not in hex: `CLAUDE.md` says
+# so, and the interrupt test is exactly that shape. Dev-only, so `to7-core`
+# itself still depends on `m6809` and nothing else.
+asm6809 = { path = "../asm6809" }
+
+[lints]
+workspace = true

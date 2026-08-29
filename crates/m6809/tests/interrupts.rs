@@ -20,7 +20,7 @@ mod common;
 
 use asm6809::Assembled;
 use common::{TracingBus, load_asm_tracing, read_bytes, run_until, step};
-use m6809::{Bus, Ccr, Cpu, CpuState, vectors};
+use m6809::{Bus, Ccr, Cpu, CpuState, Step, StepKind, vectors};
 
 /// Where the stack starts, loaded by an `LDS` so that `NMI` is armed.
 const STACK: u16 = 0x4000;
@@ -656,4 +656,100 @@ fn sync_woken_by_a_masked_interrupt_resumes_at_the_next_instruction() {
         after + 1,
         "the instruction after the SYNC simply ran"
     );
+}
+
+// ============================================== what a step says it did
+
+// `Step::kind` exists for the trace comparator: MAME's traces carry one line
+// per executed instruction and none at all for an interrupt's vector fetch, so
+// a comparator that cannot tell the two apart slips by one line at the first
+// interrupt and blames the wrong instruction from then on. These tests pin the
+// three answers, and in particular the two that are not obvious — a masked
+// `SYNC` wake-up is an *instruction*, and a `CWAI` wake-up is an *interrupt*
+// even though it stacks nothing.
+
+/// Runs one step, asserting it did not trap, and returns what it reported.
+fn one_step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> Step {
+    cpu.step(bus).expect("should not trap")
+}
+
+#[test]
+fn an_ordinary_instruction_reports_itself_as_an_instruction() {
+    let (mut cpu, mut bus, _) = boot(SPIN);
+    let step = one_step(&mut cpu, &mut bus);
+
+    assert_eq!(step.kind, StepKind::Instruction);
+    assert_eq!(step.cycles, 3, "the BRA at `ready`");
+}
+
+#[test]
+fn an_interrupt_taken_while_running_reports_no_instruction() {
+    let (mut cpu, mut bus, program) = boot(SPIN);
+    cpu.cc.clear(Ccr::I);
+    bus.set_irq(true);
+
+    let vectoring = one_step(&mut cpu, &mut bus);
+    assert_eq!(vectoring.kind, StepKind::Interrupt);
+    assert_eq!(cpu.pc, program.symbol("irqh").unwrap());
+
+    // And the very next step is the handler's first instruction: one trace
+    // line follows the vector fetch, not two and not none.
+    bus.set_irq(false);
+    assert_eq!(
+        one_step(&mut cpu, &mut bus).kind,
+        StepKind::Instruction,
+        "the handler's INC"
+    );
+}
+
+#[test]
+fn an_interrupt_waking_cwai_reports_no_instruction() {
+    // It stacks nothing — CWAI already did — and it still vectors, so no
+    // instruction ran and MAME emits no line for it.
+    let (mut cpu, mut bus, program) = stopped_on("cwai  #$AF");
+    bus.set_irq(true);
+
+    let step = one_step(&mut cpu, &mut bus);
+    assert_eq!(step.kind, StepKind::Interrupt);
+    assert_eq!(step.cycles, 1, "only the wait cycle");
+    assert_eq!(cpu.pc, program.symbol("irqh").unwrap());
+}
+
+#[test]
+fn a_sync_woken_by_a_masked_interrupt_reports_the_instruction_it_ran() {
+    // Nothing is vectored: the CPU resumes and the next instruction runs
+    // inside this same step. MAME traces that as one line whose cycle delta is
+    // one larger than the instruction's own cost, so it must be
+    // `Instruction` — and the wait cycle must stay inside the count.
+    let (mut cpu, mut bus, program) = stopped_on("sync");
+    cpu.cc.set(Ccr::I);
+    bus.set_irq(true);
+
+    let step = one_step(&mut cpu, &mut bus);
+    assert_eq!(step.kind, StepKind::Instruction);
+    assert_eq!(step.cycles, 3, "the wait cycle plus the NOP's two");
+    assert_eq!(cpu.pc, program.symbol("after").unwrap() + 1);
+}
+
+#[test]
+fn a_sync_woken_by_an_unmasked_interrupt_reports_an_interrupt() {
+    let (mut cpu, mut bus, program) = stopped_on("sync");
+    cpu.cc.clear(Ccr::I);
+    bus.set_irq(true);
+
+    let step = one_step(&mut cpu, &mut bus);
+    assert_eq!(step.kind, StepKind::Interrupt);
+    assert_eq!(step.cycles, 20, "the wait cycle plus the sequence's 19");
+    assert_eq!(cpu.pc, program.symbol("irqh").unwrap());
+}
+
+#[test]
+fn a_stopped_cpu_seeing_no_line_reports_idle() {
+    for instruction in ["cwai  #$AF", "sync"] {
+        let (mut cpu, mut bus, _) = stopped_on(instruction);
+        let step = one_step(&mut cpu, &mut bus);
+
+        assert_eq!(step.kind, StepKind::Idle, "{instruction}");
+        assert_eq!(step.cycles, 1, "{instruction}");
+    }
 }

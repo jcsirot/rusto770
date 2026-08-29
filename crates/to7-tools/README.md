@@ -1,6 +1,12 @@
 # to7-tools
 
-Tools around the emulator. Today: the 6809 test corpus, harvested from MAME.
+Tools around the emulator, both of them built on MAME's `to770` driver and its
+debugger:
+
+- the **6809 test corpus**, harvested from traces of instructions run in
+  isolation, replayed by `m6809`'s test suite;
+- the **boot comparator**, which runs a machine of ours against a trace of the
+  monitor actually booting and says how far the two agree.
 
 There is no ready-made 6809 test suite — no `SingleStepTests` JSON set, no
 ZEXALL equivalent. MAME has a `to770` driver with an independent 6809 core and
@@ -29,7 +35,7 @@ corpus/stack/pshs.json          32 cases
 `corpus/DISAGREEMENTS.md` says where `m6809` and MAME differ, and why nothing
 was changed to close the gap.
 
-## Regenerating
+## Regenerating the corpus
 
 Verified with **MAME 0.281** and the `to770` romset.
 
@@ -72,6 +78,220 @@ batch-00    1658 lines    549 cases    0 discarded
 not.** The monitor never runs, so the MC6846 timer is never armed and both PIA
 control registers stay at zero: nothing on the machine can raise `IRQ` or
 `FIRQ` during a run.
+
+## The boot comparator
+
+One question, one number: **how many instructions of the TO7/70 monitor's boot
+do we execute identically to MAME before diverging?** That number is the
+progress meter for the emulator, and the point where it stops says what to
+build next. No guessing about which peripheral matters first — the machine says
+so.
+
+```sh
+cargo run -p to7-tools -- boot-script --out-dir work
+MAME=/opt/local/bin/mame MAME_HOME=~/Games/mame work/run-boot.sh
+cargo run -p to7-tools -- boot
+```
+
+`crates/to7-tools/tests/boot_score.rs` asserts the score never goes backwards.
+It needs `roms/to770.zip` and `work/boot.tr`, neither of which is committed, and
+**skips with a message naming what is missing** when they are not there.
+
+### Capturing MAME's side
+
+Same technique as the corpus, minus the hijack: **the monitor must run**, which
+is the whole point, so nothing is poked and no `PC` is set. `boot-script` writes
+a debugger script holding exactly the two commands below, then `trace off` and
+`quit`. Typed by hand into `mame to770 -window -debug` they do the same thing:
+
+```
+trace boot.tr,,noloop,{tracelog "%d A=%02X B=%02X X=%04X Y=%04X U=%04X S=%04X DP=%02X CC=%02X | ",totalcycles,a,b,x,y,u,s,dp,cc}
+gtime 500
+```
+
+then `trace off`. They are written down here because the trace is an input
+nobody can regenerate without them. The corpus's scratch-window words are
+dropped: comparing a boot is about registers, and a memory error reaches a
+register quickly enough.
+
+### A capture is identified by the cycle it ends at
+
+**Not by the number `gtime` takes.** At the 1 MHz the `to770` driver gives its
+`MC6809E`, `gtime 500` ought to mean 500 000 cycles; the trace it produces ends
+at **1 280 008**. Whatever that argument counts, this project does not
+interpret it — and does not need to, because the trace carries cycles, and
+cycles are exact and need no clock.
+
+So `--gtime` is named after the command rather than after a unit, and every
+capture is recorded by its end cycle count. The default, 500, gives 312 287
+instructions over 1 280 008 cycles — **4.10 cycles per instruction**, an
+ordinary average for a 6809. **Grow it when the comparator says the reference
+ran out**, which it says on its own rather than letting a short reference read
+as a perfect score.
+
+A cycle bound would have been better still, and MAME 0.281 will not give one.
+Measured rather than assumed: `go totalcycles>=N` and any other condition
+containing `=` aborts the command outright — the script carries on to `quit`
+and the trace comes out empty; `go totalcycles>N` parses and never fires;
+`step N` bounds by instructions and single-steps at some six hundred a second,
+nine minutes for this capture.
+
+### Capturing a window instead of the whole boot
+
+A capture from reset does not scale. `gtime 500` writes 24 MB, `gtime 1000`
+writes more than 80 MB, and the growth is worse than linear because the monitor
+spends its time in two-instruction delay loops — `noloop` is mandatory, so every
+repetition of every loop goes to disk. Recapturing a prefix we already agree
+with proves nothing and costs the whole volume.
+
+So a capture can cover only the part that has not been verified yet:
+
+```sh
+cargo run -p to7-tools -- window-script --out-dir work --start 500 --length 100
+MAME=/opt/local/bin/mame MAME_HOME=~/Games/mame SECONDS_TO_RUN=2 work/run-window.sh
+cargo run -p to7-tools -- window
+```
+
+Our machine has no such problem — it runs from reset in seconds and writes
+nothing — so it runs from reset, discards its own lines until it reaches the
+window's start, and compares from there.
+
+#### Why a save state, and not a breakpoint
+
+Three mechanisms were tried against MAME 0.281 before this one. None of them
+can start a capture at a chosen point:
+
+* **`go` takes an address, not a condition.** The documentation is explicit,
+  and it explains what looked like a bug: `go totalcycles>10` evaluated the
+  expression as an address, got `1`, and set a breakpoint at `$0001`.
+* **`totalcycles` in a breakpoint condition counts in a unit of its own.**
+  `bp F1C3,totalcycles>1280008` armed at CPU cycle **19 400 119**, fifteen
+  times past its threshold. An unpinned unit is what the previous task existed
+  to get rid of.
+* **No address anchor can reach the mark.** The last 85% of milestone 2's
+  capture visits **fifty distinct addresses**, every one of them first executed
+  by cycle 228 118: the monitor is going round a loop, and there is no address
+  ahead that has not already run.
+
+A save state has none of those problems. `statesave` and `stateload` work,
+**MAME's cycle counter survives the reload** — so a window's cycles read on the
+same clock as the capture it continues — and the starting point becomes exactly
+reproducible rather than approximately so. It also composes: a window's end can
+be saved as the next window's start.
+
+Two quirks come with it. MAME **does not exit after a state command**, whatever
+the script's `quit` says; it sits at the debugger prompt for ever, so the runner
+bounds both runs with `-seconds_to_run` and checks afterwards that each produced
+what it should. And the first run writes no trace at all, which is the whole
+point: it covers ground already verified.
+
+#### Alignment is asserted, never searched for
+
+Two things would silently turn a window into nonsense, so neither is assumed.
+
+**We run to the window's cycle, and check the state there** — `PC` and all
+eight registers. Searching for that state instead is the obvious
+implementation and it is wrong: the monitor's delay loops re-enter with
+identical registers, so the state a window opens on occurs many times. The
+search matched an occurrence **a million cycles early**, the two machines then
+ran the same loop in step, and sixty-four thousand instructions "agreed" from a
+position that meant nothing. A cycle is unique; a state is not.
+
+The cycle localises and the state identifies, because neither alone is enough:
+**MAME's counter does not come back from a reload where it left it** — measured
+at four cycles adrift, exactly the reset charge, as though the reload rebases
+it. So the search is a narrow band around the claimed cycle, and the state is
+what picks the line out of it.
+
+Reading one counter in the other's units needs the offset between them, and
+that is `boot::MAME_RESET_CHARGE` — **four**, not the six on MAME's first
+traced line, which is those four plus the two cycles of the untraced `LDB #$60`
+at the reset vector. Nothing in the comparison itself would notice that being
+wrong, because it compares deltas; `boot_score.rs` measures it and asserts it.
+
+**A window may not start past the cycle we are verified through.** Overlap is
+fine and costs a little time; a gap would leave a stretch nobody ever checked
+while the score implied otherwise. The high-water mark lives in
+`boot::VERIFIED_THROUGH_CYCLE`, is committed, and moves forward only when a
+window agrees all the way through. That makes the record cumulative and turns
+the score into the honest statement: *verified from reset through cycle N*.
+
+### Cycles per instruction, checked every run
+
+The comparator reports the mean cost of the instructions that matched and
+**fails below 2.0**. No 6809 instruction costs fewer than two cycles, so a
+lower average is not a fast machine — it is a trace that is not one line per
+instruction, a cycle field read from the wrong column, or two traces that
+slipped apart. It is one division with no false positives, and it is how the
+wrong unit above was noticed in the first place.
+
+### The machine it runs
+
+`to7-core`. Milestone 0 ran a stand-in — 64 KB of flat RAM with the two ROMs
+dropped in — and scored 31379; milestone 1 replaced it with the real memory
+map and the swap was four lines, because **the comparator is generic over
+`Bus`**. The stand-in is deleted rather than kept "just in case": a second
+machine is a second implementation to keep in step.
+
+The ROMs are read out of a MAME romset zip by the tool and handed to
+`to7-core` as bytes. `to7-core` itself opens no files.
+
+### Two things that silently desynchronise the two traces
+
+Both produce a comparator that blames the wrong instruction, which is worse
+than no comparator at all. Both are handled and tested.
+
+**Cycle deltas, never absolute counts.** MAME's first traced line already sits
+at `totalcycles = 6` — it charged the reset sequence, and `Cpu::reset` charges
+nothing. The two counters are offset by a constant for ever, so what is
+compared is the difference between consecutive lines: the cost of one
+instruction.
+
+**A step that takes an interrupt emits no line.** MAME traces executed
+instructions; a vector fetch is not one, and its cost shows up as a larger
+delta before the handler's first instruction. So we emit one line per
+*instruction*, not per `Cpu::step` — which is why `step` returns a `StepKind`.
+Nothing at milestone 0 can raise an interrupt; this is here for the milestone
+that can.
+
+**And one that is not a desynchronisation but looks like one.** MAME does not
+trace the first instruction it executes after the debugger lets it go. The
+`to770` RESET vector is `$F98D` and the first line of a boot trace is `$F98F`
+with `B` already loaded: the `LDB #$60` at `$F98D` ran untraced. Our side drops
+its first instruction to match.
+
+### What the RAM comes up holding
+
+MAME's `to770` powers on with `$FF` through the RAM and `$39` through the
+cartridge window, dumped with `save ram.bin,0x0000,0x10000` rather than
+guessed. `to7-core` does the same, and this is not the machine being made
+cleverer: it is the memory's initial contents, not its decoding.
+
+It matters more than it sounds. The monitor's fourth instruction is
+`CMPX <$FE`, testing for the warm-boot marker `$A55A` in RAM it has never
+written. With a zeroed memory the score is **4**.
+
+### The score, milestone by milestone
+
+| | score | what stopped it |
+|---|---|---|
+| 0 | 31379 | the video page flipped through the MC6846's port at `$E7C3` |
+| 1 | 47335 | a read of `$E7C8`, the system PIA's keyboard columns |
+| 2 | 312287 | **nothing** — MAME's trace ended and we were still agreeing |
+
+Milestones 0 and 1 were measured against a capture ending at 512 006 cycles,
+milestone 2 against one ending at 1 280 008. Past that the record is kept as a
+high-water mark in cycles rather than as a count of instructions, because a
+capture is now a window: **verified from reset through cycle 1 536 009**, the
+first window having carried it 64 153 instructions further with nothing to
+report.
+
+From milestone 2 on, the score says how much of MAME's trace was captured
+rather than how far the emulator gets: the two traces agree for the whole
+capture, which ends inside a delay loop at `$F1C3` with 262 iterations still to
+run. What the monitor does after that, nobody here has seen. The next wall will
+be something that *needs* an interrupt — the 50 Hz video signal on the system
+PIA's `CA1` is the obvious candidate, and nothing enables it in the boot.
 
 ## Things about the MAME debugger that cost time to find out
 

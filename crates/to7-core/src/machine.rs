@@ -1,0 +1,686 @@
+//! The memory map, and the one bit that moves it.
+//!
+//! Transcribed from MAME's `to770_map` in `src/mame/thomson/thomson.cpp`, and
+//! checked against a dump of a freshly started `to770`.
+//!
+//! ```text
+//! $0000-$3FFF  cartridge ROM, 4 x 16 KB banks   (nothing plugged in: $39)
+//! $4000-$5FFF  video window, one of two 8 KB pages
+//! $6000-$9FFF  16 KB of base RAM, never banked
+//! $A000-$DFFF  banked RAM, 6 x 16 KB            (bank 0 only, for now)
+//! $E000-$E7BF  extension ROM                    (nothing plugged in)
+//! $E7C0-$E7C7  MC6846
+//! $E7C8-$E7CB  the system PIA: keyboard, RAM bank
+//! $E7CC-$E7CF  the game PIA: joysticks and sound
+//! $E7D0-$E7FF  the extension's I/O and the gate array   (not built)
+//! $E800-$EFFF  the MC6846's own 2 KB ROM
+//! $F000-$FFFF  the 4 KB monitor ROM
+//! ```
+//!
+//! # The video window is the whole point of this milestone
+//!
+//! There are 16 KB of video RAM and an 8 KB window onto it. The two halves are
+//! the *forme* page — which pixels are lit — and the *couleur* page. One is
+//! visible at a time, and **reads and writes follow the same page**, so this is
+//! one index and not two.
+//!
+//! Bit 0 of the MC6846's port chooses. Note the inversion, which reads like a
+//! bug and is not: **bit 0 set selects the page at offset `$0000`**, bit 0
+//! clear selects the one at `$2000`. MAME's `thom_set_mode_point` writes it as
+//! `m_thom_mode_point = (!point) * 0x2000`, and its reset calls it with 0 — so
+//! a machine that has just powered on shows the *second* page.
+//!
+//! # The two PIAs, and the crossed select lines
+//!
+//! The TO7/70 wires both PIAs' two register-select lines **crossed over**, so
+//! the four registers are not in the datasheet's order:
+//!
+//! ```text
+//! $E7C8  PRA / DDRA      $E7CA  CRA
+//! $E7C9  PRB / DDRB      $E7CB  CRB
+//! ```
+//!
+//! A 6821 implemented faithfully and then mapped in the canonical order puts
+//! the control registers where the monitor expects data, and the result does
+//! not look like an addressing mistake — it looks like a PIA answering
+//! nonsense. The mapping is MAME's `read_alt`, and [`REGISTERS`] pins it.
+//!
+//! # What is deliberately missing
+//!
+//! No timer, no gate array, no video output, no sound, no keyboard input, and
+//! nothing on the system PIA's `CA1` — which is where the 50 Hz video signal
+//! belongs, so the `FIRQ` a frame handler waits on cannot arrive yet. Reads of
+//! what is not built return zero and writes are dropped. That is not an
+//! oversight to fix quietly: the boot comparator stops at the first
+//! divergence, so an unimplemented peripheral the monitor depends on
+//! announces itself with an address, and that address is what says what to
+//! build next.
+
+use m6809::Bus;
+
+use crate::mc6846::Mc6846;
+use crate::pia::{Pia, Pins, Reg};
+
+/// The monitor ROM's size, `$F000-$FFFF`.
+pub const MONITOR_LEN: usize = 0x1000;
+
+/// The MC6846's internal ROM, `$E800-$EFFF`.
+pub const MC6846_ROM_LEN: usize = 0x0800;
+
+/// One video page. Two of them make the video RAM.
+const VIDEO_PAGE_LEN: usize = 0x2000;
+
+/// The RAM, laid out as MAME's 128 KB `ram` device: 16 KB of video RAM, then
+/// 16 KB of base RAM, then 6 banks of 16 KB.
+const VRAM: usize = 0x0_0000;
+const BASE_RAM: usize = 0x0_4000;
+const BANKED_RAM: usize = 0x0_8000;
+const RAM_LEN: usize = 0x2_0000;
+
+/// One banked RAM window.
+const BANK_LEN: usize = 0x4000;
+
+/// What the RAM holds at power-on.
+///
+/// Dumped rather than guessed, with `save ram.bin,0x0000,0x10000` typed into
+/// the debugger of a freshly started `to770`: every mapped RAM address reads
+/// `$FF`. A real machine's DRAM comes up holding whatever it feels like, so
+/// this is a fact about the oracle rather than about the hardware — and it
+/// matters, because the monitor reads RAM it has never written. Its fourth
+/// instruction tests `$60FE` for the warm-boot marker `$A55A`.
+const RAM_AT_POWER_ON: u8 = 0xFF;
+
+/// What the cartridge window reads with no cartridge inserted.
+///
+/// MAME fills the region with `ROM_FILL(0x00000, 0x10000, 0x39)`, and `$39`
+/// happens to be `RTS` — so a monitor that probes the slot and jumps into it
+/// comes straight back.
+const NO_CARTRIDGE: u8 = 0x39;
+
+/// What an address nobody drives reads as.
+///
+/// A real undriven bus floats and usually reads `$FF`. MAME returns zero, and
+/// a dump of `$E000-$E7BF` on a running `to770` confirms it — so zero it is,
+/// because MAME is what the comparator scores us against.
+const UNMAPPED: u8 = 0x00;
+
+/// What a peripheral this milestone does not build reads as.
+///
+/// The same zero, and a different decision: [`UNMAPPED`] is a fact about a bus
+/// with nothing on it, this is a placeholder for a chip that exists on the
+/// real machine. When one of them turns out to be wrong, the other must not
+/// move with it.
+const UNBUILT: u8 = 0x00;
+
+/// The four PIA registers in the order the TO7/70's address lines put them.
+///
+/// MAME reaches both PIAs through `read_alt`/`write_alt`, which is
+/// `read(((offset << 1) & 0x02) | ((offset >> 1) & 0x01))` — the two select
+/// bits swapped. Written out rather than computed, because a table can be read
+/// against the datasheet and a bit-twiddle cannot.
+pub const REGISTERS: [Reg; 4] = [Reg::DataA, Reg::DataB, Reg::ControlA, Reg::ControlB];
+
+/// What the system PIA's port A reads with no key pressed.
+///
+/// The matrix is active low — MAME's `KEY` macro is `IP_ACTIVE_LOW` — so an
+/// unpressed row is all ones. Getting this backwards would tell the monitor
+/// that every key is held down, which is exactly the divergence milestone 1
+/// stopped on.
+const NO_KEY_PRESSED: u8 = 0xFF;
+
+/// What the system PIA's port B reads on its input pins.
+///
+/// Nothing drives them. MAME's PIA returns zero for undriven port B pins —
+/// they are three-state, and it says so — rather than the pull-ups port A has.
+const SYS_PORT_B_INPUT: u8 = 0x00;
+
+/// What the game PIA reads with nothing plugged in.
+///
+/// Port A is the joystick directions, active low, so idle is all ones. Port B
+/// is the buttons, also active low, except bits 0-1 and 4-5 which MAME's input
+/// definition marks active high and therefore idle at zero: `$CC`.
+const IDLE_JOYSTICK: Pins = Pins { a: 0xFF, b: 0xCC };
+
+/// The TO7/70 around the CPU.
+///
+/// It owns the memory and the peripherals and speaks to the CPU through
+/// [`Bus`]. It holds no files: the ROMs arrive as bytes, so a test can build a
+/// machine without a romset and this crate never touches a filesystem.
+pub struct Machine {
+    /// Video, base and banked RAM in one allocation, as MAME has it.
+    ram: Box<[u8]>,
+    monitor: Box<[u8; MONITOR_LEN]>,
+    mc6846_rom: Box<[u8; MC6846_ROM_LEN]>,
+    mc6846: Mc6846,
+    /// Keyboard, cassette, the RAM bank — and the `FIRQ` line.
+    sys_pia: Pia,
+    /// Joysticks and sound, neither of them connected to anything — and the
+    /// `IRQ` line.
+    game_pia: Pia,
+    /// Which video page the window at `$4000-$5FFF` shows: `0` or
+    /// [`VIDEO_PAGE_LEN`].
+    video_page: usize,
+    /// The cartridge bank a write to `$0000-$1FFF` selected. Kept because the
+    /// machine really does latch it; with no cartridge every bank reads
+    /// [`NO_CARTRIDGE`], so nothing consumes it yet.
+    cart_bank: u8,
+    /// Which of the six RAM banks answers at `$A000-$DFFF`.
+    ///
+    /// Chosen by the system PIA's `DDRB`; see [`Machine::follow_the_bank_select`].
+    ram_bank: usize,
+}
+
+impl core::fmt::Debug for Machine {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Machine")
+            .field("mc6846", &self.mc6846)
+            .field("sys_pia", &self.sys_pia)
+            .field("game_pia", &self.game_pia)
+            .field("video_page", &self.video_page)
+            .field("cart_bank", &self.cart_bank)
+            .field("ram_bank", &self.ram_bank)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Machine {
+    /// A machine at power-on, with both ROMs in place.
+    #[must_use]
+    pub fn new(monitor: &[u8; MONITOR_LEN], mc6846_rom: &[u8; MC6846_ROM_LEN]) -> Self {
+        let mut machine = Self {
+            ram: vec![RAM_AT_POWER_ON; RAM_LEN].into_boxed_slice(),
+            monitor: Box::new(*monitor),
+            mc6846_rom: Box::new(*mc6846_rom),
+            mc6846: Mc6846::new(),
+            sys_pia: Pia::new(),
+            game_pia: Pia::new(),
+            video_page: 0,
+            cart_bank: 0,
+            ram_bank: 0,
+        };
+        machine.follow_the_port();
+        machine
+    }
+
+    /// The MC6846 as the machine sees it, for tests and for a future frontend.
+    #[must_use]
+    pub const fn mc6846(&self) -> &Mc6846 {
+        &self.mc6846
+    }
+
+    /// Drives the system PIA's `CA1`.
+    ///
+    /// On a real TO7/70 this is the 50 Hz video signal, and the monitor's
+    /// frame handler runs off the `FIRQ` it raises. **Nothing inside this
+    /// crate drives it**: video timing is a later milestone, and this is the
+    /// wire it will arrive on rather than a source of its own.
+    pub const fn set_video_sync(&mut self, level: bool) {
+        self.sys_pia.set_ca1(level);
+    }
+
+    /// What the keyboard matrix is driving onto the system PIA's port A.
+    ///
+    /// Port B's three low bits select a row, inverted: MAME reads
+    /// `m_io_keyboard[7 - (b_output & 7)]`. The row is computed even though
+    /// every row answers the same thing today, because the selection is the
+    /// part that has to be right when keys arrive.
+    const fn keyboard_row(&self) -> u8 {
+        let _row = 7 - (self.sys_pia.output_b() & 7);
+        NO_KEY_PRESSED
+    }
+
+    /// What each PIA sees on its pins right now.
+    const fn sys_pins(&self) -> Pins {
+        Pins {
+            a: self.keyboard_row(),
+            b: SYS_PORT_B_INPUT,
+        }
+    }
+
+    /// Points `$A000-$DFFF` at the bank the system PIA selects.
+    ///
+    /// The select does not come from port B's *output* but from the
+    /// complement of its **direction register** — MAME's `port_b_z_mask()`,
+    /// which is `~ddr_b`, decoded over its top five bits. `$F8` means "leave
+    /// the bank alone", and so does anything the table does not name.
+    ///
+    /// This encoding is MAME's model of open bank-select lines. **No hardware
+    /// document was found to corroborate it**; it is taken as given because
+    /// MAME is what the boot comparator scores us against, and a divergence
+    /// here would say so loudly.
+    fn follow_the_bank_select(&mut self) {
+        let select = !self.sys_pia.ddr_b() & 0xF8;
+        let bank = match select {
+            0xF0 => 0,
+            0xE8 => 1,
+            0x18 => 2,
+            0x98 => 3,
+            0x58 => 4,
+            0xD8 => 5,
+            // $F8 is "none selected", and an unknown code leaves the bank
+            // standing rather than guessing at one.
+            _ => return,
+        };
+        self.ram_bank = bank;
+    }
+
+    /// Reads an address **without any of the side effects a read has**.
+    ///
+    /// For inspection only — a memory dump, a watch, a debugger. Reading a PIA
+    /// data register through [`Bus::read`] clears that half's interrupt flags,
+    /// so anything that looks at memory to *diagnose* the machine must come
+    /// through here instead. Looking at a machine must not change it.
+    #[must_use]
+    pub fn peek(&self, addr: u16) -> u8 {
+        if let Some(index) = self.ram_index(addr) {
+            return self.ram[index];
+        }
+        match addr {
+            0x0000..=0x3FFF => NO_CARTRIDGE,
+            0xE000..=0xE7BF => UNMAPPED,
+            0xE7C0..=0xE7C7 => self.mc6846.read(addr & 7),
+            0xE7C8..=0xE7CB => self
+                .sys_pia
+                .peek(REGISTERS[(addr & 3) as usize], self.sys_pins()),
+            0xE7CC..=0xE7CF => self
+                .game_pia
+                .peek(REGISTERS[(addr & 3) as usize], IDLE_JOYSTICK),
+            0xE7D0..=0xE7FF => UNBUILT,
+            0xE800..=0xEFFF => self.mc6846_rom[addr as usize - 0xE800],
+            0xF000..=0xFFFF => self.monitor[addr as usize - 0xF000],
+            _ => unreachable!("every address is either RAM or matched here"),
+        }
+    }
+
+    /// Points the video window at the page the port's bit 0 selects.
+    ///
+    /// Polled after every write to the chip rather than wired as a callback:
+    /// there is one owner of both, and a poll cannot be forgotten at
+    /// construction the way a callback registration can.
+    ///
+    /// The inversion is real. `thom_set_mode_point` is
+    /// `m_thom_mode_point = (!point) * 0x2000`, so **bit 0 set means offset
+    /// zero**. Anyone who "fixes" this will send the boot score down.
+    fn follow_the_port(&mut self) {
+        self.video_page = if self.mc6846.port_output() & 1 == 0 {
+            VIDEO_PAGE_LEN
+        } else {
+            0
+        };
+    }
+
+    /// Where an address inside a RAM window lands in [`Machine::ram`], or
+    /// `None` if it is not RAM.
+    const fn ram_index(&self, addr: u16) -> Option<usize> {
+        match addr {
+            0x4000..=0x5FFF => Some(VRAM + self.video_page + (addr as usize - 0x4000)),
+            0x6000..=0x9FFF => Some(BASE_RAM + (addr as usize - 0x6000)),
+            0xA000..=0xDFFF => {
+                Some(BANKED_RAM + self.ram_bank * BANK_LEN + (addr as usize - 0xA000))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Bus for Machine {
+    /// Reads, side effects and all.
+    ///
+    /// Only the PIAs have any: reading either data register clears that half's
+    /// interrupt flags, which is the whole acknowledgement mechanism of a
+    /// 6821 and the reason this method takes `&mut self`. [`Machine::peek`] is
+    /// the same decode without them, for anything that only wants to look.
+    fn read(&mut self, addr: u16) -> u8 {
+        match addr {
+            0xE7C8..=0xE7CB => {
+                let pins = self.sys_pins();
+                self.sys_pia.read(REGISTERS[(addr & 3) as usize], pins)
+            }
+            0xE7CC..=0xE7CF => self
+                .game_pia
+                .read(REGISTERS[(addr & 3) as usize], IDLE_JOYSTICK),
+            _ => self.peek(addr),
+        }
+    }
+
+    // The arms below say what each region does with a write, and several of
+    // them do nothing. Merging them would save three lines and erase the
+    // difference between "the cartridge window's upper half ignores writes",
+    // "a ROM is a ROM" and "this chip is not built yet".
+    #[allow(clippy::match_same_arms)]
+    fn write(&mut self, addr: u16, value: u8) {
+        if let Some(index) = self.ram_index(addr) {
+            self.ram[index] = value;
+            return;
+        }
+        match addr {
+            // A write to the low half of the cartridge window is not a write
+            // at all: it selects a bank, and the bank is the address's low two
+            // bits. The high half ignores writes entirely.
+            0x0000..=0x1FFF => self.cart_bank = (addr & 3) as u8,
+            // The upper half of the window is not a bank select and not
+            // memory: writes go nowhere.
+            0x2000..=0x3FFF => {}
+            0xE7C0..=0xE7C7 => {
+                self.mc6846.write(addr & 7, value);
+                self.follow_the_port();
+            }
+            0xE7C8..=0xE7CB => {
+                self.sys_pia.write(REGISTERS[(addr & 3) as usize], value);
+                // The RAM bank hangs off DDRB, so any write to this chip may
+                // have moved $A000-$DFFF.
+                self.follow_the_bank_select();
+            }
+            0xE7CC..=0xE7CF => self.game_pia.write(REGISTERS[(addr & 3) as usize], value),
+            // ROM, unmapped space, and the peripherals this milestone does not
+            // build. All of them drop writes.
+            _ => {}
+        }
+    }
+
+    /// The system PIA drives `FIRQ`, and the game PIA drives `IRQ`.
+    ///
+    /// Not the other way round: MAME's `to7_base` feeds the system PIA's
+    /// `IRQA` and `IRQB` into `mainfirq`, and the game PIA's into `mainirq`
+    /// alongside the MC6846's timer. Both lines are combinational — a level
+    /// the CPU samples between instructions — so there is nothing here to
+    /// advance and no clock to design.
+    fn firq(&self) -> bool {
+        self.sys_pia.irq()
+    }
+
+    fn irq(&self) -> bool {
+        self.game_pia.irq()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A machine with recognisable ROMs and nothing else.
+    fn machine() -> Machine {
+        let mut monitor = [0x00; MONITOR_LEN];
+        monitor[0x0FFE] = 0xF9; // the RESET vector, at $FFFE
+        monitor[0x0FFF] = 0x8D;
+        monitor[0] = 0x11;
+        Machine::new(&monitor, &[0x22; MC6846_ROM_LEN])
+    }
+
+    /// Releases the port's reset and marks bit 0 an output, the way the
+    /// monitor's boot does.
+    fn enable_the_port(m: &mut Machine) {
+        m.write(0xE7C1, 0x38);
+        m.write(0xE7C2, 0x7D);
+    }
+
+    /// The bug the boot comparator stopped on at milestone 0: the monitor
+    /// writes both video pages, flipping between them, and a machine with one
+    /// memory there loses the first set of writes.
+    #[test]
+    fn the_two_video_pages_keep_their_own_bytes_through_a_flip() {
+        let mut m = machine();
+        enable_the_port(&mut m);
+
+        m.write(0xE7C3, 0x01); // page at offset $0000
+        m.write(0x414C, 0xAA);
+        m.write(0xE7C3, 0x00); // the other page
+        m.write(0x414C, 0x55);
+
+        assert_eq!(m.read(0x414C), 0x55, "the page selected right now");
+        m.write(0xE7C3, 0x01);
+        assert_eq!(m.read(0x414C), 0xAA, "and the other one is untouched");
+    }
+
+    /// Reads and writes follow the same page. A machine that banked only reads
+    /// would pass the test above and still be wrong.
+    #[test]
+    fn a_write_lands_in_the_page_that_was_selected_when_it_happened() {
+        let mut m = machine();
+        enable_the_port(&mut m);
+
+        m.write(0xE7C3, 0x00);
+        m.write(0x5FFF, 0x12);
+        m.write(0xE7C3, 0x01);
+        m.write(0x5FFF, 0x34);
+        m.write(0xE7C3, 0x00);
+
+        assert_eq!(m.read(0x5FFF), 0x12);
+    }
+
+    /// Bit 0 set selects the page at offset zero, and the machine powers on
+    /// showing the other one. Both halves of the inversion, pinned.
+    #[test]
+    fn the_video_page_bit_is_inverted_and_starts_on_the_second_page() {
+        let mut m = machine();
+        assert_eq!(m.video_page, VIDEO_PAGE_LEN, "power-on shows page two");
+
+        enable_the_port(&mut m);
+        m.write(0xE7C3, 0x01);
+        assert_eq!(m.video_page, 0, "bit 0 set means offset zero");
+        m.write(0xE7C3, 0x00);
+        assert_eq!(m.video_page, VIDEO_PAGE_LEN);
+    }
+
+    /// With the direction register at zero the pin drives nothing, so writing
+    /// the data register moves no memory at all.
+    #[test]
+    fn the_direction_register_gates_the_video_page() {
+        let mut m = machine();
+        m.write(0xE7C1, 0x38); // release the reset, leave DDR at zero
+        let before = m.video_page;
+
+        m.write(0xE7C3, 0x01);
+        assert_eq!(m.video_page, before, "an input pin selects nothing");
+
+        m.write(0xE7C2, 0x01); // now bit 0 is an output
+        assert_eq!(m.video_page, 0, "and the value it was holding takes effect");
+    }
+
+    #[test]
+    fn the_cartridge_window_reads_filler_and_never_takes_a_write() {
+        let mut m = machine();
+        assert_eq!(m.read(0x0000), NO_CARTRIDGE);
+        assert_eq!(m.read(0x3FFF), NO_CARTRIDGE);
+
+        m.write(0x2500, 0x42);
+        assert_eq!(m.read(0x2500), NO_CARTRIDGE, "not RAM, whatever is written");
+    }
+
+    #[test]
+    fn a_write_below_2000_selects_a_cartridge_bank_and_one_above_does_not() {
+        let mut m = machine();
+        m.write(0x1235, 0x00);
+        assert_eq!(m.cart_bank, 1, "the bank is the address's low two bits");
+
+        m.write(0x0002, 0x00);
+        assert_eq!(m.cart_bank, 2);
+
+        m.write(0x3003, 0x00);
+        assert_eq!(m.cart_bank, 2, "the high half of the window is inert");
+    }
+
+    #[test]
+    fn base_ram_reads_back_what_was_written_and_no_bank_moves_it() {
+        let mut m = machine();
+        enable_the_port(&mut m);
+        m.write(0x6000, 0x11);
+        m.write(0x9FFF, 0x22);
+
+        m.write(0xE7C3, 0x01);
+        m.write(0x1000, 0x00); // a cartridge bank select, for good measure
+        assert_eq!(m.read(0x6000), 0x11);
+        assert_eq!(m.read(0x9FFF), 0x22);
+    }
+
+    #[test]
+    fn the_roms_land_where_the_map_says_and_the_reset_vector_reads_out_of_them() {
+        let mut m = machine();
+        assert_eq!(m.read(0xF000), 0x11);
+        assert_eq!(m.read(0xE800), 0x22);
+        assert_eq!(m.read(0xEFFF), 0x22);
+        assert_eq!(m.read_u16(0xFFFE), 0xF98D, "the RESET vector");
+
+        m.write(0xF000, 0x99);
+        assert_eq!(m.read(0xF000), 0x11, "a ROM is a ROM");
+    }
+
+    #[test]
+    fn ram_comes_up_holding_what_mames_ram_holds() {
+        let mut m = machine();
+        assert_eq!(m.read(0x4000), RAM_AT_POWER_ON, "the video window");
+        assert_eq!(m.read(0x60FE), RAM_AT_POWER_ON, "the warm-boot marker");
+        assert_eq!(m.read(0xDFFF), RAM_AT_POWER_ON, "the banked RAM");
+    }
+
+    #[test]
+    fn the_unbuilt_peripherals_read_zero_and_swallow_writes() {
+        let mut m = machine();
+        for addr in [0xE000, 0xE7BF, 0xE7D0, 0xE7E4, 0xE7FF] {
+            m.write(addr, 0x42);
+            assert_eq!(m.read(addr), UNMAPPED, "${addr:04X}");
+        }
+    }
+
+    /// Banked RAM answers, and answers from bank 0 until something selects
+    /// another one.
+    #[test]
+    fn banked_ram_reads_back_out_of_bank_zero() {
+        let mut m = machine();
+        m.write(0xA000, 0x77);
+        assert_eq!(m.read(0xA000), 0x77);
+        assert_eq!(m.ram[BANKED_RAM], 0x77, "bank 0, at the start of the banks");
+    }
+
+    // ============================================== the two PIAs
+
+    /// The trap this milestone was warned about: the select lines are crossed,
+    /// so `$E7C9` is port B and not the control register a datasheet reader
+    /// would put there. Pinned by behaviour rather than by inspection —
+    /// writing a control register and a data register have different effects.
+    #[test]
+    fn the_pia_registers_sit_where_the_crossed_select_lines_put_them() {
+        let mut m = machine();
+
+        // $E7CA is CRA: setting bit 2 makes $E7C8 the data register.
+        m.write(0xE7CA, 0x04);
+        m.write(0xE7C8, 0xFF);
+        assert_eq!(
+            m.read(0xE7C8),
+            NO_KEY_PRESSED,
+            "$E7C8 is port A, reading the keyboard"
+        );
+        assert_eq!(m.read(0xE7CA) & 0x3F, 0x04, "$E7CA is CRA");
+
+        // $E7CB is CRB, and $E7C9 is port B's data address — a DDR write while
+        // bit 2 is clear, which is what the monitor does with $0F.
+        m.write(0xE7C9, 0x0F);
+        assert_eq!(m.read(0xE7C9), 0x0F, "$E7C9 answered as DDRB");
+        m.write(0xE7CB, 0x04);
+        assert_eq!(m.read(0xE7CB) & 0x3F, 0x04, "$E7CB is CRB");
+        assert_eq!(m.read(0xE7C9), 0x00, "and now $E7C9 is port B's pins");
+    }
+
+    /// The monitor's own opening move, and the first thing milestone 1 got
+    /// wrong: it reads `$E7C8` and must get `$FF` back, not `$00`.
+    #[test]
+    fn an_unpressed_keyboard_row_reads_all_ones() {
+        let mut m = machine();
+        m.write(0xE7CA, 0x04); // CRA: select the data register
+        assert_eq!(m.read(0xE7C8), NO_KEY_PRESSED);
+    }
+
+    /// Port B's three low bits pick a row, inverted. Every row answers the
+    /// same today; what is pinned is the selection.
+    #[test]
+    fn port_b_selects_a_keyboard_row_counting_from_seven() {
+        let mut m = machine();
+        m.write(0xE7C9, 0x07); // DDRB: the three row bits are outputs
+        m.write(0xE7CB, 0x04); // CRB: select the data register
+        m.write(0xE7C9, 0x05);
+
+        assert_eq!(m.sys_pia.output_b() & 7, 5);
+        assert_eq!(7 - (m.sys_pia.output_b() & 7), 2, "row 5 selects row 2");
+        assert_eq!(m.keyboard_row(), NO_KEY_PRESSED);
+    }
+
+    /// The bank comes from the *complement* of DDRB, and an unknown code
+    /// leaves the previous bank standing.
+    #[test]
+    fn the_ram_bank_follows_the_complement_of_ddr_b() {
+        let mut m = machine();
+        assert_eq!(m.ram_bank, 0, "$F8 at reset: none selected, so bank 0");
+
+        for (ddr_b, bank) in [
+            (0x0F, 0),
+            (0x17, 1),
+            (0xE7, 2),
+            (0x67, 3),
+            (0xA7, 4),
+            (0x27, 5),
+        ] {
+            m.write(0xE7C9, ddr_b);
+            assert_eq!(m.ram_bank, bank, "DDRB ${ddr_b:02X}");
+        }
+
+        // $F8 means "none selected": bank 5 stays.
+        m.write(0xE7C9, 0x07);
+        assert_eq!(m.ram_bank, 5, "an unselected code leaves the bank alone");
+    }
+
+    /// Six banks of memory, not one aliased six times.
+    #[test]
+    fn each_ram_bank_keeps_its_own_bytes() {
+        let mut m = machine();
+        m.write(0xE7C9, 0x0F); // bank 0
+        m.write(0xA000, 0x11);
+        m.write(0xE7C9, 0x17); // bank 1
+        m.write(0xA000, 0x22);
+
+        assert_eq!(m.read(0xA000), 0x22);
+        m.write(0xE7C9, 0x0F);
+        assert_eq!(m.read(0xA000), 0x11);
+    }
+
+    /// The system PIA drives `FIRQ` and the game PIA drives `IRQ`. Backwards
+    /// would be a plausible and very expensive mistake.
+    #[test]
+    fn the_system_pia_drives_firq_and_the_game_pia_drives_irq() {
+        let mut m = machine();
+        m.write(0xE7CA, 0x07); // CRA: data selected, rising edge, CA1 enabled
+        m.set_video_sync(true);
+
+        assert!(m.firq(), "the system PIA is on FIRQ");
+        assert!(!m.irq(), "and not on IRQ");
+
+        m.read(0xE7C8); // the handler's acknowledgement
+        assert!(!m.firq());
+    }
+
+    /// Looking at a machine must not change it. Reading `$E7C8` through the
+    /// bus clears the flag; peeking at it must not.
+    #[test]
+    fn peek_reads_a_pia_without_acknowledging_its_interrupt() {
+        let mut m = machine();
+        m.write(0xE7CA, 0x07);
+        m.set_video_sync(true);
+        assert!(m.firq());
+
+        assert_eq!(m.peek(0xE7C8), NO_KEY_PRESSED);
+        assert!(m.firq(), "peeking is not acknowledging");
+        assert_ne!(m.peek(0xE7CA) & 0x80, 0, "and the flag is still visible");
+
+        m.read(0xE7C8);
+        assert!(!m.firq());
+    }
+
+    /// The game PIA answers, and answers what an unplugged port reads.
+    #[test]
+    fn the_game_pia_reads_an_idle_joystick() {
+        let mut m = machine();
+        m.write(0xE7CE, 0x04); // CRA
+        m.write(0xE7CF, 0x04); // CRB
+        assert_eq!(m.read(0xE7CC), IDLE_JOYSTICK.a);
+        assert_eq!(m.read(0xE7CD), IDLE_JOYSTICK.b);
+    }
+}

@@ -62,7 +62,7 @@ pub fn load_asm_tracing(source: &str) -> (Cpu, TracingBus, Assembled) {
 
 /// Runs one instruction, asserting it did not trap.
 pub fn step<B: Bus>(cpu: &mut Cpu, bus: &mut B) -> u8 {
-    cpu.step(bus).expect("should not trap")
+    cpu.step(bus).expect("should not trap").cycles
 }
 
 /// Steps until `PC` reaches `target`, or panics if it takes too long.

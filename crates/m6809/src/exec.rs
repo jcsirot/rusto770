@@ -25,6 +25,39 @@ use crate::opcodes::{MemMode, Page, Src8, Src16, lookup};
 use crate::stack::{PUSH_ORDER, RegisterSet, StackReg, StackedReg};
 use crate::transfer::{PairError, TransferReg};
 
+/// What one [`Cpu::step`] did, and what it cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    /// Cycles charged by this step. Also added to [`Cpu::cycles`].
+    pub cycles: u8,
+    /// Which of the three things a step can do this one did.
+    pub kind: StepKind,
+}
+
+/// The three things one [`Cpu::step`] can do.
+///
+/// A step does exactly one of them, and only [`StepKind::Instruction`]
+/// corresponds to a line in an instruction trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepKind {
+    /// One instruction was fetched and executed.
+    ///
+    /// This includes a `SYNC` woken by a **masked** interrupt: no vector is
+    /// taken, the CPU resumes, and the next instruction runs inside the same
+    /// step, with the wait cycle folded into [`Step::cycles`].
+    Instruction,
+    /// A hardware interrupt was taken; no instruction ran.
+    ///
+    /// The frame, the masks and the vector fetch all happened, and the next
+    /// step will execute the handler's first instruction.
+    Interrupt,
+    /// The CPU is stopped by `CWAI` or `SYNC` and burned a wait cycle.
+    ///
+    /// Nothing was fetched and no line was seen. This is where the `≥` in the
+    /// datasheet's `≥20` for `CWAI` and `≥4` for `SYNC` accumulates.
+    Idle,
+}
+
 /// Something the CPU cannot carry out.
 ///
 /// A trap does not stop the CPU by itself — it is returned to the caller, which
@@ -266,10 +299,20 @@ impl AluOp {
 }
 
 impl Cpu {
-    /// Fetches and executes one instruction, or takes an interrupt.
+    /// Fetches and executes one instruction, or takes an interrupt, or burns
+    /// one wait cycle of a `CWAI` / `SYNC`.
     ///
-    /// Returns the number of cycles it took, or the trap that stopped it.
-    /// [`Cpu::cycles`] is advanced either way.
+    /// Returns what the step did and what it cost, or the trap that stopped
+    /// it. [`Cpu::cycles`] is advanced either way.
+    ///
+    /// The [`kind`][Step::kind] is not decoration: a tracer has to know
+    /// whether an instruction ran, because MAME's traces carry one line per
+    /// executed instruction and none at all for an interrupt's vector fetch.
+    /// A comparator that cannot tell the two apart slips by one line at the
+    /// first interrupt and blames the wrong instruction from then on. Only the
+    /// CPU knows this for certain; inferring it from outside — by watching the
+    /// first bus access, or by matching `PC` against the vector table — guesses
+    /// at it, and both guesses have blind spots.
     ///
     /// The three interrupt lines are sampled **here**, between instructions
     /// and before the opcode fetch, never in the middle of one. There is no
@@ -277,15 +320,20 @@ impl Cpu {
     /// immediately by it, unlike the 6502's `CLI`. The programming manual says
     /// so where it warns that `ANDCC #$EF` then `CWAI #$FF` lets an `IRQ` in
     /// between the two — which is the whole reason `CWAI #$EF` exists.
-    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<u8, Trap> {
+    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<Step, Trap> {
         let before = self.cycles;
         let lines = self.sample_lines(bus);
+
+        let vectored = |cpu: &Self| Step {
+            cycles: (cpu.cycles - before) as u8,
+            kind: StepKind::Interrupt,
+        };
 
         match self.state {
             CpuState::Running => {
                 if let Some(int) = lines.taken {
                     self.take_interrupt(bus, int);
-                    return Ok((self.cycles - before) as u8);
+                    return Ok(vectored(self));
                 }
             }
             // A stopped CPU is still clocked: the step costs a cycle whether
@@ -293,24 +341,33 @@ impl Cpu {
             CpuState::Waiting => {
                 self.cycles += 1;
                 let Some(int) = lines.taken else {
-                    return Ok(1);
+                    return Ok(Step {
+                        cycles: 1,
+                        kind: StepKind::Idle,
+                    });
                 };
                 self.wake_from_cwai(bus, int);
-                return Ok((self.cycles - before) as u8);
+                return Ok(vectored(self));
             }
             CpuState::Synced => {
                 self.cycles += 1;
                 if !lines.any {
-                    return Ok(1);
+                    return Ok(Step {
+                        cycles: 1,
+                        kind: StepKind::Idle,
+                    });
                 }
                 self.state = CpuState::Running;
                 if let Some(int) = lines.taken {
                     self.take_interrupt(bus, int);
-                    return Ok((self.cycles - before) as u8);
+                    return Ok(vectored(self));
                 }
                 // Masked, so no stacking and no vector: the line was a
                 // synchronisation event and the next instruction simply runs,
-                // here and now. That is what `SYNC` is for.
+                // here and now. That is what `SYNC` is for — and the wait
+                // cycle stays inside this step's count, so the whole wake-up
+                // shows up as one instruction that cost one cycle more, which
+                // is exactly the single line MAME traces for it.
             }
         }
 
@@ -331,7 +388,10 @@ impl Cpu {
             _ => self.execute_page1(opcode, bus)?,
         }
 
-        Ok((self.cycles - before) as u8)
+        Ok(Step {
+            cycles: (self.cycles - before) as u8,
+            kind: StepKind::Instruction,
+        })
     }
 
     /// Executes one already-fetched unprefixed opcode.
