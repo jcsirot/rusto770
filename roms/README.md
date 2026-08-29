@@ -16,9 +16,34 @@ The `to770a/` entries in the same archive are the other variant of the set and
 are ignored. If either entry is missing the tool says so and lists what the
 archive does hold.
 
+**`basic.m7`** — the BASIC 1.0 cartridge, as MAME's `-cart` takes it: a raw
+dump, bank *n* at offset *n* x 16 KB. This one is 16 384 bytes, so one bank.
+Legal sizes are up to 16 KB (one bank), and exactly 32, 48 or 64 KB; anything
+else is refused by name and size rather than loaded half-way.
+
+It is a cartridge, not part of the romset, and it is just as copyrighted: it
+goes here beside the zip and is ignored by git like everything else in this
+directory.
+
 ## What looks for it
 
 `cargo run -p to7-tools -- boot` and `crates/to7-tools/tests/boot_score.rs`,
-which compare our machine's boot against a MAME trace. The test **skips** when
-the romset or the trace is absent, naming what is missing; it neither fails nor
-passes silently.
+which compare our machine's boot against a MAME trace, and
+`crates/to7-tools/tests/video_ram.rs`, which compares its video RAM. Each
+**skips** when the romset, the trace or the cartridge image is absent, naming
+what is missing; none of them fails or passes silently.
+
+The cartridge is what `--cartridge roms/basic.m7` names, on every subcommand
+that runs a machine:
+
+```sh
+cargo run -p to7-tools -- video-script --cartridge roms/basic.m7
+MAME_HOME=~/Games/mame work/run-video-basic.sh
+cargo run -p to7-tools -- video --cartridge roms/basic.m7
+```
+
+Without it the slot is empty, which is the machine every milestone before the
+fourth measured. A cartridge's captures are named and stored apart from the
+empty slot's, and each one is written with a `.config.json` beside it saying
+which image it came from — a comparison whose two halves disagree is refused
+rather than scored, because a cartridge boot is a different program.

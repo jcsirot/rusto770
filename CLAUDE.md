@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 519 tests today, all must pass
+cargo test --all                              # 542 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -42,6 +42,20 @@ interrupt; reads have side effects. Do not "simplify" this to `&self`.
 
 **`unsafe` is forbidden** at the workspace level. There is no reason for a
 6809 emulator to need it.
+
+**`to7-core` takes its cartridge as bytes too.** A `.m7` image is a raw dump
+and the crate opens no file to get one: `Cartridge::load` takes a slice, and
+the tool reads the file. Same rule as the ROMs, same reason — the image is not
+redistributable, so a machine that could only be built from a path could not be
+tested. The synthetic multi-bank images in `crates/to7-core/tests/cartridge.rs`
+are what the slot is actually tested against.
+
+**A score belongs to a configuration.** A cartridge boot is a different
+program, so the empty slot's numbers and BASIC's are separate records in
+`boot::RECORDS`, with separate captures. `config::Fingerprint` writes a sidecar
+beside every capture naming the image it came from; a comparison whose two
+halves disagree is refused with a message, never scored. Do not merge the two,
+and do not raise one from a run of the other.
 
 **`to7-core` renders to palette indices and stops there.** A frame is 320 x
 200 indices plus the border's, computed from video RAM on demand — no beam, no

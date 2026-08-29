@@ -58,6 +58,7 @@
 
 use m6809::Bus;
 
+use crate::cartridge::Cartridge;
 use crate::mc6846::Mc6846;
 use crate::pia::{Pia, Pins, Reg};
 use crate::video::{self, Frame};
@@ -161,9 +162,16 @@ pub struct Machine {
     /// Which video page the window at `$4000-$5FFF` shows: `0` or
     /// [`VIDEO_PAGE_LEN`].
     video_page: usize,
-    /// The cartridge bank a write to `$0000-$1FFF` selected. Kept because the
-    /// machine really does latch it; with no cartridge every bank reads
-    /// [`NO_CARTRIDGE`], so nothing consumes it yet.
+    /// What is in the slot, if anything.
+    cartridge: Option<Cartridge>,
+    /// The bank the window shows, as the machine latched it: the low two bits
+    /// of the address a write to `$0000-$1FFF` — or a read of `$0000-$0003` —
+    /// carried.
+    ///
+    /// Kept unreduced, and reduced modulo the cartridge's bank count at every
+    /// use, which is what MAME does with `m_thom_cart_bank`. With nothing in
+    /// the slot every bank reads [`NO_CARTRIDGE`] and this latches all the
+    /// same, because the machine really does latch it.
     cart_bank: u8,
     /// Which of the six RAM banks answers at `$A000-$DFFF`.
     ///
@@ -178,6 +186,7 @@ impl core::fmt::Debug for Machine {
             .field("sys_pia", &self.sys_pia)
             .field("game_pia", &self.game_pia)
             .field("video_page", &self.video_page)
+            .field("cartridge", &self.cartridge)
             .field("cart_bank", &self.cart_bank)
             .field("ram_bank", &self.ram_bank)
             .finish_non_exhaustive()
@@ -185,9 +194,25 @@ impl core::fmt::Debug for Machine {
 }
 
 impl Machine {
-    /// A machine at power-on, with both ROMs in place.
+    /// A machine at power-on with both ROMs in place and an empty slot.
     #[must_use]
     pub fn new(monitor: &[u8; MONITOR_LEN], mc6846_rom: &[u8; MC6846_ROM_LEN]) -> Self {
+        Self::with_cartridge(monitor, mc6846_rom, None)
+    }
+
+    /// The same machine with something in the cartridge slot.
+    ///
+    /// The slot is fixed at construction, like the ROMs, because that is what
+    /// a machine is: MAME loads the image before the CPU is let go, and the
+    /// monitor decides on the very first bytes it reads whether there is a
+    /// cartridge to hand over to. Inserting one into a running machine would
+    /// be a different question, and not one anything asks yet.
+    #[must_use]
+    pub fn with_cartridge(
+        monitor: &[u8; MONITOR_LEN],
+        mc6846_rom: &[u8; MC6846_ROM_LEN],
+        cartridge: Option<Cartridge>,
+    ) -> Self {
         let mut machine = Self {
             ram: vec![RAM_AT_POWER_ON; RAM_LEN].into_boxed_slice(),
             monitor: Box::new(*monitor),
@@ -196,11 +221,28 @@ impl Machine {
             sys_pia: Pia::new(),
             game_pia: Pia::new(),
             video_page: 0,
+            cartridge,
             cart_bank: 0,
             ram_bank: 0,
         };
         machine.follow_the_port();
         machine
+    }
+
+    /// What the slot holds, if anything.
+    #[must_use]
+    pub const fn cartridge(&self) -> Option<&Cartridge> {
+        self.cartridge.as_ref()
+    }
+
+    /// What the cartridge window shows at `addr`, whoever is asking.
+    ///
+    /// No side effect: the bank the read at `$0000-$0003` selects is latched
+    /// by [`Bus::read`] and nowhere else, so [`Machine::peek`] can share this.
+    fn cartridge_byte(&self, addr: u16) -> u8 {
+        self.cartridge
+            .as_ref()
+            .map_or(NO_CARTRIDGE, |cart| cart.read(self.cart_bank, addr))
     }
 
     /// The MC6846 as the machine sees it, for tests and for a future frontend.
@@ -269,15 +311,20 @@ impl Machine {
     ///
     /// For inspection only — a memory dump, a watch, a debugger. Reading a PIA
     /// data register through [`Bus::read`] clears that half's interrupt flags,
+    /// and reading `$0000-$0003` with a cartridge in the slot selects a bank,
     /// so anything that looks at memory to *diagnose* the machine must come
     /// through here instead. Looking at a machine must not change it.
+    ///
+    /// MAME draws the same line, and in the same place: its
+    /// `to7_cartridge_r` switches banks only when
+    /// `!machine().side_effects_disabled()`.
     #[must_use]
     pub fn peek(&self, addr: u16) -> u8 {
         if let Some(index) = self.ram_index(addr) {
             return self.ram[index];
         }
         match addr {
-            0x0000..=0x3FFF => NO_CARTRIDGE,
+            0x0000..=0x3FFF => self.cartridge_byte(addr),
             0xE000..=0xE7BF => UNMAPPED,
             0xE7C0..=0xE7C7 => self.mc6846.read(addr & 7),
             0xE7C8..=0xE7CB => self
@@ -361,6 +408,20 @@ impl Bus for Machine {
     /// the same decode without them, for anything that only wants to look.
     fn read(&mut self, addr: u16) -> u8 {
         match addr {
+            // A read of the first four bytes of the window selects a bank
+            // too, and the byte it returns comes from the bank that was
+            // showing *before* it — MAME's `to7_cartridge_r` reads
+            // `m_cart_rom` first and assigns `m_thom_cart_bank` after.
+            //
+            // The handler exists only while something is in the slot:
+            // `to7_update_cart_bank` installs it under
+            // `if (m_thom_cart_nb_banks)`, which is as true of a one-bank
+            // cartridge as of a four-bank one. An empty slot never switches.
+            0x0000..=0x0003 if self.cartridge.is_some() => {
+                let byte = self.cartridge_byte(addr);
+                self.cart_bank = (addr & 3) as u8;
+                byte
+            }
             0xE7C8..=0xE7CB => {
                 let pins = self.sys_pins();
                 self.sys_pia.read(REGISTERS[(addr & 3) as usize], pins)

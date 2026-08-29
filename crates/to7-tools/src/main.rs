@@ -35,6 +35,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
+use to7_tools::config::{Configuration, Fingerprint};
 use to7_tools::{batch, boot, corpus, coverage, harvest, romset, video};
 
 #[derive(Debug, Parser)]
@@ -85,6 +86,11 @@ enum Command {
         /// worth comparing.
         #[arg(long, default_value_t = boot::DEFAULT_GTIME)]
         gtime: boot::Gtime,
+        /// The cartridge image to put in the slot, an `.m7` file. An empty
+        /// slot — no `--cartridge` — is the machine every milestone before
+        /// the fourth measured, and its artefacts keep their old names.
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
     },
     /// Writes the two debugger scripts that capture a window of the boot,
     /// starting where the last capture stopped.
@@ -100,19 +106,30 @@ enum Command {
         /// How much to trace from there. 100 is about 40 000 instructions.
         #[arg(long, default_value_t = 100)]
         length: boot::Gtime,
+        /// The cartridge image to put in the slot, an `.m7` file. An empty
+        /// slot — no `--cartridge` — is the machine every milestone before
+        /// the fourth measured, and its artefacts keep their old names.
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
     },
     /// Runs our machine from reset, lines it up with a window of MAME's trace,
     /// and compares from there.
     Window {
-        /// MAME's window trace, as `run-window.sh` leaves it.
-        #[arg(long, default_value = "work/window.tr")]
-        trace: PathBuf,
+        /// MAME's window trace, as `run-window.sh` leaves it. Defaults to the
+        /// one this configuration's scripts write.
+        #[arg(long)]
+        trace: Option<PathBuf>,
         #[arg(long, default_value = "roms/to770.zip")]
         romset: PathBuf,
         /// The cycle we are verified through. A window starting past it is
         /// refused, because it would leave a stretch nobody checked.
         #[arg(long, default_value_t = boot::VERIFIED_THROUGH_CYCLE)]
         verified_through: u64,
+        /// The cartridge image to put in the slot, an `.m7` file. An empty
+        /// slot — no `--cartridge` — is the machine every milestone before
+        /// the fourth measured, and its artefacts keep their old names.
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
     },
     /// Writes the debugger script that dumps both video pages out of MAME,
     /// and the shell script that runs it.
@@ -125,6 +142,11 @@ enum Command {
         /// stops changing; the default is the one that was picked that way.
         #[arg(long, default_value_t = video::DEFAULT_GTIME)]
         gtime: boot::Gtime,
+        /// The cartridge image to put in the slot, an `.m7` file. An empty
+        /// slot — no `--cartridge` — is the machine every milestone before
+        /// the fourth measured, and its artefacts keep their old names.
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
     },
     /// Runs our machine alone and reports when video RAM stops changing.
     ///
@@ -139,6 +161,11 @@ enum Command {
         /// How often to look at video RAM.
         #[arg(long, default_value_t = 100_000)]
         every: u64,
+        /// The cartridge image to put in the slot, an `.m7` file. An empty
+        /// slot — no `--cartridge` — is the machine every milestone before
+        /// the fourth measured, and its artefacts keep their old names.
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
     },
     /// Compares our video RAM against MAME's dumps and renders the screen.
     Video {
@@ -155,16 +182,27 @@ enum Command {
         /// Where the rendered screen goes.
         #[arg(long, default_value = "work/screen.png")]
         png: PathBuf,
+        /// The cartridge image to put in the slot, an `.m7` file. An empty
+        /// slot — no `--cartridge` — is the machine every milestone before
+        /// the fourth measured, and its artefacts keep their old names.
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
     },
     /// Runs the stand-in machine against MAME's boot trace and reports how
     /// many instructions agree.
     Boot {
-        /// MAME's trace, as `run-boot.sh` leaves it.
-        #[arg(long, default_value = "work/boot.tr")]
-        trace: PathBuf,
+        /// MAME's trace, as `run-boot.sh` leaves it. Defaults to the one this
+        /// configuration's scripts write.
+        #[arg(long)]
+        trace: Option<PathBuf>,
         /// The MAME romset zip holding the monitor and the MC6846's ROM.
         #[arg(long, default_value = "roms/to770.zip")]
         romset: PathBuf,
+        /// The cartridge image to put in the slot, an `.m7` file. An empty
+        /// slot — no `--cartridge` — is the machine every milestone before
+        /// the fourth measured, and its artefacts keep their old names.
+        #[arg(long)]
+        cartridge: Option<PathBuf>,
     },
 }
 
@@ -189,31 +227,75 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             work_dir,
             corpus_dir,
         } => run_harvest(&work_dir, &corpus_dir),
-        Command::BootScript { out_dir, gtime } => boot_script(&out_dir, gtime),
+        Command::BootScript {
+            out_dir,
+            gtime,
+            cartridge,
+        } => boot_script(&out_dir, gtime, &configuration(cartridge.as_deref())?),
         Command::WindowScript {
             out_dir,
             start,
             length,
-        } => window_script(&out_dir, start, length),
+            cartridge,
+        } => window_script(
+            &out_dir,
+            start,
+            length,
+            &configuration(cartridge.as_deref())?,
+        ),
         Command::Window {
             trace,
             romset,
             verified_through,
-        } => run_window(&trace, &romset, verified_through),
-        Command::VideoScript { out_dir, gtime } => video_script(&out_dir, gtime),
+            cartridge,
+        } => {
+            let config = configuration(cartridge.as_deref())?;
+            let trace = trace
+                .unwrap_or_else(|| PathBuf::from(format!("work/{}.tr", config.artefact("window"))));
+            run_window(&trace, &romset, verified_through, &config)
+        }
+        Command::VideoScript {
+            out_dir,
+            gtime,
+            cartridge,
+        } => video_script(&out_dir, gtime, &configuration(cartridge.as_deref())?),
         Command::VideoSettle {
             romset,
             until,
             every,
-        } => video_settle(&romset, until, every),
+            cartridge,
+        } => video_settle(&romset, until, every, &configuration(cartridge.as_deref())?),
         Command::Video {
             romset,
             dumps_dir,
             at_cycle,
             png,
-        } => run_video(&romset, &dumps_dir, at_cycle, &png),
-        Command::Boot { trace, romset } => run_boot(&trace, &romset),
+            cartridge,
+        } => run_video(
+            &romset,
+            &dumps_dir,
+            at_cycle,
+            &png,
+            &configuration(cartridge.as_deref())?,
+        ),
+        Command::Boot {
+            trace,
+            romset,
+            cartridge,
+        } => {
+            let config = configuration(cartridge.as_deref())?;
+            let trace = trace
+                .unwrap_or_else(|| PathBuf::from(format!("work/{}.tr", config.artefact("boot"))));
+            run_boot(&trace, &romset, &config)
+        }
     }
+}
+
+/// Reads the image `--cartridge` names, or the empty slot.
+fn configuration(path: Option<&Path>) -> Result<Configuration, Box<dyn std::error::Error>> {
+    let config = Configuration::from_cartridge(path)?;
+    println!("configuration: {}", config.fingerprint().describe());
+    Ok(config)
 }
 
 fn generate(
@@ -321,26 +403,56 @@ fn run_harvest(work_dir: &Path, corpus_dir: &Path) -> Result<(), Box<dyn std::er
 }
 
 /// Writes the boot capture's two scripts.
-fn boot_script(out_dir: &Path, gtime: boot::Gtime) -> Result<(), Box<dyn std::error::Error>> {
+fn boot_script(
+    out_dir: &Path,
+    gtime: boot::Gtime,
+    config: &Configuration,
+) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out_dir)?;
     // MAME resolves both paths against its own working directory, which is not
     // ours: absolute paths are what make the capture reproducible.
     let absolute = std::path::absolute(out_dir)?;
     let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
-    let trace_file = format!("{dir}/boot.tr");
-    let script_file = format!("{dir}/boot.dbg");
+    let trace_file = format!("{dir}/{}.tr", config.artefact("boot"));
+    let script_file = format!("{dir}/{}.dbg", config.artefact("boot"));
+    let cart = cartridge_path(config)?;
 
     write(
         Path::new(&script_file),
         &boot::debugscript(&trace_file, gtime),
     )?;
-    let runner = out_dir.join("run-boot.sh");
-    write(&runner, &boot::runner_script(&script_file, &trace_file))?;
+    let runner = out_dir.join(format!("run-{}.sh", config.artefact("boot")));
+    write(
+        &runner,
+        &boot::runner_script(&script_file, &trace_file, cart.as_deref()),
+    )?;
     std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
+    // Beside the capture, and before it: MAME's trace cannot say what machine
+    // produced it, so this is what stops it being compared against another.
+    let sidecar = Fingerprint::sidecar_of(Path::new(&trace_file));
+    config.fingerprint().write(&sidecar)?;
 
     println!("gtime {gtime}, traced to {trace_file}");
+    println!("configuration recorded in {}", sidecar.display());
     println!("next: {}", runner.display());
     Ok(())
+}
+
+/// The cartridge image's absolute path, for MAME's command line.
+///
+/// MAME resolves it against `MAME_HOME`, which is not our working directory,
+/// so a relative path would either miss or find the wrong file.
+fn cartridge_path(config: &Configuration) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let Some(image) = &config.cartridge else {
+        return Ok(None);
+    };
+    let absolute = std::path::absolute(&image.path)?;
+    Ok(Some(
+        absolute
+            .to_str()
+            .ok_or("the cartridge path is not UTF-8")?
+            .to_owned(),
+    ))
 }
 
 /// Writes a window capture's two debugger scripts and their runner.
@@ -348,26 +460,32 @@ fn window_script(
     out_dir: &Path,
     start: boot::Gtime,
     length: boot::Gtime,
+    config: &Configuration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out_dir)?;
     let absolute = std::path::absolute(out_dir)?;
     let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
-    let trace_file = format!("{dir}/window.tr");
-    let save_script = format!("{dir}/window-save.dbg");
-    let trace_script = format!("{dir}/window-trace.dbg");
+    let stem = config.artefact("window");
+    let trace_file = format!("{dir}/{stem}.tr");
+    let save_script = format!("{dir}/{stem}-save.dbg");
+    let trace_script = format!("{dir}/{stem}-trace.dbg");
+    let cart = cartridge_path(config)?;
 
     let (save, trace) = boot::window_scripts(&trace_file, start, length);
     write(Path::new(&save_script), &save)?;
     write(Path::new(&trace_script), &trace)?;
 
-    let runner = out_dir.join("run-window.sh");
+    let runner = out_dir.join(format!("run-{stem}.sh"));
     write(
         &runner,
-        &boot::window_runner(&save_script, &trace_script, &trace_file),
+        &boot::window_runner(&save_script, &trace_script, &trace_file, cart.as_deref()),
     )?;
     std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
+    let sidecar = Fingerprint::sidecar_of(Path::new(&trace_file));
+    config.fingerprint().write(&sidecar)?;
 
     println!("window: gtime {start} to reach the start, then {length} traced");
+    println!("configuration recorded in {}", sidecar.display());
     println!("next: {}", runner.display());
     Ok(())
 }
@@ -377,8 +495,9 @@ fn run_window(
     trace: &Path,
     romset: &Path,
     verified_through: u64,
+    config: &Configuration,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let run = boot::compare_window_against(romset, trace, verified_through)?;
+    let run = boot::compare_window_against(romset, trace, verified_through, config)?;
     println!(
         "window: cycles {} to {}, aligned ({} cycles of reload drift)",
         run.window.start, run.window.end, run.window.skew
@@ -420,8 +539,12 @@ fn run_window(
 }
 
 /// Runs the comparison and prints the report.
-fn run_boot(trace: &Path, romset: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let run = boot::compare_against(romset, trace)?;
+fn run_boot(
+    trace: &Path,
+    romset: &Path,
+    config: &Configuration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let run = boot::compare_against(romset, trace, config)?;
     print!("{}", run.outcome.report());
     if let Some(trap) = run.trap {
         println!("\nour machine trapped: {trap:?}");
@@ -448,28 +571,48 @@ fn run_boot(trace: &Path, romset: &Path) -> Result<(), Box<dyn std::error::Error
 }
 
 /// Writes the video capture's script and its runner.
-fn video_script(out_dir: &Path, gtime: boot::Gtime) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(out_dir)?;
+fn video_script(
+    out_dir: &Path,
+    gtime: boot::Gtime,
+    config: &Configuration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // A configuration's dumps live apart from another's, and the sidecar goes
+    // in with them: eight kilobytes named `vram-forme.bin` say nothing about
+    // the machine that produced them.
+    let dumps = video::dumps_dir(out_dir, config);
+    std::fs::create_dir_all(&dumps)?;
     // MAME resolves every path against its own working directory, which is not
     // ours: absolute paths are what make the capture reproducible.
-    let absolute = std::path::absolute(out_dir)?;
+    let absolute = std::path::absolute(&dumps)?;
     let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
     let script_file = format!("{dir}/video.dbg");
+    let cart = cartridge_path(config)?;
 
     write(Path::new(&script_file), &video::debugscript(dir, gtime))?;
-    let runner = out_dir.join("run-video.sh");
-    write(&runner, &video::runner(&script_file, dir))?;
+    let runner = out_dir.join(format!("run-{}.sh", config.artefact("video")));
+    write(&runner, &video::runner(&script_file, dir, cart.as_deref()))?;
     std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
+    let sidecar = Fingerprint::sidecar_in(&dumps, video::CAPTURE_STEM);
+    config.fingerprint().write(&sidecar)?;
 
     println!("gtime {gtime}, both video pages dumped to {dir}");
+    println!("configuration recorded in {}", sidecar.display());
     println!("next: {}", runner.display());
     Ok(())
 }
 
 /// Runs our machine alone and prints when video RAM settles.
-fn video_settle(romset: &Path, until: u64, every: u64) -> Result<(), Box<dyn std::error::Error>> {
+fn video_settle(
+    romset: &Path,
+    until: u64,
+    every: u64,
+    config: &Configuration,
+) -> Result<(), Box<dyn std::error::Error>> {
     let roms = romset::load(romset)?;
-    print!("{}", video::settle(&roms, until, every).report());
+    print!(
+        "{}",
+        video::settle(&roms, config.cartridge(), until, every).report()
+    );
     Ok(())
 }
 
@@ -479,19 +622,29 @@ fn run_video(
     dumps_dir: &Path,
     at_cycle: Option<u64>,
     png: &Path,
+    config: &Configuration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let roms = romset::load(romset)?;
+    let dumps_dir = &video::dumps_dir(dumps_dir, config);
 
     // `--at-cycle` renders without comparing, which is what the settle hunt
     // and a quick look need. Without it the capture decides the cycle: there
     // is nothing to compare against at a cycle MAME was not stopped at.
-    let capture = match at_cycle {
-        Some(_) => None,
-        None => Some(video::read_capture(dumps_dir)?),
+    let capture = if at_cycle.is_none() {
+        // Only a comparison can be poisoned by the wrong capture. Rendering at
+        // a chosen cycle reads no dumps, so it asks nothing of them.
+        Fingerprint::check(
+            dumps_dir,
+            &Fingerprint::sidecar_in(dumps_dir, video::CAPTURE_STEM),
+            config,
+        )?;
+        Some(video::read_capture(dumps_dir)?)
+    } else {
+        None
     };
     let cycle = at_cycle.unwrap_or_else(|| capture.as_ref().expect("read above").cycle);
 
-    let ran = video::run_to_cycle(&roms, cycle);
+    let ran = video::run_to_cycle(&roms, config.cartridge(), cycle);
     println!(
         "our machine: {} instructions to cycle {}",
         ran.instructions, ran.cycles

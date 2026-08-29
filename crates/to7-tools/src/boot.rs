@@ -23,6 +23,7 @@ use std::path::Path;
 use m6809::{Cpu, Trap};
 
 use crate::compare::{self, Outcome, WindowOutcome};
+use crate::config::{Configuration, Fingerprint};
 use crate::romset;
 use crate::run::{Trace, Watched};
 use crate::trace;
@@ -54,8 +55,67 @@ pub const DEFAULT_GTIME: Gtime = 500;
 /// difference and asserts it, so this cannot drift.
 pub const MAME_RESET_CHARGE: u64 = 4;
 
+/// What is known about one **configuration** of the machine.
+///
+/// # Why the record has this dimension
+///
+/// A cartridge boot is a different program: the monitor hands over to the
+/// slot, so the instruction stream leaves the cartridge-less one almost at
+/// once. A score therefore belongs to a machine, not to the emulator, and the
+/// two must not be mixed — comparing a cartridge run against the empty-slot
+/// trace would produce a divergence that means nothing, and writing its number
+/// into the empty slot's high-water mark would destroy a real measurement.
+///
+/// `config::Fingerprint` is what makes the mixing impossible in practice; this
+/// is what keeps the numbers apart.
+#[derive(Debug, Clone, Copy)]
+pub struct Record {
+    /// As `config::Configuration::name` produces it.
+    pub configuration: &'static str,
+    /// The cartridge image, from the repository root, or `None` for the empty
+    /// slot.
+    pub cartridge: Option<&'static str>,
+    /// MAME's trace of this configuration's boot, from the repository root.
+    pub trace: &'static str,
+    /// The cycle through which every instruction has been compared.
+    pub verified_through: u64,
+    /// Where the capture from reset ends.
+    pub capture_end: u64,
+    /// How many instructions of it agreed. Never goes down.
+    pub min_score: usize,
+}
+
+/// Every configuration measured so far.
+///
+/// `boot_score.rs` walks this, skipping the ones whose inputs are not present.
+pub const RECORDS: [Record; 2] = [EMPTY_SLOT_RECORD, BASIC_RECORD];
+
+/// The machine with nothing in the slot: milestones 0 to 3.
+pub const EMPTY_SLOT_RECORD: Record = Record {
+    configuration: crate::config::EMPTY_SLOT,
+    cartridge: None,
+    trace: "work/boot.tr",
+    verified_through: VERIFIED_THROUGH_CYCLE,
+    capture_end: BOOT_CAPTURE_END_CYCLE,
+    min_score: 312_287,
+};
+
+/// The machine with BASIC 1.0 in the slot.
+///
+/// A different program from the first instruction the monitor hands over on,
+/// and therefore its own trace, its own capture and its own score. The numbers
+/// come from the run recorded in `README.md`.
+pub const BASIC_RECORD: Record = Record {
+    configuration: "basic",
+    cartridge: Some("roms/basic.m7"),
+    trace: "work/boot-basic.tr",
+    verified_through: BASIC_VERIFIED_THROUGH_CYCLE,
+    capture_end: BASIC_CAPTURE_END_CYCLE,
+    min_score: BASIC_MIN_SCORE,
+};
+
 /// The cycle, on our clock read in MAME's units, through which we are known to
-/// agree.
+/// agree **with an empty slot**.
 ///
 /// **The committed high-water mark**, and the honest form of the score:
 /// *verified from reset through cycle N*. A window starting past it would
@@ -74,6 +134,22 @@ pub const VERIFIED_THROUGH_CYCLE: u64 = 1_536_009;
 /// [`VERIFIED_THROUGH_CYCLE`] runs past it, because windows carry on from
 /// there; this is what `boot_score.rs` replays.
 pub const BOOT_CAPTURE_END_CYCLE: u64 = 1_280_008;
+
+/// The same three numbers for the machine with BASIC 1.0 in the slot.
+///
+/// Measured the same way and on the same clock, against a capture of its own —
+/// `gtime 500`, as the empty slot's was. They are separate constants rather
+/// than a second value of the same one because nothing may ever compute one
+/// from the other.
+///
+/// Milestone 4: **311 963 instructions**, the whole capture, nothing
+/// diverging. No window has been taken of this configuration yet, so the mark
+/// is where the capture from reset ends and not past it.
+pub const BASIC_VERIFIED_THROUGH_CYCLE: u64 = 1_280_006;
+/// Where the BASIC capture from reset ends.
+pub const BASIC_CAPTURE_END_CYCLE: u64 = 1_280_006;
+/// How many instructions of the BASIC boot agreed.
+pub const BASIC_MIN_SCORE: usize = 311_963;
 
 /// How many instructions of ours MAME's trace does not contain.
 ///
@@ -103,7 +179,14 @@ pub struct BootRun {
 pub fn compare_against(
     romset: &Path,
     trace_file: &Path,
+    configuration: &Configuration,
 ) -> Result<BootRun, Box<dyn std::error::Error>> {
+    Fingerprint::check(
+        trace_file,
+        &Fingerprint::sidecar_of(trace_file),
+        configuration,
+    )?;
+
     let text = std::fs::read_to_string(trace_file)
         .map_err(|e| format!("{}: {e}", trace_file.display()))?;
     // A boot trace logs no scratch window: comparing a boot is about
@@ -111,7 +194,11 @@ pub fn compare_against(
     let reference = trace::parse(&text, 0)?;
 
     let roms = romset::load(romset)?;
-    let mut bus = Watched::new(to7_core::Machine::new(&roms.monitor, &roms.mc6846));
+    let mut bus = Watched::new(to7_core::Machine::with_cartridge(
+        &roms.monitor,
+        &roms.mc6846,
+        configuration.cartridge(),
+    ));
     let mut cpu = Cpu::new();
     cpu.reset(&mut bus);
 
@@ -269,7 +356,13 @@ pub fn window_scripts(trace_file: &str, start: Gtime, length: Gtime) -> (String,
 /// happened, went unnoticed for eleven minutes, and made every measurement
 /// taken meanwhile slower than it should have been.
 #[must_use]
-pub fn window_runner(save_script: &str, trace_script: &str, trace_file: &str) -> String {
+pub fn window_runner(
+    save_script: &str,
+    trace_script: &str,
+    trace_file: &str,
+    cartridge: Option<&str>,
+) -> String {
+    let cart = crate::config::mame_cart_argument(cartridge);
     format!(
         "#!/bin/sh\n\
          # Generated by to7-tools. Do not edit.\n\
@@ -293,7 +386,7 @@ pub fn window_runner(save_script: &str, trace_script: &str, trace_file: &str) ->
          stop() {{ kill -- -\"$1\" 2>/dev/null || kill \"$1\" 2>/dev/null || true; wait \"$1\" 2>/dev/null || true; }}\n\n\
          rm -f \"$STATE\"\n\
          echo \"run 1/2: reaching the window's start (no trace)\"\n\
-         \"$MAME\" to770 -window -debug -video none -sound none -nothrottle \\\n\
+         \"$MAME\" to770{cart} -window -debug -video none -sound none -nothrottle \\\n\
              -debugscript {save_script} &\n\
          mame=$!\n\
          waited=0\n\
@@ -310,7 +403,7 @@ pub fn window_runner(save_script: &str, trace_script: &str, trace_file: &str) ->
          stop \"$mame\"\n\n\
          rm -f {trace_file}\n\
          echo \"run 2/2: tracing the window\"\n\
-         \"$MAME\" to770 -window -debug -video none -sound none -nothrottle \\\n\
+         \"$MAME\" to770{cart} -window -debug -video none -sound none -nothrottle \\\n\
              -debugscript {trace_script} &\n\
          mame=$!\n\
          waited=0\n\
@@ -355,13 +448,24 @@ pub fn compare_window_against(
     romset: &Path,
     trace_file: &Path,
     verified_through: u64,
+    configuration: &Configuration,
 ) -> Result<WindowRun, Box<dyn std::error::Error>> {
+    Fingerprint::check(
+        trace_file,
+        &Fingerprint::sidecar_of(trace_file),
+        configuration,
+    )?;
+
     let text = std::fs::read_to_string(trace_file)
         .map_err(|e| format!("{}: {e}", trace_file.display()))?;
     let window = trace::parse(&text, 0)?;
 
     let roms = romset::load(romset)?;
-    let mut bus = Watched::new(to7_core::Machine::new(&roms.monitor, &roms.mc6846));
+    let mut bus = Watched::new(to7_core::Machine::with_cartridge(
+        &roms.monitor,
+        &roms.mc6846,
+        configuration.cartridge(),
+    ));
     let mut cpu = Cpu::new();
     cpu.reset(&mut bus);
 
@@ -389,7 +493,8 @@ pub fn compare_window_against(
 
 /// The shell script that runs MAME over the debugscript.
 #[must_use]
-pub fn runner_script(script: &str, trace_file: &str) -> String {
+pub fn runner_script(script: &str, trace_file: &str, cartridge: Option<&str>) -> String {
+    let cart = crate::config::mame_cart_argument(cartridge);
     format!(
         "#!/bin/sh\n\
          # Generated by to7-tools. Do not edit.\n\
@@ -402,7 +507,7 @@ pub fn runner_script(script: &str, trace_file: &str) -> String {
          MAME_HOME=${{MAME_HOME:-.}}\n\
          cd \"$MAME_HOME\"\n\
          rm -f {trace_file}\n\
-         \"$MAME\" to770 -window -debug -video none -sound none -nothrottle \\\n\
+         \"$MAME\" to770{cart} -window -debug -video none -sound none -nothrottle \\\n\
              -debugscript {script}\n\
          test -s {trace_file} || {{ echo \"no trace at {trace_file}\" >&2; exit 1; }}\n\
          wc -l {trace_file}\n"

@@ -70,9 +70,33 @@ million cycles past the instruction-by-instruction mark, so a stretch of
 execution nobody had ever checked is now checked at its end state — 16 KB
 instead of the hundreds of megabytes of trace the same ground would cost.
 
+**And the slot has something in it.** A Memo7 cartridge is a raw dump, bank
+*n* at offset *n* x 16 KB, behind a window whose bank moves two ways: a write
+to `$0000-$1FFF`, and — this one is easy to miss — a **read** of
+`$0000-$0003`, which returns the byte from the bank that was showing and
+selects a new one. MAME installs that read handler for any loaded cartridge,
+one bank or four, and the monitor's own presence test walks straight through
+it: a checksum over `$0000-$0019` seeded with `$55` and checked against
+`$001A`. With BASIC 1.0 in the slot it comes out right, and the monitor offers
+it.
+
+![the TO7/70 monitor offering BASIC 1.0](docs/to770-basic-menu.png)
+
+That is our machine at cycle **2 048 009** with `basic.m7` in the slot, and
+**all 16 384 bytes of it match MAME's** running the same cartridge. The boot
+trace matches too: **311 963 instructions**, the whole capture, nothing
+diverging. That number is *not* the empty slot's, and cannot be confused with
+it — a cartridge boot is a different program, so each configuration keeps its
+own capture, its own high-water mark and its own floor, and a comparison whose
+capture came from the other machine is refused rather than scored.
+
+Nobody has pressed `1` yet, so BASIC has not started: the monitor is going
+round its key-scan delay loops at `$F1C3` and `$FBC1`, waiting for a keyboard
+that does not exist yet. Nothing is stalled and nothing is waiting on a clock.
+
 Still absent, and deliberately: the MC6846's timer, the video gate array, sound,
-and the 50 Hz signal on the system PIA's `CA1`. The next wall will be something
-that needs one of them.
+the keyboard, and the 50 Hz signal on the system PIA's `CA1`. The next wall
+will be something that needs one of them.
 
 | Component | Status |
 |---|---|
@@ -83,17 +107,18 @@ that needs one of them.
 | Interrupts | ✅ `SWI`/`RTI`, `NMI`/`FIRQ`/`IRQ`, `CWAI`/`SYNC` wake-up |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
 | MAME-harvested corpus | ✅ 7072 cases, 221 linear opcodes, replayed on every run; branches and control flow deferred |
-| Boot trace comparator | ✅ verified from reset through cycle 1 536 009, no divergence left |
+| Boot trace comparator | ✅ verified from reset through cycle 1 536 009 empty, 1 280 006 with BASIC, no divergence left |
 | Windowed capture | ✅ save-state anchored, alignment asserted, gaps refused |
 | TO7/70 memory map | ✅ cartridge window, RAM banks, the two video pages |
+| Cartridge slot | ✅ `.m7` images, 1 to 4 banks, both bank selects |
 | MC6846 | 🚧 the parallel port; timer deferred |
 | System and game PIAs | ✅ MC6821, both instances, `FIRQ`/`IRQ` wired |
 | Disassembler | ⬜ |
-| Video RAM vs MAME | ✅ 16 384 of 16 384 bytes, both pages, at cycle 2 048 011 |
+| Video RAM vs MAME | ✅ 16 384 of 16 384 bytes, both pages, at cycle 2 048 011 — and again with BASIC 1.0 in the slot at 2 048 009 |
 | Video output | ✅ 320 x 200 frame, computed on demand; PNG in the tool |
-| Video timing | ⬜ next — the 50 Hz signal on the system PIA's `CA1` |
+| Video timing | ⬜ the 50 Hz signal on the system PIA's `CA1`; nothing waits on it yet |
 | Video gate array | ⬜ `$E7E4-$E7E7`: beam position and lightpen |
-| Keyboard, cassette, sound | ⬜ |
+| Keyboard, cassette, sound | ⬜ next — the monitor is waiting on a keypress |
 | Frontend | ⬜ |
 
 ## Layout
