@@ -523,7 +523,7 @@ fn run_video(
 
     let frame = ran.machine.frame();
     let border = frame.border() as usize;
-    std::fs::write(png, video::png(&ran.machine))?;
+    std::fs::write(png, video::png(&frame))?;
     println!(
         "\nscreen: {}x{} written to {}, border index {border} ({})",
         to7_core::WIDTH,

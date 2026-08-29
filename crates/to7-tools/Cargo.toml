@@ -31,6 +31,11 @@ zip = { version = "7.2", default-features = false, features = ["deflate-flate2"]
 # on but leaves the choice of backend to whoever depends on it. `rust_backend`
 # is miniz_oxide, so nothing here needs a C toolchain.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# The rendered screen has to leave the process as a file someone can look at.
+# Writing the container by hand was tried and reverted: an emulator is complex
+# enough on its own without sixty lines of PNG plumbing sitting next to it, and
+# nothing about a sixteen-colour indexed image is this project's problem.
+png = "0.18.1"
 
 [lints]
 workspace = true

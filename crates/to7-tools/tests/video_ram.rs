@@ -124,6 +124,6 @@ fn the_frame_comes_out_of_the_machine_that_was_compared() {
         "the startup screen is not one flat colour"
     );
 
-    let png = video::png(&ran.machine);
+    let png = video::png(&frame);
     assert_eq!(&png[1..4], b"PNG", "and it encodes");
 }

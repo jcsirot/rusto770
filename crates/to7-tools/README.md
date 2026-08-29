@@ -331,6 +331,20 @@ The cycle the dumps were taken at is recorded by a one-line trace around a
 single `step`, placed **after** the dumps — that step executes an instruction,
 and an instruction can write to video RAM.
 
+### The picture is the `png` crate's job
+
+`to7-core` stops at palette indices and `video` writes the file. The encoder
+here was hand-written first — sixteen colours on a 320 x 200 grid is exactly
+PNG's colour type 3, and the subset needed is small — and then replaced by the
+`png` crate, which is the right call: **an emulator is complicated enough on
+its own**, and a file format that has nothing to do with a 6809 should not be
+sitting next to one.
+
+What is still tested here is the seam rather than the crate: a frame is
+encoded, decoded back with the palette left unexpanded, and both the indices
+and the sixteen RGB triples are checked. A frame encoded from the wrong buffer
+would otherwise be a perfectly valid PNG of the wrong picture.
+
 ### What it found
 
 | capture | cycle | bytes matching |

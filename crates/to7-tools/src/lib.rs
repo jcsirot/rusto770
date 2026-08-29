@@ -55,8 +55,8 @@
 //! A third question, same oracle, much cheaper than a trace: **do the sixteen
 //! kilobytes our machine computed equal the sixteen kilobytes MAME computed,
 //! at the same cycle?** [`video`] captures MAME's copy, compares ours against
-//! it, and renders the frame `to7-core` builds — [`png`] writes the file,
-//! because the picture belongs in the tool and not in the machine.
+//! it, and renders the frame `to7-core` builds — the `png` crate writes the
+//! file, because the picture belongs in the tool and not in the machine.
 //!
 //! Every byte of video RAM is downstream of the memory map, the page
 //! switching, the MC6846's port, both PIAs and every instruction that ran, so
@@ -93,7 +93,6 @@ pub mod corpus;
 pub mod coverage;
 pub mod harvest;
 pub mod layout;
-pub mod png;
 pub mod rng;
 pub mod romset;
 pub mod run;
