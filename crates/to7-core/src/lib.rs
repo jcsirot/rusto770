@@ -22,8 +22,9 @@
 //! # How far it goes
 //!
 //! The memory map, the video window's two pages and the part of the MC6846
-//! that selects between them; both PIAs and their interrupt lines; and the
-//! screen those two pages describe. No timer, no gate array, no sound — and
+//! that selects between them; both PIAs and their interrupt lines; the screen
+//! those two pages describe; and the cartridge slot, banks and all — see
+//! [`cartridge`]. No timer, no gate array, no sound — and
 //! nothing counts cycles but the CPU, because nothing else moves yet. A
 //! [`Frame`] is computed on demand rather than scanned out by a beam: see
 //! [`video`].
@@ -33,12 +34,14 @@
 //! answer differs from MAME's — which names the next thing to build instead of
 //! guessing at it.
 
+pub mod cartridge;
 pub mod machine;
 pub mod mc6846;
 pub mod pia;
 pub mod regions;
 pub mod video;
 
+pub use cartridge::{Cartridge, CartridgeError};
 pub use machine::{MC6846_ROM_LEN, MONITOR_LEN, Machine};
 pub use mc6846::Mc6846;
 pub use pia::Pia;

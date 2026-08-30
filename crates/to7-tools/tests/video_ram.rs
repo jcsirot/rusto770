@@ -24,6 +24,7 @@
 
 use std::path::{Path, PathBuf};
 
+use to7_tools::config::{Configuration, Fingerprint};
 use to7_tools::{boot, romset, video};
 
 /// The repository root, from this crate's manifest.
@@ -34,11 +35,39 @@ fn root() -> PathBuf {
         .expect("the workspace root is two levels up from this crate")
 }
 
-/// Every byte of video RAM agrees with MAME's, at the cycle MAME recorded.
+/// The empty slot: the screen milestone 3 measured.
 #[test]
 fn our_video_ram_matches_the_capture_byte_for_byte() {
+    // Its dumps are in `work` itself, where every capture taken before there
+    // was anything to put in the slot went.
+    matches_the_capture(&Configuration::empty());
+}
+
+/// BASIC 1.0 in the slot: a different screen, from a capture of its own.
+///
+/// The cartridge image is not redistributable, so this skips without it —
+/// like the ROMs, and for the same reason.
+#[test]
+fn our_video_ram_matches_the_basic_capture_byte_for_byte() {
+    let image = root().join("roms/basic.m7");
+    if !image.exists() {
+        eprintln!(
+            "skipped: no cartridge image at {} — see roms/README.md",
+            image.display()
+        );
+        return;
+    }
+    let configuration =
+        Configuration::from_cartridge(Some(&image)).expect("the image is present and legal");
+    matches_the_capture(&configuration);
+}
+
+/// Every byte of video RAM agrees with MAME's, at the cycle MAME recorded.
+fn matches_the_capture(configuration: &Configuration) {
     let romset_path = root().join("roms/to770.zip");
-    let dumps = root().join("work");
+    // A configuration's dumps live apart from another's, and the sidecar
+    // beside them is what refuses a mixed pair.
+    let dumps = video::dumps_dir(&root().join("work"), configuration);
 
     let mut missing: Vec<String> = Vec::new();
     if !romset_path.exists() {
@@ -50,9 +79,10 @@ fn our_video_ram_matches_the_capture_byte_for_byte() {
     for artefact in video::artefacts(&dumps) {
         if !artefact.exists() {
             missing.push(format!(
-                "  {} : MAME's video RAM — `cargo run -p to7-tools -- video-script` \
-                 then work/run-video.sh",
-                artefact.display()
+                "  {} : MAME's video RAM for the {} configuration — \
+                 `cargo run -p to7-tools -- video-script` then the runner it names",
+                artefact.display(),
+                configuration.name()
             ));
         }
     }
@@ -65,8 +95,14 @@ fn our_video_ram_matches_the_capture_byte_for_byte() {
     }
 
     let roms = romset::load(&romset_path).expect("the romset is present");
+    Fingerprint::check(
+        &dumps,
+        &Fingerprint::sidecar_in(&dumps, video::CAPTURE_STEM),
+        configuration,
+    )
+    .expect("these dumps were taken from this configuration");
     let capture = video::read_capture(&dumps).expect("the dumps are present");
-    let ran = video::run_to_cycle(&roms, capture.cycle);
+    let ran = video::run_to_cycle(&roms, configuration.cartridge(), capture.cycle);
 
     // Landing on the cycle rather than past it is itself a check: an
     // instruction is indivisible, so a machine that agreed all the way has an
@@ -115,7 +151,7 @@ fn the_frame_comes_out_of_the_machine_that_was_compared() {
     let roms = romset::load(&romset_path).expect("the romset is present");
     // Far enough in that the monitor has drawn its startup screen: video RAM
     // settles well before this, and the boot capture reaches it.
-    let ran = video::run_to_cycle(&roms, boot::BOOT_CAPTURE_END_CYCLE);
+    let ran = video::run_to_cycle(&roms, None, boot::BOOT_CAPTURE_END_CYCLE);
     let frame = ran.machine.frame();
 
     assert_eq!(frame.pixels().len(), to7_core::WIDTH * to7_core::HEIGHT);

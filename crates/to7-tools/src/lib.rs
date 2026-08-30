@@ -63,6 +63,17 @@
 //! sixteen kilobytes check a stretch of execution that would cost hundreds of
 //! megabytes of trace to walk line by line.
 //!
+//! # A measurement belongs to a machine
+//!
+//! Since the cartridge slot has something to put in it, none of the three
+//! questions above has a single answer: the monitor hands over to the
+//! cartridge, so a boot with BASIC in the slot is a different program from a
+//! boot without it. [`config`] is what keeps the two apart — each
+//! configuration's captures are named and stored apart, each carries a sidecar
+//! saying which image produced it, and a comparison whose capture came from
+//! another machine is refused rather than scored. `boot::RECORDS` holds one
+//! set of numbers per configuration, and nothing computes one from another.
+//!
 //! # What the sweep covers, and the gap that is a decision
 //!
 //! Every opcode **whose `PC` continues linearly**, and only those. Every
@@ -89,6 +100,7 @@ pub mod boot;
 pub mod case;
 pub mod catalog;
 pub mod compare;
+pub mod config;
 pub mod corpus;
 pub mod coverage;
 pub mod harvest;
