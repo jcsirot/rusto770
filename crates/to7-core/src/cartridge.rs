@@ -66,7 +66,6 @@
 //! across four banks and not one — which is why the read-triggered switch has
 //! to be there even though `basic.m7` has a single bank and would never
 //! notice.
-//!
 
 use core::fmt;
 
