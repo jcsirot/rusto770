@@ -19,10 +19,31 @@ cargo test --all                              # 574 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
+cargo doc --no-deps                           # must be warning-free too
 ```
 
-Run all four before declaring a change done. The last one is the one people
-forget: `m6809` is `no_std` and it stays that way.
+Run all five before declaring a change done. Two of them are the ones people
+forget.
+
+`cargo check -p m6809 --no-default-features`: `m6809` is `no_std` and it stays
+that way.
+
+`cargo doc --no-deps`: **the other four do not check doc comments**, and this
+codebase puts its reasoning in them. It catches what nothing else does — an
+intra-doc link left dangling by a refactor that moved the item it named, and a
+link into a private item, which resolves for a maintainer reading the source
+and not for anyone reading the docs. Both happened; both were invisible to the
+other four.
+
+Two things about it are worth knowing before it wastes an afternoon.
+**rustdoc's freshness tracking is weaker than rustc's**, so it will happily
+reuse a stale `.rmeta` for a path dependency and report errors against an API
+that no longer exists — an unresolved import of an item that is plainly
+exported, or a struct field on what it insists is a `u8`. If `cargo doc`
+disagrees with `cargo check` about what a crate contains, believe `cargo check`
+and run `cargo clean -p <the dependency>` first. And a warning can hide behind
+an up-to-date crate, so a run that looks clean after an edit may only be a run
+that did nothing: clean the crate before trusting a clean sheet.
 
 ## Invariants — do not break these without discussing it first
 

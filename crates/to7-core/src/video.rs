@@ -129,8 +129,8 @@ const GAMMA: f64 = 1.0 / 2.8;
 ///
 /// The formula is MAME's, not a table typed from one: `thom_configure_palette`
 /// computes `255 * (v / 15) ^ gamma` per component and truncates, which is
-/// what [`level`] does. Keeping the arithmetic means the twelve-bit entries
-/// above stay the thing that was transcribed.
+/// what this reproduces component by component. Keeping the arithmetic means
+/// the twelve-bit entries above stay the thing that was transcribed.
 #[must_use]
 pub fn palette() -> [[u8; 3]; 16] {
     let mut rgb = [[0u8; 3]; 16];
