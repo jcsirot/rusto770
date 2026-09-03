@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 542 tests today, all must pass
+cargo test --all                              # 574 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -56,6 +56,15 @@ program, so the empty slot's numbers and BASIC's are separate records in
 beside every capture naming the image it came from; a comparison whose two
 halves disagree is refused with a message, never scored. Do not merge the two,
 and do not raise one from a run of the other.
+
+**Nothing steps the CPU without ticking the machine.** `to7-core::System`
+owns both and exposes one `step`; the CPU is reachable only by shared
+reference, so a caller can read it and cannot advance it. A tool that needs to
+interpose on the bus implements `Clocked` on its wrapper and passes the cycles
+through — `to7-tools`' `Watched` is the example. Do not add a second path that
+drives `Cpu::step` against a `Machine` directly: an interface with a
+synchronisation step to remember is one that will be forgotten, which is the
+same argument `bus.rs` makes about the interrupt lines.
 
 **`to7-core` renders to palette indices and stops there.** A frame is 320 x
 200 indices plus the border's, computed from video RAM on demand — no beam, no
@@ -223,8 +232,17 @@ tests are the only safety net. Treat them accordingly.
   split between instruction and wake-up is worth revisiting against a trace.
 
 - Whether cycle accuracy needs to go finer than instruction-level is not
-  settled. `step()` returning one `Step` per call keeps both options open; do
-  not add anything that closes one off.
+  settled **for the CPU**. `step()` returning one `Step` per call keeps both
+  options open; do not add anything that closes one off.
+
+  **For the machine it now has an answer**: instruction-level catch-up.
+  `System::step` runs the instruction and then advances every peripheral by
+  what it cost — no event queue, nothing sub-instruction. See
+  `to7-core/src/clock.rs`, which also writes down what that approximates: a
+  peripheral moves in one lump at the boundary, so an instruction reading the
+  beam counter sees where the beam was when it started. Answering it this way
+  for the machine does not answer it for the CPU, and the two must not be
+  merged.
 
   The other half of that question **is** settled. `step()` used to return a
   bare cycle count, and whether it should also say *what* the step did was

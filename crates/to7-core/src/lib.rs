@@ -21,13 +21,23 @@
 //!
 //! # How far it goes
 //!
-//! The memory map, the video window's two pages and the part of the MC6846
-//! that selects between them; both PIAs and their interrupt lines; the screen
-//! those two pages describe; and the cartridge slot, banks and all — see
-//! [`cartridge`]. No timer, no gate array, no sound — and
-//! nothing counts cycles but the CPU, because nothing else moves yet. A
-//! [`Frame`] is computed on demand rather than scanned out by a beam: see
-//! [`video`].
+//! The memory map, the video window's two pages and the MC6846 — port, timer
+//! and all; both PIAs and their interrupt lines; the screen those two pages
+//! describe; the cartridge slot, banks and all, see [`cartridge`]; and **a
+//! clock**. No sound, no keyboard, no light pen.
+//!
+//! # The clock, and the one `step`
+//!
+//! Three things now move with time: the beam, the 50 Hz signal it puts on the
+//! system PIA's `CA1`, and the MC6846's timer. They advance by catch-up at
+//! instruction boundaries, and the thing that advances them is [`System`],
+//! which owns the CPU as well as the machine so that neither can run without
+//! the other. See [`clock`] for the model and what it approximates, and
+//! [`frame`] for the geometry it is built on.
+//!
+//! A [`Frame`] is still computed on demand rather than scanned out by that
+//! beam: nothing in the boot waits for the screen, and the beam counter the
+//! gate array reports is a position, not a picture. See [`video`].
 //!
 //! The gaps are not hidden. Reads of an unbuilt peripheral return zero, and
 //! `crates/to7-tools`'s boot comparator stops at the first place where that
@@ -35,6 +45,8 @@
 //! guessing at it.
 
 pub mod cartridge;
+pub mod clock;
+pub mod frame;
 pub mod machine;
 pub mod mc6846;
 pub mod pia;
@@ -42,6 +54,8 @@ pub mod regions;
 pub mod video;
 
 pub use cartridge::{Cartridge, CartridgeError};
+pub use clock::{Clocked, System};
+pub use frame::Timing;
 pub use machine::{MC6846_ROM_LEN, MONITOR_LEN, Machine};
 pub use mc6846::Mc6846;
 pub use pia::Pia;

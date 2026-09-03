@@ -693,7 +693,9 @@ fn run_video(
 /// and the border, so a disagreement here explains a disagreement in the
 /// pages, and agreement says the two machines are looking at the same screen.
 fn report_the_mc6846(machine: &to7_core::Machine, theirs: &[u8]) {
-    let ours: Vec<u8> = (0..8).map(|reg| machine.mc6846().read(reg)).collect();
+    // `peek`, not `read`: MAME's debugger dumps with side effects disabled,
+    // and reading this chip's counter can acknowledge its timer.
+    let ours: Vec<u8> = (0..8).map(|reg| machine.mc6846().peek(reg)).collect();
     if ours == theirs {
         println!("the MC6846's eight registers agree, the port among them");
         return;

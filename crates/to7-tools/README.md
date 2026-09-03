@@ -282,16 +282,25 @@ written. With a zeroed memory the score is **4**.
 Milestones 0 and 1 were measured against a capture ending at 512 006 cycles,
 milestone 2 against one ending at 1 280 008. Past that the record is kept as a
 high-water mark in cycles rather than as a count of instructions, because a
-capture is now a window: **verified from reset through cycle 1 536 009**, the
-first window having carried it 64 153 instructions further with nothing to
-report.
+capture is now a window: **verified from reset through cycle 1 536 009** with an empty
+slot, the first window having carried it 64 153 instructions further with
+nothing to report, and through **2 201 007** with BASIC 1.0 in it.
 
 From milestone 2 on, the score says how much of MAME's trace was captured
 rather than how far the emulator gets: the two traces agree for the whole
 capture, which ends inside a delay loop at `$F1C3` with 262 iterations still to
-run. What the monitor does after that, nobody here has seen. The next wall will
-be something that *needs* an interrupt — the 50 Hz video signal on the system
-PIA's `CA1` is the obvious candidate, and nothing enables it in the boot.
+run.
+
+Milestone 5 asked what came after that, and the answer is *more of the same*.
+A window of the BASIC configuration running well past the menu — cycles
+1 177 007 to **2 201 007**, 256 611 instructions — diverges nowhere, and
+instrumenting our side over the same stretch says why: the monitor never reads
+the beam counters, never arms the MC6846's timer, and writes the system PIA's
+`CRA` once with `CA1`'s interrupt bit clear. It is scanning the keyboard
+inside a software delay loop, with `F` and `I` masked. **The next wall is the
+keyboard**, not an interrupt — which is also why the clock was built before it,
+while the comparison still works at full strength: injecting a keypress means
+injecting it at MAME's cycle, and every trace after that costs more to trust.
 
 ## The video RAM comparison
 

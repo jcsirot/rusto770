@@ -30,10 +30,10 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use m6809::{Cpu, StepKind, Trap};
+use m6809::{StepKind, Trap};
 use to7_core::video::Frame;
 use to7_core::video::{BYTES_PER_LINE, PAGE_LEN, SCANNED_PER_PAGE};
-use to7_core::{Cartridge, Machine};
+use to7_core::{Cartridge, Machine, System};
 
 use crate::boot::{Gtime, MAME_RESET_CHARGE};
 use crate::config::Configuration;
@@ -269,10 +269,9 @@ pub struct Ran {
     pub idle_cycles: u64,
 }
 
-/// A machine and the CPU on it, mid-run.
+/// A machine mid-run, CPU and peripherals together.
 struct Running {
-    cpu: Cpu,
-    machine: Machine,
+    system: System<Machine>,
     instructions: usize,
     idle_cycles: u64,
     trap: Option<Trap>,
@@ -280,12 +279,9 @@ struct Running {
 
 impl Running {
     fn new(roms: &Roms, cartridge: Option<Cartridge>) -> Self {
-        let mut machine = Machine::with_cartridge(&roms.monitor, &roms.mc6846, cartridge);
-        let mut cpu = Cpu::new();
-        cpu.reset(&mut machine);
+        let machine = Machine::with_cartridge(&roms.monitor, &roms.mc6846, cartridge);
         Self {
-            cpu,
-            machine,
+            system: System::new(machine),
             instructions: 0,
             idle_cycles: 0,
             trap: None,
@@ -297,7 +293,7 @@ impl Running {
     /// MAME charges the reset sequence and `Cpu::reset` charges nothing, so
     /// the two clocks are offset by [`MAME_RESET_CHARGE`] for ever.
     const fn cycles(&self) -> u64 {
-        self.cpu.cycles + MAME_RESET_CHARGE
+        self.system.cpu().cycles + MAME_RESET_CHARGE
     }
 
     /// Runs until the clock reaches `target`, or until the CPU traps.
@@ -308,7 +304,7 @@ impl Running {
     /// agree, it is the same boundary.
     fn advance_to(&mut self, target: u64) {
         while self.trap.is_none() && self.cycles() < target {
-            match self.cpu.step(&mut self.machine) {
+            match self.system.step() {
                 Ok(step) => {
                     if step.kind == StepKind::Instruction {
                         self.instructions += 1;
@@ -332,7 +328,7 @@ pub fn run_to_cycle(roms: &Roms, cartridge: Option<Cartridge>, target: u64) -> R
         instructions: running.instructions,
         trap: running.trap,
         idle_cycles: running.idle_cycles,
-        machine: running.machine,
+        machine: running.system.into_parts().1,
     }
 }
 
@@ -369,14 +365,14 @@ const RAM_AT_POWER_ON: u8 = 0xFF;
 #[must_use]
 pub fn settle(roms: &Roms, cartridge: Option<Cartridge>, until: u64, every: u64) -> Settled {
     let mut running = Running::new(roms, cartridge);
-    let mut previous = running.machine.video_ram().to_vec();
+    let mut previous = running.system.bus().video_ram().to_vec();
     let mut samples = Vec::new();
     let mut last_change = None;
 
     let mut mark = every;
     while mark <= until {
         running.advance_to(mark);
-        let now = running.machine.video_ram();
+        let now = running.system.bus().video_ram();
 
         let changed = now
             .iter()

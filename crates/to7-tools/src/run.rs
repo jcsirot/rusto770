@@ -20,7 +20,8 @@
 
 use std::ops::RangeInclusive;
 
-use m6809::{Bus, Cpu, StepKind, Trap};
+use m6809::{Bus, StepKind, Trap};
+use to7_core::{Clocked, System};
 
 use crate::trace::TraceLine;
 
@@ -38,8 +39,9 @@ pub const PERIPHERALS: RangeInclusive<u16> = 0xE7C0..=0xE7FF;
 /// divergences that are not at the address they happen at: the monitor flips a
 /// bank bit and the read that comes back wrong is several instructions later.
 ///
-/// The three interrupt lines are delegated untouched. A wrapper that swallowed
-/// them would be a trap set for the milestone that raises one.
+/// The three interrupt lines are delegated untouched, and so is the clock: a
+/// wrapper that swallowed either would be a trap set for the milestone that
+/// uses it. The milestone that raises an interrupt is this one.
 #[derive(Debug)]
 pub struct Watched<B> {
     inner: B,
@@ -99,6 +101,14 @@ impl<B: Bus> Bus for Watched<B> {
     }
 }
 
+impl<B: Clocked> Clocked for Watched<B> {
+    /// Straight through. Watching a bus must not change what it is told about
+    /// the clock.
+    fn tick(&mut self, cycles: u32) {
+        self.inner.tick(cycles);
+    }
+}
+
 /// How many steps in a row may fetch nothing before the run is called stuck.
 ///
 /// A `CWAI` or a `SYNC` waits for an interrupt line, and a machine with no
@@ -113,20 +123,23 @@ const STALL_LIMIT: usize = 1_000_000;
 /// runs out. Ask [`Trace::trap`] and [`Trace::stalled`] afterwards to find out
 /// which.
 #[derive(Debug)]
-pub struct Trace<'a, B: Bus> {
-    cpu: &'a mut Cpu,
-    bus: &'a mut Watched<B>,
+pub struct Trace<'a, B: Bus + Clocked> {
+    system: &'a mut System<Watched<B>>,
     remaining: usize,
     trap: Option<Trap>,
     stalled: bool,
 }
 
-impl<'a, B: Bus> Trace<'a, B> {
-    /// Traces at most `limit` instructions from wherever the CPU currently is.
-    pub fn new(cpu: &'a mut Cpu, bus: &'a mut Watched<B>, limit: usize) -> Self {
+impl<'a, B: Bus + Clocked> Trace<'a, B> {
+    /// Traces at most `limit` instructions from wherever the machine currently
+    /// is.
+    ///
+    /// It takes a [`System`] and not a CPU and a bus, because a trace of a
+    /// machine whose peripherals never advanced would be a trace of a
+    /// different machine.
+    pub fn new(system: &'a mut System<Watched<B>>, limit: usize) -> Self {
         Self {
-            cpu,
-            bus,
+            system,
             remaining: limit,
             trap: None,
             stalled: false,
@@ -147,7 +160,7 @@ impl<'a, B: Bus> Trace<'a, B> {
     }
 }
 
-impl<B: Bus> Iterator for Trace<'_, B> {
+impl<B: Bus + Clocked> Iterator for Trace<'_, B> {
     type Item = TraceLine;
 
     fn next(&mut self) -> Option<TraceLine> {
@@ -160,32 +173,33 @@ impl<B: Bus> Iterator for Trace<'_, B> {
             // MAME's line records. Interrupt and idle steps fall through, so
             // whatever they cost lands in the *next* line's cycle delta —
             // again like MAME.
+            let cpu = self.system.cpu();
             let mut line = TraceLine {
-                cycles: self.cpu.cycles,
-                pc: self.cpu.pc,
-                a: self.cpu.a,
-                b: self.cpu.b,
-                x: self.cpu.x,
-                y: self.cpu.y,
-                u: self.cpu.u,
-                s: self.cpu.s,
-                dp: self.cpu.dp,
-                cc: self.cpu.cc.0,
+                cycles: cpu.cycles,
+                pc: cpu.pc,
+                a: cpu.a,
+                b: cpu.b,
+                x: cpu.x,
+                y: cpu.y,
+                u: cpu.u,
+                s: cpu.s,
+                dp: cpu.dp,
+                cc: cpu.cc.0,
                 scratch: Vec::new(),
                 disassembly: String::new(),
                 read: None,
                 peripheral: None,
             };
 
-            self.bus.take();
-            match self.cpu.step(self.bus) {
+            self.system.bus_mut().take();
+            match self.system.step() {
                 Err(trap) => {
                     self.trap = Some(trap);
                     self.remaining = 0;
                     return None;
                 }
                 Ok(step) if step.kind == StepKind::Instruction => {
-                    (line.read, line.peripheral) = self.bus.take();
+                    (line.read, line.peripheral) = self.system.bus_mut().take();
                     self.remaining -= 1;
                     return Some(line);
                 }
@@ -202,15 +216,20 @@ impl<B: Bus> Iterator for Trace<'_, B> {
 
 #[cfg(test)]
 mod tests {
-    use m6809::FlatBus;
+    use m6809::{Cpu, FlatBus};
 
     use super::*;
 
     /// A flat memory with an `IRQ` line a test can hold down.
+    ///
+    /// It counts the cycles it is ticked with, which is not what these tests
+    /// are about — but a bus that did not implement [`Clocked`] could not be
+    /// put in a [`System`] at all, and that is the point of the trait.
     #[derive(Debug)]
     struct Wired {
         mem: FlatBus,
         irq: bool,
+        ticked: u64,
     }
 
     impl Bus for Wired {
@@ -227,6 +246,12 @@ mod tests {
         }
     }
 
+    impl Clocked for Wired {
+        fn tick(&mut self, cycles: u32) {
+            self.ticked += u64::from(cycles);
+        }
+    }
+
     /// The desynchronisation this whole module is shaped around: MAME emits no
     /// line for a vector fetch, so neither may we — and what it cost has to
     /// show up in the next line's cycle delta instead.
@@ -236,7 +261,11 @@ mod tests {
         mem.load(0x1000, &[0x12]); // NOP, at a PC the interrupt never lets run
         mem.load(0x2000, &[0x12]); // NOP, the handler's first instruction
         mem.load(0xFFF8, &[0x20, 0x00]); // the IRQ vector
-        let mut bus = Watched::new(Wired { mem, irq: true });
+        let bus = Watched::new(Wired {
+            mem,
+            irq: true,
+            ticked: 0,
+        });
 
         let mut cpu = Cpu::new();
         cpu.pc = 0x1000;
@@ -244,8 +273,9 @@ mod tests {
         // vectors and the interrupt would fetch the bytes it just pushed.
         cpu.s = 0x4000;
         cpu.cc.clear(m6809::Ccr::I);
+        let mut system = System::with_cpu(cpu, bus);
 
-        let lines: Vec<TraceLine> = Trace::new(&mut cpu, &mut bus, 1).collect();
+        let lines: Vec<TraceLine> = Trace::new(&mut system, 1).collect();
 
         assert_eq!(lines.len(), 1, "one instruction ran, so one line");
         assert_eq!(lines[0].pc, 0x2000, "the handler's first instruction");
@@ -262,15 +292,47 @@ mod tests {
     fn a_sync_nothing_can_wake_ends_the_run_instead_of_spinning() {
         let mut mem = FlatBus::new();
         mem.load(0x1000, &[0x13]); // SYNC
-        let mut bus = Watched::new(Wired { mem, irq: false });
+        let bus = Watched::new(Wired {
+            mem,
+            irq: false,
+            ticked: 0,
+        });
 
         let mut cpu = Cpu::new();
         cpu.pc = 0x1000;
+        let mut system = System::with_cpu(cpu, bus);
 
-        let mut trace = Trace::new(&mut cpu, &mut bus, 100);
+        let mut trace = Trace::new(&mut system, 100);
         assert_eq!(trace.next().map(|l| l.pc), Some(0x1000), "the SYNC itself");
         assert!(trace.next().is_none(), "and then nothing wakes it");
         assert!(trace.stalled());
         assert!(trace.trap().is_none(), "stalling is not trapping");
+    }
+
+    /// Even the steps that emit no line advance the machine. A `SYNC` burning
+    /// wait cycles must still be handing them to the peripherals, or a program
+    /// waiting for a timer would wait for ever.
+    #[test]
+    fn the_steps_that_emit_no_line_still_tick_the_machine() {
+        let mut mem = FlatBus::new();
+        mem.load(0x1000, &[0x13]); // SYNC
+        let bus = Watched::new(Wired {
+            mem,
+            irq: false,
+            ticked: 0,
+        });
+
+        let mut cpu = Cpu::new();
+        cpu.pc = 0x1000;
+        let mut system = System::with_cpu(cpu, bus);
+        Trace::new(&mut system, 100).for_each(drop);
+
+        let (cpu, bus) = system.into_parts();
+        assert_eq!(
+            bus.into_inner().ticked,
+            cpu.cycles,
+            "every cycle the CPU charged reached the machine, wait cycles and \
+             all"
+        );
     }
 }

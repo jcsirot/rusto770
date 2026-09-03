@@ -101,9 +101,20 @@ counters, never arms the MC6846's timer, and writes the system PIA's `CRA`
 exactly once — with `CA1`'s interrupt bit clear, and `F` and `I` masked
 throughout. It is scanning the keyboard, and waiting.
 
-Still absent, and deliberately: the MC6846's timer, the video gate array, sound,
-the keyboard, and the 50 Hz signal on the system PIA's `CA1`. The next wall
-will be something that needs one of them.
+**And now the machine has a clock.** Three things move with time: the beam,
+the 50 Hz signal it puts on the system PIA's `CA1` — 19 968 cycles a frame,
+so 50.08 Hz — and the MC6846's timer, which counts, reloads and raises `IRQ`.
+They advance by catch-up at instruction boundaries, driven by a single `step`
+on a `System` that owns the CPU as well as the machine, so that nothing can
+advance one without the other.
+
+No interrupt fires during the boot even so. The frame signal arrives and the
+PIA latches it — `CRA` reads `$BC`, flag and all — but the monitor never
+enables it and never looks.
+
+Still absent, and deliberately: sound, the light pen, the extension I/O — and
+the keyboard, which is what the monitor is waiting for and therefore what comes
+next.
 
 | Component | Status |
 |---|---|
@@ -118,14 +129,15 @@ will be something that needs one of them.
 | Windowed capture | ✅ save-state anchored, alignment asserted, gaps refused |
 | TO7/70 memory map | ✅ cartridge window, RAM banks, the two video pages |
 | Cartridge slot | ✅ `.m7` images, 1 to 4 banks, both bank selects |
-| MC6846 | 🚧 the parallel port; timer deferred |
+| MC6846 | ✅ the parallel port and the timer; four comparison modes unimplemented, as in MAME |
 | System and game PIAs | ✅ MC6821, both instances, `FIRQ`/`IRQ` wired |
+| Peripheral clock | ✅ instruction-level catch-up, one `step` on `System` |
 | Disassembler | ⬜ |
 | Video RAM vs MAME | ✅ 16 384 of 16 384 bytes, both pages, at cycle 2 048 011 — and again with BASIC 1.0 in the slot at 2 048 009 |
 | Video output | ✅ 320 x 200 frame, computed on demand; PNG in the tool |
-| Video timing | ⬜ the 50 Hz signal on the system PIA's `CA1`; nothing waits on it yet |
-| Video gate array | ⬜ `$E7E4-$E7E7`: beam position and lightpen |
-| Keyboard, cassette, sound | ⬜ next — the monitor is waiting on a keypress |
+| Video timing | ✅ 19 968 cycles a frame, both `INIT` edges, `CA1` and the `FIRQ` behind it |
+| Video gate array | ✅ `$E7E4-$E7E7`: beam position; light pen not plugged in |
+| Keyboard, cassette, sound | ⬜ next — the monitor is scanning the matrix and waiting |
 | Frontend | ⬜ |
 
 ## Layout

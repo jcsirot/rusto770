@@ -47,18 +47,23 @@
 //!
 //! # What is deliberately missing
 //!
-//! No timer, no gate array, no video output, no sound, no keyboard input, and
-//! nothing on the system PIA's `CA1` — which is where the 50 Hz video signal
-//! belongs, so the `FIRQ` a frame handler waits on cannot arrive yet. Reads of
+//! No sound, no keyboard input, no light pen and no extension I/O. Reads of
 //! what is not built return zero and writes are dropped. That is not an
 //! oversight to fix quietly: the boot comparator stops at the first
 //! divergence, so an unimplemented peripheral the monitor depends on
 //! announces itself with an address, and that address is what says what to
 //! build next.
+//!
+//! What used to be on that list and is not any more: the MC6846's timer, the
+//! gate array's beam counters at `$E7E4-$E7E7`, and the 50 Hz signal on the
+//! system PIA's `CA1`. All three arrive through [`Machine::tick`], which is
+//! the only thing on this machine that moves without the CPU asking.
 
 use m6809::Bus;
 
 use crate::cartridge::Cartridge;
+use crate::clock::Clocked;
+use crate::frame::Timing;
 use crate::mc6846::Mc6846;
 use crate::pia::{Pia, Pins, Reg};
 use crate::video::{self, Frame};
@@ -154,6 +159,9 @@ pub struct Machine {
     monitor: Box<[u8; MONITOR_LEN]>,
     mc6846_rom: Box<[u8; MC6846_ROM_LEN]>,
     mc6846: Mc6846,
+    /// Where the beam is. The only part of this machine that moves without
+    /// the CPU asking it to: see [`Machine::tick`].
+    timing: Timing,
     /// Keyboard, cassette, the RAM bank — and the `FIRQ` line.
     sys_pia: Pia,
     /// Joysticks and sound, neither of them connected to anything — and the
@@ -183,6 +191,7 @@ impl core::fmt::Debug for Machine {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Machine")
             .field("mc6846", &self.mc6846)
+            .field("timing", &self.timing)
             .field("sys_pia", &self.sys_pia)
             .field("game_pia", &self.game_pia)
             .field("video_page", &self.video_page)
@@ -218,6 +227,7 @@ impl Machine {
             monitor: Box::new(*monitor),
             mc6846_rom: Box::new(*mc6846_rom),
             mc6846: Mc6846::new(),
+            timing: Timing::new(),
             sys_pia: Pia::new(),
             game_pia: Pia::new(),
             video_page: 0,
@@ -251,14 +261,15 @@ impl Machine {
         &self.mc6846
     }
 
-    /// Drives the system PIA's `CA1`.
+    /// Where the beam is, for a test or a frontend that wants to ask.
     ///
-    /// On a real TO7/70 this is the 50 Hz video signal, and the monitor's
-    /// frame handler runs off the `FIRQ` it raises. **Nothing inside this
-    /// crate drives it**: video timing is a later milestone, and this is the
-    /// wire it will arrive on rather than a source of its own.
-    pub const fn set_video_sync(&mut self, level: bool) {
-        self.sys_pia.set_ca1(level);
+    /// There is no setter beside it. The 50 Hz signal used to arrive through
+    /// one — `set_video_sync`, a wire for the milestone that would drive it —
+    /// and now [`Machine::tick`] drives it from this clock. Two sources for
+    /// one line would be one too many.
+    #[must_use]
+    pub const fn timing(&self) -> &Timing {
+        &self.timing
     }
 
     /// What the keyboard matrix is driving onto the system PIA's port A.
@@ -326,13 +337,16 @@ impl Machine {
         match addr {
             0x0000..=0x3FFF => self.cartridge_byte(addr),
             0xE000..=0xE7BF => UNMAPPED,
-            0xE7C0..=0xE7C7 => self.mc6846.read(addr & 7),
+            0xE7C0..=0xE7C7 => self.mc6846.peek(addr & 7),
             0xE7C8..=0xE7CB => self
                 .sys_pia
                 .peek(REGISTERS[(addr & 3) as usize], self.sys_pins()),
             0xE7CC..=0xE7CF => self
                 .game_pia
                 .peek(REGISTERS[(addr & 3) as usize], IDLE_JOYSTICK),
+            // The gate array's four beam registers. The rest of the block is
+            // the extension's I/O, which is not built.
+            0xE7E4..=0xE7E7 => self.timing.position().gatearray(addr),
             0xE7D0..=0xE7FF => UNBUILT,
             0xE800..=0xEFFF => self.mc6846_rom[addr as usize - 0xE800],
             0xF000..=0xFFFF => self.monitor[addr as usize - 0xF000],
@@ -422,6 +436,9 @@ impl Bus for Machine {
                 self.cart_bank = (addr & 3) as u8;
                 byte
             }
+            // Reading the counter acknowledges the timer's flag, if a read of
+            // the status armed it.
+            0xE7C0..=0xE7C7 => self.mc6846.read(addr & 7),
             0xE7C8..=0xE7CB => {
                 let pins = self.sys_pins();
                 self.sys_pia.read(REGISTERS[(addr & 3) as usize], pins)
@@ -468,19 +485,41 @@ impl Bus for Machine {
         }
     }
 
-    /// The system PIA drives `FIRQ`, and the game PIA drives `IRQ`.
+    /// The system PIA drives `FIRQ`, and the game PIA and the MC6846 drive
+    /// `IRQ`.
     ///
     /// Not the other way round: MAME's `to7_base` feeds the system PIA's
     /// `IRQA` and `IRQB` into `mainfirq`, and the game PIA's into `mainirq`
-    /// alongside the MC6846's timer. Both lines are combinational — a level
-    /// the CPU samples between instructions — so there is nothing here to
-    /// advance and no clock to design.
+    /// alongside the MC6846's timer — `m_mc6846->irq().set("mainirq", ...)`.
+    /// Both lines are combinational: a level the CPU samples between
+    /// instructions, computed from the flags the chips hold. What advances the
+    /// chips is [`Machine::tick`], and it is the only thing that does.
     fn firq(&self) -> bool {
         self.sys_pia.irq()
     }
 
     fn irq(&self) -> bool {
-        self.game_pia.irq()
+        self.game_pia.irq() || self.mc6846.irq()
+    }
+}
+
+impl Clocked for Machine {
+    /// Advances the beam and the timer by an instruction's cycles.
+    ///
+    /// Two peripherals move, and the beam drives a third thing: `CA1` is
+    /// sampled after the advance and handed to the system PIA, which is where
+    /// the 50 Hz `FIRQ` comes from. The PIA's `CA1` is edge-triggered, so
+    /// passing the level every tick is enough — [`Pia::set_ca1`] sets its flag
+    /// on the transition and ignores a level that has not changed.
+    ///
+    /// An instruction is at most a couple of dozen cycles and the two edges
+    /// are 3015 and 12 776 cycles apart, so no tick can straddle both: every
+    /// edge is seen, at the boundary after it rather than at the cycle it
+    /// happened on. See [`crate::clock`].
+    fn tick(&mut self, cycles: u32) {
+        self.timing.advance(cycles);
+        self.sys_pia.set_ca1(self.timing.init_line());
+        self.mc6846.tick(cycles);
     }
 }
 
@@ -626,10 +665,34 @@ mod tests {
     #[test]
     fn the_unbuilt_peripherals_read_zero_and_swallow_writes() {
         let mut m = machine();
-        for addr in [0xE000, 0xE7BF, 0xE7D0, 0xE7E4, 0xE7FF] {
+        // $E7E4-$E7E7 is no longer in this list: the gate array's beam
+        // registers answer there now, and the rest of the block does not.
+        for addr in [0xE000, 0xE7BF, 0xE7D0, 0xE7E3, 0xE7E8, 0xE7FF] {
             m.write(addr, 0x42);
             assert_eq!(m.read(addr), UNMAPPED, "${addr:04X}");
         }
+    }
+
+    /// The gate array reports the beam, and the beam moves with the clock.
+    ///
+    /// The light pen is not plugged in, so a write to `$E7E4` — which is where
+    /// MAME latches `m_lightpen` — changes nothing, and the counter keeps
+    /// answering from the beam.
+    #[test]
+    fn the_gate_array_reports_the_beam_and_moves_with_the_clock() {
+        let mut m = machine();
+        m.tick(crate::frame::INIT_FALLS);
+        assert_eq!(m.read(0xE7E4), 0, "the top-left of the picture, high byte");
+        assert_eq!(m.read(0xE7E5), 0, "and its low byte");
+        assert_ne!(m.read(0xE7E7) & 0x80, 0, "INIT, in the active area");
+
+        m.tick(crate::frame::CYCLES_PER_LINE);
+        let count = (u16::from(m.read(0xE7E4)) << 8) | u16::from(m.read(0xE7E5));
+        assert_eq!(count, 320, "one line on");
+
+        m.write(0xE7E4, 0xFF);
+        let again = (u16::from(m.read(0xE7E4)) << 8) | u16::from(m.read(0xE7E5));
+        assert_eq!(again, 320, "the light pen is not plugged in");
     }
 
     /// Banked RAM answers, and answers from bank 0 until something selects
@@ -806,7 +869,9 @@ mod tests {
     fn the_system_pia_drives_firq_and_the_game_pia_drives_irq() {
         let mut m = machine();
         m.write(0xE7CA, 0x07); // CRA: data selected, rising edge, CA1 enabled
-        m.set_video_sync(true);
+        // The frame's rising edge, reached by running the clock rather than by
+        // driving the line: it is the wiring that is under test.
+        m.tick(crate::frame::INIT_RISES);
 
         assert!(m.firq(), "the system PIA is on FIRQ");
         assert!(!m.irq(), "and not on IRQ");
@@ -821,7 +886,7 @@ mod tests {
     fn peek_reads_a_pia_without_acknowledging_its_interrupt() {
         let mut m = machine();
         m.write(0xE7CA, 0x07);
-        m.set_video_sync(true);
+        m.tick(crate::frame::INIT_RISES);
         assert!(m.firq());
 
         assert_eq!(m.peek(0xE7C8), NO_KEY_PRESSED);

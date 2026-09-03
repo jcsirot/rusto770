@@ -129,7 +129,7 @@ fn matches_the_capture(configuration: &Configuration) {
     // disagreement here would explain a wrong screen that video RAM alone
     // cannot account for.
     if let Some(theirs) = &capture.mc6846 {
-        let ours: Vec<u8> = (0..8).map(|reg| ran.machine.mc6846().read(reg)).collect();
+        let ours: Vec<u8> = (0..8).map(|reg| ran.machine.mc6846().peek(reg)).collect();
         assert_eq!(&ours, theirs, "the MC6846's registers at the capture point");
     }
 }

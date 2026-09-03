@@ -20,7 +20,7 @@
 
 use std::path::Path;
 
-use m6809::{Cpu, Trap};
+use m6809::Trap;
 
 use crate::compare::{self, Outcome, WindowOutcome};
 use crate::config::{Configuration, Fingerprint};
@@ -208,19 +208,17 @@ pub fn compare_against(
     let reference = trace::parse(&text, 0)?;
 
     let roms = romset::load(romset)?;
-    let mut bus = Watched::new(to7_core::Machine::with_cartridge(
+    let mut system = to7_core::System::new(Watched::new(to7_core::Machine::with_cartridge(
         &roms.monitor,
         &roms.mc6846,
         configuration.cartridge(),
-    ));
-    let mut cpu = Cpu::new();
-    cpu.reset(&mut bus);
+    )));
 
     // Never more instructions than the reference can account for: our machine
     // may well be in a loop MAME never entered, and there is nothing to
     // compare past the end of the reference anyway.
     let limit = reference.len() + FIRST_UNTRACED;
-    let mut ours = Trace::new(&mut cpu, &mut bus, limit);
+    let mut ours = Trace::new(&mut system, limit);
     let outcome = compare::compare(ours.by_ref().skip(FIRST_UNTRACED), reference);
     let trap = ours.trap();
     let stalled = ours.stalled();
@@ -475,19 +473,17 @@ pub fn compare_window_against(
     let window = trace::parse(&text, 0)?;
 
     let roms = romset::load(romset)?;
-    let mut bus = Watched::new(to7_core::Machine::with_cartridge(
+    let mut system = to7_core::System::new(Watched::new(to7_core::Machine::with_cartridge(
         &roms.monitor,
         &roms.mc6846,
         configuration.cartridge(),
-    ));
-    let mut cpu = Cpu::new();
-    cpu.reset(&mut bus);
+    )));
 
     // Reaching the mark cannot take more instructions than it has cycles to
     // spare, because no 6809 instruction costs fewer than two — and then the
     // window's own length on top.
     let limit = (verified_through / 2) as usize + window.len() + FIRST_UNTRACED;
-    let mut ours = Trace::new(&mut cpu, &mut bus, limit);
+    let mut ours = Trace::new(&mut system, limit);
     let compared = compare::compare_window(
         ours.by_ref().skip(FIRST_UNTRACED),
         window,
