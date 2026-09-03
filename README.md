@@ -94,6 +94,13 @@ Nobody has pressed `1` yet, so BASIC has not started: the monitor is going
 round its key-scan delay loops at `$F1C3` and `$FBC1`, waiting for a keyboard
 that does not exist yet. Nothing is stalled and nothing is waiting on a clock.
 
+A window taken **past the menu** says so with evidence rather than by
+inspection: 256 611 further instructions, cycles 1 177 007 to **2 201 007**,
+nothing diverging. Over that whole stretch the monitor never reads the beam
+counters, never arms the MC6846's timer, and writes the system PIA's `CRA`
+exactly once — with `CA1`'s interrupt bit clear, and `F` and `I` masked
+throughout. It is scanning the keyboard, and waiting.
+
 Still absent, and deliberately: the MC6846's timer, the video gate array, sound,
 the keyboard, and the 50 Hz signal on the system PIA's `CA1`. The next wall
 will be something that needs one of them.
@@ -107,7 +114,7 @@ will be something that needs one of them.
 | Interrupts | ✅ `SWI`/`RTI`, `NMI`/`FIRQ`/`IRQ`, `CWAI`/`SYNC` wake-up |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
 | MAME-harvested corpus | ✅ 7072 cases, 221 linear opcodes, replayed on every run; branches and control flow deferred |
-| Boot trace comparator | ✅ verified from reset through cycle 1 536 009 empty, 1 280 006 with BASIC, no divergence left |
+| Boot trace comparator | ✅ verified from reset through cycle 1 536 009 empty, 2 201 007 with BASIC, no divergence left |
 | Windowed capture | ✅ save-state anchored, alignment asserted, gaps refused |
 | TO7/70 memory map | ✅ cartridge window, RAM banks, the two video pages |
 | Cartridge slot | ✅ `.m7` images, 1 to 4 banks, both bank selects |

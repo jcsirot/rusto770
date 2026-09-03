@@ -143,9 +143,23 @@ pub const BOOT_CAPTURE_END_CYCLE: u64 = 1_280_008;
 /// from the other.
 ///
 /// Milestone 4: **311 963 instructions**, the whole capture, nothing
-/// diverging. No window has been taken of this configuration yet, so the mark
-/// is where the capture from reset ends and not past it.
-pub const BASIC_VERIFIED_THROUGH_CYCLE: u64 = 1_280_006;
+/// diverging.
+///
+/// Milestone 5 took the first window of this configuration — 256 611
+/// instructions from cycle 1 177 007, still nothing diverging — and it was
+/// taken to answer a question rather than to raise a number: **what does the
+/// monitor wait on once the menu is up?** It runs past the menu, which is
+/// drawn by cycle 2 048 009, and the answer is *nothing observable*. The
+/// monitor never reads the beam counters at `$E7E4-$E7E7`, never arms the
+/// timer at `$E7C5-$E7C7`, writes `CRA` exactly once — `$3C`, with `CA1`'s
+/// interrupt bit clear — and spends the window scanning the keyboard through
+/// the system PIA inside a software delay loop, with `F` and `I` both masked.
+///
+/// | | how | through |
+/// |---|---|---|
+/// | milestone 4 | a capture from reset, 311 963 instructions | 1 280 006 |
+/// | first window | 256 611 instructions from a save state | **2 201 007** |
+pub const BASIC_VERIFIED_THROUGH_CYCLE: u64 = 2_201_007;
 /// Where the BASIC capture from reset ends.
 pub const BASIC_CAPTURE_END_CYCLE: u64 = 1_280_006;
 /// How many instructions of the BASIC boot agreed.
