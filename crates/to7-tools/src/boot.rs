@@ -44,8 +44,8 @@ pub const DEFAULT_GTIME: Gtime = 500;
 
 /// What MAME's cycle counter reads when ours reads zero.
 ///
-/// MAME charges the reset sequence and [`Cpu::reset`] charges nothing, so the
-/// two counters are offset by this for ever. Deltas are what the comparison
+/// MAME charges the reset sequence and [`m6809::Cpu::reset`] charges nothing,
+/// so the two counters are offset by this for ever. Deltas are what the comparison
 /// uses, which is why the offset went unnoticed for three milestones; a window
 /// needs it, because a window has to say *where* it sits.
 ///
