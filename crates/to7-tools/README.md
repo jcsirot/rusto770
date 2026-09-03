@@ -368,6 +368,23 @@ every time rather than overshooting it, which is its own check: an instruction
 is indivisible, so an instruction boundary of ours falls where MAME's debugger
 stopped only if the two agree about every instruction before it.
 
+Milestone 5 added a fourth dump to the same script — `$E7E4-$E7E7`, the gate
+array's **beam position** — because it is the one thing in the machine that
+moves without the CPU touching it, and therefore the only external check there
+is on the frame clock's *phase*. The geometry can be tested against arithmetic;
+where the beam is at a given cycle can only be asked of the oracle. It found a
+constant one-cycle difference between the two frame clocks, at three points in
+two configurations, which `to7_core::frame::MAME_PHASE` now carries; with it
+applied all four registers agree exactly.
+
+Two things make that comparison less obvious than it looks. The count is
+`line * 320 + column * 8` with 64 columns to a line, so it **falls** by 184 at
+every line boundary, and it runs past 100 000 while the chip reports sixteen
+bits — so the two counts cannot be subtracted, and a difference of one cycle
+can read as 53 768 pixels. The tool therefore asks the question that has an
+answer: how far would our clock have to move for all four registers to read
+what MAME's read?
+
 This is not the same claim as the high-water mark. `boot::VERIFIED_THROUGH_CYCLE`
 means every instruction was compared one by one; this means the *end state* of
 video RAM agrees after a stretch nobody walked. Cheaper, wider, weaker — and

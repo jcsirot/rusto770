@@ -160,7 +160,9 @@ pub struct Machine {
     mc6846_rom: Box<[u8; MC6846_ROM_LEN]>,
     mc6846: Mc6846,
     /// Where the beam is. The only part of this machine that moves without
-    /// the CPU asking it to: see [`Machine::tick`].
+    /// the CPU asking it to: see [`Machine::tick`]. It starts at
+    /// [`crate::frame::MAME_PHASE`], which is where the oracle's beam was
+    /// found to be.
     timing: Timing,
     /// Keyboard, cassette, the RAM bank — and the `FIRQ` line.
     sys_pia: Pia,
@@ -227,7 +229,7 @@ impl Machine {
             monitor: Box::new(*monitor),
             mc6846_rom: Box::new(*mc6846_rom),
             mc6846: Mc6846::new(),
-            timing: Timing::new(),
+            timing: Timing::at(crate::frame::MAME_PHASE),
             sys_pia: Pia::new(),
             game_pia: Pia::new(),
             video_page: 0,
@@ -681,7 +683,9 @@ mod tests {
     #[test]
     fn the_gate_array_reports_the_beam_and_moves_with_the_clock() {
         let mut m = machine();
-        m.tick(crate::frame::INIT_FALLS);
+        // The machine's clock starts at `MAME_PHASE`, so the top-left of the
+        // picture is that much less than a whole border away.
+        m.tick(crate::frame::INIT_FALLS - crate::frame::MAME_PHASE);
         assert_eq!(m.read(0xE7E4), 0, "the top-left of the picture, high byte");
         assert_eq!(m.read(0xE7E5), 0, "and its low byte");
         assert_ne!(m.read(0xE7E7) & 0x80, 0, "INIT, in the active area");

@@ -63,6 +63,14 @@ pub const CYCLE_FILE: &str = "vram.cycle";
 /// MAME's MC6846 register file at the same moment, `$E7C0-$E7C7`.
 pub const IO_DUMP: &str = "vram-mc6846.bin";
 
+/// MAME's gate array at the same moment, `$E7E4-$E7E7`: where its beam is.
+///
+/// The one thing in the machine that moves without the CPU touching it, and
+/// therefore the only external check there is on the frame clock's **phase**.
+/// The geometry can be tested against arithmetic; where the beam is at a given
+/// cycle can only be asked of the oracle.
+pub const BEAM_DUMP: &str = "beam.bin";
+
 /// Which of the two pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -134,6 +142,7 @@ pub fn debugscript(dir: &str, gtime: Gtime) -> String {
          # real port value survives.\n\
          gtime {gtime}\n\
          save {dir}/{IO_DUMP},0xE7C0,0x8\n\
+         save {dir}/{BEAM_DUMP},0xE7E4,0x4\n\
          b@0xE7C3 = 0x01\n\
          save {dir}/{FORME_DUMP},0x4000,0x2000\n\
          b@0xE7C3 = 0x00\n\
@@ -164,10 +173,12 @@ pub fn runner(script: &str, dir: &str, cartridge: Option<&str>) -> String {
          MAME=${{MAME:-mame}}\n\
          MAME_HOME=${{MAME_HOME:-.}}\n\
          cd \"$MAME_HOME\"\n\
-         rm -f {dir}/{FORME_DUMP} {dir}/{COULEUR_DUMP} {dir}/{CYCLE_FILE} {dir}/{IO_DUMP}\n\
+         rm -f {dir}/{FORME_DUMP} {dir}/{COULEUR_DUMP} {dir}/{CYCLE_FILE} {dir}/{IO_DUMP} \\
+\
+             {dir}/{BEAM_DUMP}\n\
          \"$MAME\" to770{cart} -window -debug -video none -sound none -nothrottle \\\n\
              -debugscript {script}\n\
-         for f in {FORME_DUMP} {COULEUR_DUMP} {CYCLE_FILE} {IO_DUMP}; do\n\
+         for f in {FORME_DUMP} {COULEUR_DUMP} {CYCLE_FILE} {IO_DUMP} {BEAM_DUMP}; do\n\
              test -s {dir}/\"$f\" || {{ echo \"no {dir}/$f\" >&2; exit 1; }}\n\
          done\n\
          echo \"captured at cycle $(head -1 {dir}/{CYCLE_FILE})\"\n"
@@ -185,6 +196,10 @@ pub struct Capture {
     /// the port. `None` if the dump is not there — it is a cross-check, not
     /// something the comparison needs.
     pub mc6846: Option<Vec<u8>>,
+    /// The gate array's four beam registers at that moment. `None` for a
+    /// capture taken before milestone 5 added them, which is why this is an
+    /// option rather than a required file.
+    pub beam: Option<Vec<u8>>,
 }
 
 /// Where a configuration's dumps live under `base`.
@@ -250,6 +265,7 @@ pub fn read_capture(dir: &Path) -> Result<Capture, Box<dyn std::error::Error>> {
         couleur: page(COULEUR_DUMP)?,
         cycle,
         mc6846: std::fs::read(dir.join(IO_DUMP)).ok(),
+        beam: std::fs::read(dir.join(BEAM_DUMP)).ok(),
     })
 }
 

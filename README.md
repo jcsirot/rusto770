@@ -108,6 +108,13 @@ They advance by catch-up at instruction boundaries, driven by a single `step`
 on a `System` that owns the CPU as well as the machine, so that nothing can
 advance one without the other.
 
+The beam is the part that could be checked against the oracle, and was: MAME's
+four gate-array registers, dumped at a known cycle, **agree with ours exactly**
+— at three points, in both configurations. Lining them up turned up a
+one-cycle phase difference between the two frame clocks, which is measured and
+named rather than assumed away; `frame::MAME_PHASE` carries the three
+measurements.
+
 No interrupt fires during the boot even so. The frame signal arrives and the
 PIA latches it — `CRA` reads `$BC`, flag and all — but the monitor never
 enables it and never looks.
@@ -136,7 +143,7 @@ next.
 | Video RAM vs MAME | ✅ 16 384 of 16 384 bytes, both pages, at cycle 2 048 011 — and again with BASIC 1.0 in the slot at 2 048 009 |
 | Video output | ✅ 320 x 200 frame, computed on demand; PNG in the tool |
 | Video timing | ✅ 19 968 cycles a frame, both `INIT` edges, `CA1` and the `FIRQ` behind it |
-| Video gate array | ✅ `$E7E4-$E7E7`: beam position; light pen not plugged in |
+| Video gate array | ✅ `$E7E4-$E7E7`: beam position, matching MAME's at three cycles; light pen not plugged in |
 | Keyboard, cassette, sound | ⬜ next — the monitor is scanning the matrix and waiting |
 | Frontend | ⬜ |
 

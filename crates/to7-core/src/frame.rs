@@ -80,6 +80,33 @@ pub const INIT_FALLS: u32 = CYCLES_PER_LINE * BORDER_HEIGHT + 7;
 /// Where it goes high again: `64 * THOM_ACTIVE_HEIGHT - 24` later.
 pub const INIT_RISES: u32 = INIT_FALLS + CYCLES_PER_LINE * ACTIVE_HEIGHT - 24;
 
+/// How far ahead of ours MAME's frame clock runs, in cycles.
+///
+/// **Measured, not derived.** Our frame's origin is the CPU's reset; MAME's is
+/// its screen's vertical blank, and nothing makes the two coincide by
+/// construction. So the offset was asked of the oracle: MAME's four gate-array
+/// registers were dumped at a known cycle and compared against ours, twice,
+/// with the BASIC cartridge in the slot.
+///
+/// | configuration | at cycle | how far MAME's beam was ahead |
+/// |---|---|---|
+/// | BASIC 1.0 | 1 536 010 | 1 cycle |
+/// | BASIC 1.0 | 2 048 009 | 1 cycle |
+/// | empty slot | 2 048 011 | 1 cycle |
+///
+/// Half a million cycles apart, two configurations, and the same answer: it is
+/// a phase and not a drift — the two clocks run at the same rate, as they must,
+/// both being 19 968 cycles of the same 1 MHz. With it applied, all four
+/// registers agree exactly at all three points.
+///
+/// **The mechanism is not known.** The reset MAME charges before the first
+/// instruction is four cycles, not one, so that is not it. What is known is
+/// that applying this puts the beam exactly where the oracle has it, and that
+/// it moves the two `INIT` edges by the same cycle — which is the right thing
+/// for a single clock that was uniformly late. `to7-tools`' `video` command
+/// re-measures it on every capture and says so if it ever moves.
+pub const MAME_PHASE: u32 = 1;
+
 /// The four signals the gate array exposes, at one instant.
 ///
 /// Named as MAME names them, because that is what makes them checkable
@@ -139,6 +166,9 @@ impl Timing {
     /// A frame clock at its origin, which is the vertical blank, with `CA1`
     /// low — the level MAME's PIA holds before the video device has driven it.
     ///
+    /// The origin, not the machine's power-on: a TO7/70 starts at
+    /// [`MAME_PHASE`], and [`Timing::at`] is how it says so. Everything in
+    /// this module that is pure geometry is measured from here.
     #[must_use]
     pub const fn new() -> Self {
         Self::at(0)
