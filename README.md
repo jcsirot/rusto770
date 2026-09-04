@@ -94,9 +94,34 @@ Nobody has pressed `1` yet, so BASIC has not started: the monitor is going
 round its key-scan delay loops at `$F1C3` and `$FBC1`, waiting for a keyboard
 that does not exist yet. Nothing is stalled and nothing is waiting on a clock.
 
-Still absent, and deliberately: the MC6846's timer, the video gate array, sound,
-the keyboard, and the 50 Hz signal on the system PIA's `CA1`. The next wall
-will be something that needs one of them.
+A window taken **past the menu** says so with evidence rather than by
+inspection: 256 611 further instructions, cycles 1 177 007 to **2 201 007**,
+nothing diverging. Over that whole stretch the monitor never reads the beam
+counters, never arms the MC6846's timer, and writes the system PIA's `CRA`
+exactly once — with `CA1`'s interrupt bit clear, and `F` and `I` masked
+throughout. It is scanning the keyboard, and waiting.
+
+**And now the machine has a clock.** Three things move with time: the beam,
+the 50 Hz signal it puts on the system PIA's `CA1` — 19 968 cycles a frame,
+so 50.08 Hz — and the MC6846's timer, which counts, reloads and raises `IRQ`.
+They advance by catch-up at instruction boundaries, driven by a single `step`
+on a `System` that owns the CPU as well as the machine, so that nothing can
+advance one without the other.
+
+The beam is the part that could be checked against the oracle, and was: MAME's
+four gate-array registers, dumped at a known cycle, **agree with ours exactly**
+— at three points, in both configurations. Lining them up turned up a
+one-cycle phase difference between the two frame clocks, which is measured and
+named rather than assumed away; `frame::MAME_PHASE` carries the three
+measurements.
+
+No interrupt fires during the boot even so. The frame signal arrives and the
+PIA latches it — `CRA` reads `$BC`, flag and all — but the monitor never
+enables it and never looks.
+
+Still absent, and deliberately: sound, the light pen, the extension I/O — and
+the keyboard, which is what the monitor is waiting for and therefore what comes
+next.
 
 | Component | Status |
 |---|---|
@@ -107,18 +132,19 @@ will be something that needs one of them.
 | Interrupts | ✅ `SWI`/`RTI`, `NMI`/`FIRQ`/`IRQ`, `CWAI`/`SYNC` wake-up |
 | Assembler (for tests) | ✅ every implemented opcode, two passes |
 | MAME-harvested corpus | ✅ 7072 cases, 221 linear opcodes, replayed on every run; branches and control flow deferred |
-| Boot trace comparator | ✅ verified from reset through cycle 1 536 009 empty, 1 280 006 with BASIC, no divergence left |
+| Boot trace comparator | ✅ verified from reset through cycle 1 536 009 empty, 2 201 007 with BASIC, no divergence left |
 | Windowed capture | ✅ save-state anchored, alignment asserted, gaps refused |
 | TO7/70 memory map | ✅ cartridge window, RAM banks, the two video pages |
 | Cartridge slot | ✅ `.m7` images, 1 to 4 banks, both bank selects |
-| MC6846 | 🚧 the parallel port; timer deferred |
+| MC6846 | ✅ the parallel port and the timer; four comparison modes unimplemented, as in MAME |
 | System and game PIAs | ✅ MC6821, both instances, `FIRQ`/`IRQ` wired |
+| Peripheral clock | ✅ instruction-level catch-up, one `step` on `System` |
 | Disassembler | ⬜ |
 | Video RAM vs MAME | ✅ 16 384 of 16 384 bytes, both pages, at cycle 2 048 011 — and again with BASIC 1.0 in the slot at 2 048 009 |
 | Video output | ✅ 320 x 200 frame, computed on demand; PNG in the tool |
-| Video timing | ⬜ the 50 Hz signal on the system PIA's `CA1`; nothing waits on it yet |
-| Video gate array | ⬜ `$E7E4-$E7E7`: beam position and lightpen |
-| Keyboard, cassette, sound | ⬜ next — the monitor is waiting on a keypress |
+| Video timing | ✅ 19 968 cycles a frame, both `INIT` edges, `CA1` and the `FIRQ` behind it |
+| Video gate array | ✅ `$E7E4-$E7E7`: beam position, matching MAME's at three cycles; light pen not plugged in |
+| Keyboard, cassette, sound | ⬜ next — the monitor is scanning the matrix and waiting |
 | Frontend | ⬜ |
 
 ## Layout

@@ -271,11 +271,14 @@ impl Pia {
         }
     }
 
-    /// Drives the `CA1` line. Edge-triggered: see [`Half::set_c1`].
+    /// Drives the `CA1` line.
     ///
-    /// On a TO7/70 the system PIA's `CA1` carries the 50 Hz video signal.
-    /// Nothing drives it yet — video timing is a later milestone — and this is
-    /// the wire it will arrive on.
+    /// Edge-triggered: the flag is set on the transition the control register
+    /// selects and on no other, so a line held at its active level fires once.
+    ///
+    /// On a TO7/70 the system PIA's `CA1` carries the 50 Hz video signal, and
+    /// what drives it is the machine's [`crate::Clocked::tick`], once per
+    /// instruction, from the frame clock in [`crate::frame`].
     pub const fn set_ca1(&mut self, level: bool) {
         self.a.set_c1(level);
     }

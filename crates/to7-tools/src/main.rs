@@ -672,6 +672,9 @@ fn run_video(
         if let Some(theirs) = &capture.mc6846 {
             report_the_mc6846(&ran.machine, theirs);
         }
+        if let Some(theirs) = &capture.beam {
+            report_the_beam(&ran.machine, theirs);
+        }
     }
 
     let frame = ran.machine.frame();
@@ -687,13 +690,76 @@ fn run_video(
     Ok(())
 }
 
+/// Where the beam is, ours against MAME's.
+///
+/// **This is the only external check there is on the frame clock's phase.**
+/// The geometry — 64 cycles a line, 312 lines, the two `INIT` edges — is
+/// arithmetic and is tested as arithmetic. Whether our frame *starts* where
+/// MAME's does is a different question, and only the oracle can answer it: our
+/// origin is the CPU's reset and MAME's is its screen's vertical blank, and
+/// nothing makes the two coincide by construction.
+///
+/// # Why the answer is a search and not a subtraction
+///
+/// The two counts cannot be compared directly. `count` is
+/// `line * 320 + column * 8` with 64 columns to a line, so it **falls** by 184
+/// at every line boundary — and it runs past 100 000, while the chip reports
+/// sixteen bits, so the high byte is truncated and the value cannot be turned
+/// back into a position at all. A difference of one cycle can read as 184
+/// pixels, or as 53 768.
+///
+/// So the question asked here is the one that has an answer: **how far would
+/// our clock have to move for all four registers to read what MAME's read?**
+/// A window of one line either way is searched, which is enough for a phase
+/// error and not enough to find a coincidence — the four bytes carry the line,
+/// the column, and two flags.
+fn report_the_beam(machine: &to7_core::Machine, theirs: &[u8]) {
+    let ours: Vec<u8> = (0..4).map(|reg| machine.peek(0xE7E4 + reg)).collect();
+    if ours == theirs {
+        println!("the beam agrees, all four registers");
+        return;
+    }
+
+    println!("the beam differs:");
+    for (reg, (ours, theirs)) in ours.iter().zip(theirs.iter()).enumerate() {
+        if ours != theirs {
+            println!("  $E7E{:X}: ours ${ours:02X}, MAME ${theirs:02X}", reg + 4);
+        }
+    }
+
+    let frame = i64::from(to7_core::frame::CYCLES_PER_FRAME);
+    let now = i64::from(machine.timing().cycle());
+    let line = i64::from(to7_core::frame::CYCLES_PER_LINE);
+    let matching = (-line..=line).find(|delta| {
+        let mut clock = to7_core::Timing::new();
+        clock.advance(((now + delta).rem_euclid(frame)) as u32);
+        let at = clock.position();
+        (0..4).all(|reg| at.gatearray(reg) == theirs[reg as usize])
+    });
+
+    match matching {
+        Some(delta) => println!(
+            "  MAME's four registers are what ours would read {} cycles \
+             {}: the two frame clocks are that far out of phase",
+            delta.abs(),
+            if delta > 0 { "later" } else { "earlier" }
+        ),
+        None => println!(
+            "  and no shift within a scanline reconciles them, so this is not \
+             a phase difference: the geometry itself disagrees"
+        ),
+    }
+}
+
 /// The MC6846's register file, ours against MAME's.
 ///
 /// A cross-check rather than the measurement: the port drives the video page
 /// and the border, so a disagreement here explains a disagreement in the
 /// pages, and agreement says the two machines are looking at the same screen.
 fn report_the_mc6846(machine: &to7_core::Machine, theirs: &[u8]) {
-    let ours: Vec<u8> = (0..8).map(|reg| machine.mc6846().read(reg)).collect();
+    // `peek`, not `read`: MAME's debugger dumps with side effects disabled,
+    // and reading this chip's counter can acknowledge its timer.
+    let ours: Vec<u8> = (0..8).map(|reg| machine.mc6846().peek(reg)).collect();
     if ours == theirs {
         println!("the MC6846's eight registers agree, the port among them");
         return;

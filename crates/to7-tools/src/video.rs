@@ -30,10 +30,10 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use m6809::{Cpu, StepKind, Trap};
+use m6809::{StepKind, Trap};
 use to7_core::video::Frame;
 use to7_core::video::{BYTES_PER_LINE, PAGE_LEN, SCANNED_PER_PAGE};
-use to7_core::{Cartridge, Machine};
+use to7_core::{Cartridge, Machine, System};
 
 use crate::boot::{Gtime, MAME_RESET_CHARGE};
 use crate::config::Configuration;
@@ -62,6 +62,14 @@ pub const CYCLE_FILE: &str = "vram.cycle";
 
 /// MAME's MC6846 register file at the same moment, `$E7C0-$E7C7`.
 pub const IO_DUMP: &str = "vram-mc6846.bin";
+
+/// MAME's gate array at the same moment, `$E7E4-$E7E7`: where its beam is.
+///
+/// The one thing in the machine that moves without the CPU touching it, and
+/// therefore the only external check there is on the frame clock's **phase**.
+/// The geometry can be tested against arithmetic; where the beam is at a given
+/// cycle can only be asked of the oracle.
+pub const BEAM_DUMP: &str = "beam.bin";
 
 /// Which of the two pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +142,7 @@ pub fn debugscript(dir: &str, gtime: Gtime) -> String {
          # real port value survives.\n\
          gtime {gtime}\n\
          save {dir}/{IO_DUMP},0xE7C0,0x8\n\
+         save {dir}/{BEAM_DUMP},0xE7E4,0x4\n\
          b@0xE7C3 = 0x01\n\
          save {dir}/{FORME_DUMP},0x4000,0x2000\n\
          b@0xE7C3 = 0x00\n\
@@ -164,10 +173,12 @@ pub fn runner(script: &str, dir: &str, cartridge: Option<&str>) -> String {
          MAME=${{MAME:-mame}}\n\
          MAME_HOME=${{MAME_HOME:-.}}\n\
          cd \"$MAME_HOME\"\n\
-         rm -f {dir}/{FORME_DUMP} {dir}/{COULEUR_DUMP} {dir}/{CYCLE_FILE} {dir}/{IO_DUMP}\n\
+         rm -f {dir}/{FORME_DUMP} {dir}/{COULEUR_DUMP} {dir}/{CYCLE_FILE} {dir}/{IO_DUMP} \\
+\
+             {dir}/{BEAM_DUMP}\n\
          \"$MAME\" to770{cart} -window -debug -video none -sound none -nothrottle \\\n\
              -debugscript {script}\n\
-         for f in {FORME_DUMP} {COULEUR_DUMP} {CYCLE_FILE} {IO_DUMP}; do\n\
+         for f in {FORME_DUMP} {COULEUR_DUMP} {CYCLE_FILE} {IO_DUMP} {BEAM_DUMP}; do\n\
              test -s {dir}/\"$f\" || {{ echo \"no {dir}/$f\" >&2; exit 1; }}\n\
          done\n\
          echo \"captured at cycle $(head -1 {dir}/{CYCLE_FILE})\"\n"
@@ -185,6 +196,10 @@ pub struct Capture {
     /// the port. `None` if the dump is not there — it is a cross-check, not
     /// something the comparison needs.
     pub mc6846: Option<Vec<u8>>,
+    /// The gate array's four beam registers at that moment. `None` for a
+    /// capture taken before milestone 5 added them, which is why this is an
+    /// option rather than a required file.
+    pub beam: Option<Vec<u8>>,
 }
 
 /// Where a configuration's dumps live under `base`.
@@ -250,6 +265,7 @@ pub fn read_capture(dir: &Path) -> Result<Capture, Box<dyn std::error::Error>> {
         couleur: page(COULEUR_DUMP)?,
         cycle,
         mc6846: std::fs::read(dir.join(IO_DUMP)).ok(),
+        beam: std::fs::read(dir.join(BEAM_DUMP)).ok(),
     })
 }
 
@@ -269,10 +285,9 @@ pub struct Ran {
     pub idle_cycles: u64,
 }
 
-/// A machine and the CPU on it, mid-run.
+/// A machine mid-run, CPU and peripherals together.
 struct Running {
-    cpu: Cpu,
-    machine: Machine,
+    system: System<Machine>,
     instructions: usize,
     idle_cycles: u64,
     trap: Option<Trap>,
@@ -280,12 +295,9 @@ struct Running {
 
 impl Running {
     fn new(roms: &Roms, cartridge: Option<Cartridge>) -> Self {
-        let mut machine = Machine::with_cartridge(&roms.monitor, &roms.mc6846, cartridge);
-        let mut cpu = Cpu::new();
-        cpu.reset(&mut machine);
+        let machine = Machine::with_cartridge(&roms.monitor, &roms.mc6846, cartridge);
         Self {
-            cpu,
-            machine,
+            system: System::new(machine),
             instructions: 0,
             idle_cycles: 0,
             trap: None,
@@ -297,7 +309,7 @@ impl Running {
     /// MAME charges the reset sequence and `Cpu::reset` charges nothing, so
     /// the two clocks are offset by [`MAME_RESET_CHARGE`] for ever.
     const fn cycles(&self) -> u64 {
-        self.cpu.cycles + MAME_RESET_CHARGE
+        self.system.cpu().cycles + MAME_RESET_CHARGE
     }
 
     /// Runs until the clock reaches `target`, or until the CPU traps.
@@ -308,7 +320,7 @@ impl Running {
     /// agree, it is the same boundary.
     fn advance_to(&mut self, target: u64) {
         while self.trap.is_none() && self.cycles() < target {
-            match self.cpu.step(&mut self.machine) {
+            match self.system.step() {
                 Ok(step) => {
                     if step.kind == StepKind::Instruction {
                         self.instructions += 1;
@@ -332,7 +344,7 @@ pub fn run_to_cycle(roms: &Roms, cartridge: Option<Cartridge>, target: u64) -> R
         instructions: running.instructions,
         trap: running.trap,
         idle_cycles: running.idle_cycles,
-        machine: running.machine,
+        machine: running.system.into_parts().1,
     }
 }
 
@@ -369,14 +381,14 @@ const RAM_AT_POWER_ON: u8 = 0xFF;
 #[must_use]
 pub fn settle(roms: &Roms, cartridge: Option<Cartridge>, until: u64, every: u64) -> Settled {
     let mut running = Running::new(roms, cartridge);
-    let mut previous = running.machine.video_ram().to_vec();
+    let mut previous = running.system.bus().video_ram().to_vec();
     let mut samples = Vec::new();
     let mut last_change = None;
 
     let mut mark = every;
     while mark <= until {
         running.advance_to(mark);
-        let now = running.machine.video_ram();
+        let now = running.system.bus().video_ram();
 
         let changed = now
             .iter()

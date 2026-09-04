@@ -20,7 +20,7 @@
 
 use std::path::Path;
 
-use m6809::{Cpu, Trap};
+use m6809::Trap;
 
 use crate::compare::{self, Outcome, WindowOutcome};
 use crate::config::{Configuration, Fingerprint};
@@ -44,8 +44,8 @@ pub const DEFAULT_GTIME: Gtime = 500;
 
 /// What MAME's cycle counter reads when ours reads zero.
 ///
-/// MAME charges the reset sequence and [`Cpu::reset`] charges nothing, so the
-/// two counters are offset by this for ever. Deltas are what the comparison
+/// MAME charges the reset sequence and [`m6809::Cpu::reset`] charges nothing,
+/// so the two counters are offset by this for ever. Deltas are what the comparison
 /// uses, which is why the offset went unnoticed for three milestones; a window
 /// needs it, because a window has to say *where* it sits.
 ///
@@ -143,9 +143,23 @@ pub const BOOT_CAPTURE_END_CYCLE: u64 = 1_280_008;
 /// from the other.
 ///
 /// Milestone 4: **311 963 instructions**, the whole capture, nothing
-/// diverging. No window has been taken of this configuration yet, so the mark
-/// is where the capture from reset ends and not past it.
-pub const BASIC_VERIFIED_THROUGH_CYCLE: u64 = 1_280_006;
+/// diverging.
+///
+/// Milestone 5 took the first window of this configuration — 256 611
+/// instructions from cycle 1 177 007, still nothing diverging — and it was
+/// taken to answer a question rather than to raise a number: **what does the
+/// monitor wait on once the menu is up?** It runs past the menu, which is
+/// drawn by cycle 2 048 009, and the answer is *nothing observable*. The
+/// monitor never reads the beam counters at `$E7E4-$E7E7`, never arms the
+/// timer at `$E7C5-$E7C7`, writes `CRA` exactly once — `$3C`, with `CA1`'s
+/// interrupt bit clear — and spends the window scanning the keyboard through
+/// the system PIA inside a software delay loop, with `F` and `I` both masked.
+///
+/// | | how | through |
+/// |---|---|---|
+/// | milestone 4 | a capture from reset, 311 963 instructions | 1 280 006 |
+/// | first window | 256 611 instructions from a save state | **2 201 007** |
+pub const BASIC_VERIFIED_THROUGH_CYCLE: u64 = 2_201_007;
 /// Where the BASIC capture from reset ends.
 pub const BASIC_CAPTURE_END_CYCLE: u64 = 1_280_006;
 /// How many instructions of the BASIC boot agreed.
@@ -194,19 +208,17 @@ pub fn compare_against(
     let reference = trace::parse(&text, 0)?;
 
     let roms = romset::load(romset)?;
-    let mut bus = Watched::new(to7_core::Machine::with_cartridge(
+    let mut system = to7_core::System::new(Watched::new(to7_core::Machine::with_cartridge(
         &roms.monitor,
         &roms.mc6846,
         configuration.cartridge(),
-    ));
-    let mut cpu = Cpu::new();
-    cpu.reset(&mut bus);
+    )));
 
     // Never more instructions than the reference can account for: our machine
     // may well be in a loop MAME never entered, and there is nothing to
     // compare past the end of the reference anyway.
     let limit = reference.len() + FIRST_UNTRACED;
-    let mut ours = Trace::new(&mut cpu, &mut bus, limit);
+    let mut ours = Trace::new(&mut system, limit);
     let outcome = compare::compare(ours.by_ref().skip(FIRST_UNTRACED), reference);
     let trap = ours.trap();
     let stalled = ours.stalled();
@@ -461,19 +473,17 @@ pub fn compare_window_against(
     let window = trace::parse(&text, 0)?;
 
     let roms = romset::load(romset)?;
-    let mut bus = Watched::new(to7_core::Machine::with_cartridge(
+    let mut system = to7_core::System::new(Watched::new(to7_core::Machine::with_cartridge(
         &roms.monitor,
         &roms.mc6846,
         configuration.cartridge(),
-    ));
-    let mut cpu = Cpu::new();
-    cpu.reset(&mut bus);
+    )));
 
     // Reaching the mark cannot take more instructions than it has cycles to
     // spare, because no 6809 instruction costs fewer than two — and then the
     // window's own length on top.
     let limit = (verified_through / 2) as usize + window.len() + FIRST_UNTRACED;
-    let mut ours = Trace::new(&mut cpu, &mut bus, limit);
+    let mut ours = Trace::new(&mut system, limit);
     let compared = compare::compare_window(
         ours.by_ref().skip(FIRST_UNTRACED),
         window,
