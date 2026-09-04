@@ -22,6 +22,16 @@
 //! the image, which is what actually decides. Two different cartridges of the
 //! same size are the case a name and a length would wave through.
 //!
+//! # A held key is part of the configuration too
+//!
+//! The same argument, one milestone on. A machine booted with `1` held is a
+//! different program from the same machine booted with nothing pressed — the
+//! monitor hands over to BASIC in one and goes on scanning in the other — so
+//! the key belongs in the name, in the sidecar, and in the refusal. What it is
+//! **not** allowed to do is quietly raise a boot score: see the milestone note
+//! in `README.md`. Nothing here scores anything; it only keeps two captures
+//! from being mistaken for each other.
+//!
 //! FNV-1a is written out here rather than taken from a crate, for the reason
 //! `rng` gives about the corpus sampler: a digest that decides whether a
 //! measurement is admissible has to mean the same thing in five years, and
@@ -32,7 +42,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use to7_core::Cartridge;
+use to7_core::{Cartridge, Key};
 
 /// The name of the configuration with nothing in the slot.
 pub const EMPTY_SLOT: &str = "empty-slot";
@@ -83,17 +93,22 @@ impl Image {
     }
 }
 
-/// What a capture was taken from: the slot's contents, or nothing.
+/// What a capture was taken from: the slot's contents, and what was held down.
 #[derive(Debug, Clone, Default)]
 pub struct Configuration {
     pub cartridge: Option<Image>,
+    /// Keys held from reset for the whole run, in the order they were named.
+    pub held: Vec<Key>,
 }
 
 impl Configuration {
     /// The empty slot: the machine every earlier milestone measured.
     #[must_use]
     pub const fn empty() -> Self {
-        Self { cartridge: None }
+        Self {
+            cartridge: None,
+            held: Vec::new(),
+        }
     }
 
     /// Reads the image at `path`, if there is one to read.
@@ -102,9 +117,39 @@ impl Configuration {
     ///
     /// Whatever [`Image::load`] reports.
     pub fn from_cartridge(path: Option<&Path>) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::of(path, &[])
+    }
+
+    /// The same, with keys held down from reset.
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`Image::load`] reports, or the name of a key there is none
+    /// of — the message then lists what the matrix does hold.
+    pub fn of(path: Option<&Path>, held: &[String]) -> Result<Self, Box<dyn std::error::Error>> {
+        let held = held
+            .iter()
+            .map(|name| {
+                Key::from_name(name).ok_or_else(|| {
+                    let known: Vec<&str> =
+                        to7_core::keyboard::KEYS.iter().map(|e| e.name).collect();
+                    format!(
+                        "no key called `{name}`; the matrix holds {}",
+                        known.join(" ")
+                    )
+                })
+            })
+            .collect::<Result<Vec<Key>, String>>()?;
         Ok(Self {
             cartridge: path.map(Image::load).transpose()?,
+            held,
         })
+    }
+
+    /// The keys held, as a machine wants them.
+    #[must_use]
+    pub fn held(&self) -> &[Key] {
+        &self.held
     }
 
     /// A short name for this configuration, usable in a file name.
@@ -113,14 +158,22 @@ impl Configuration {
     /// otherwise — `basic.m7` is `basic`.
     #[must_use]
     pub fn name(&self) -> String {
-        self.cartridge.as_ref().map_or_else(
+        let slot = self.cartridge.as_ref().map_or_else(
             || EMPTY_SLOT.to_owned(),
             |image| {
                 Path::new(&image.file)
                     .file_stem()
                     .map_or_else(|| image.file.clone(), |stem| stem.to_string_lossy().into())
             },
-        )
+        );
+        // A run with nothing held keeps exactly the name it had before keys
+        // existed, so every capture taken by an earlier milestone stays where
+        // it is and keeps its sidecar.
+        if self.held.is_empty() {
+            return slot;
+        }
+        let keys: Vec<&str> = self.held.iter().map(|k| Key::name(*k)).collect();
+        format!("{slot}-hold-{}", keys.join("-"))
     }
 
     /// `stem` for the empty slot, `stem-<name>` otherwise.
@@ -129,7 +182,7 @@ impl Configuration {
     /// configurations cannot write over each other's captures.
     #[must_use]
     pub fn artefact(&self, stem: &str) -> String {
-        if self.cartridge.is_some() {
+        if self.cartridge.is_some() || !self.held.is_empty() {
             format!("{stem}-{}", self.name())
         } else {
             stem.to_owned()
@@ -147,6 +200,7 @@ impl Configuration {
     pub fn fingerprint(&self) -> Fingerprint {
         Fingerprint {
             configuration: self.name(),
+            held: self.held.iter().map(|k| Key::name(*k).to_owned()).collect(),
             cartridge: self.cartridge.as_ref().map(|image| CartridgeId {
                 file: image.file.clone(),
                 bytes: image.bytes.len(),
@@ -172,6 +226,13 @@ pub struct CartridgeId {
 pub struct Fingerprint {
     pub configuration: String,
     pub cartridge: Option<CartridgeId>,
+    /// The keys held from reset, by name and in the order they were given.
+    ///
+    /// Defaulted, because every sidecar written before there was a keyboard
+    /// has none and every one of those runs held nothing — the same reasoning
+    /// as [`Fingerprint::check`]'s missing sidecar.
+    #[serde(default)]
+    pub held: Vec<String>,
 }
 
 impl Fingerprint {
@@ -241,6 +302,7 @@ impl Fingerprint {
         let theirs = Self::read(sidecar)?.unwrap_or_else(|| Self {
             configuration: EMPTY_SLOT.to_owned(),
             cartridge: None,
+            held: Vec::new(),
         });
 
         if ours == theirs {
@@ -263,7 +325,7 @@ impl Fingerprint {
     /// One line naming this configuration, for a message.
     #[must_use]
     pub fn describe(&self) -> String {
-        self.cartridge.as_ref().map_or_else(
+        let slot = self.cartridge.as_ref().map_or_else(
             || format!("{}, nothing in the slot", self.configuration),
             |cart| {
                 format!(
@@ -271,7 +333,12 @@ impl Fingerprint {
                     self.configuration, cart.file, cart.bytes, cart.banks, cart.digest
                 )
             },
-        )
+        );
+        if self.held.is_empty() {
+            format!("{slot}, no key held")
+        } else {
+            format!("{slot}, holding {}", self.held.join(" and "))
+        }
     }
 }
 
@@ -323,6 +390,7 @@ mod tests {
                 file: file.to_owned(),
                 bytes,
             }),
+            held: Vec::new(),
         }
     }
 

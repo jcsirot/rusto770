@@ -27,6 +27,9 @@ use std::path::{Path, PathBuf};
 use to7_tools::config::{Configuration, Fingerprint};
 use to7_tools::{boot, romset, video};
 
+/// How far our machine may run looking for the anchor before giving up.
+const ANCHOR_SEARCH_LIMIT: u64 = 20_000_000;
+
 /// The repository root, from this crate's manifest.
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -59,6 +62,32 @@ fn our_video_ram_matches_the_basic_capture_byte_for_byte() {
     }
     let configuration =
         Configuration::from_cartridge(Some(&image)).expect("the image is present and legal");
+    matches_the_capture(&configuration);
+}
+
+/// BASIC 1.0 in the slot and `1` held from the reset: the screen the keyboard
+/// milestone produced.
+///
+/// **This one is anchored, and that is the point.** The other two captures are
+/// taken at an absolute cycle, which two machines can share because nothing
+/// outside them decides anything. Here a human decided when the key went down
+/// on MAME's side, so the cycle counts cannot line up — MAME reached BASIC's
+/// cold start well over a million cycles after we did. What is compared is the
+/// screen a fixed distance past that shared event, and it agrees byte for
+/// byte, which is a weaker claim than the passive captures make and is stated
+/// as one in `README.md`.
+#[test]
+fn our_video_ram_matches_the_capture_with_a_key_held() {
+    let image = root().join("roms/basic.m7");
+    if !image.exists() {
+        eprintln!(
+            "skipped: no cartridge image at {} — see roms/README.md",
+            image.display()
+        );
+        return;
+    }
+    let configuration = Configuration::of(Some(&image), &["1".to_owned()])
+        .expect("the image is present and legal, and `1` is a key");
     matches_the_capture(&configuration);
 }
 
@@ -102,17 +131,50 @@ fn matches_the_capture(configuration: &Configuration) {
     )
     .expect("these dumps were taken from this configuration");
     let capture = video::read_capture(&dumps).expect("the dumps are present");
-    let ran = video::run_to_cycle(&roms, configuration.cartridge(), capture.cycle);
+    let anchor = video::read_anchor_pc(&dumps).expect("the anchor is an address if it is there");
 
-    // Landing on the cycle rather than past it is itself a check: an
-    // instruction is indivisible, so a machine that agreed all the way has an
-    // instruction boundary exactly where MAME's debugger stopped.
-    assert_eq!(
-        ran.cycles, capture.cycle,
-        "we ran to cycle {} and MAME stopped at {}: no instruction boundary of \
-         ours falls where one of theirs does",
-        ran.cycles, capture.cycle
-    );
+    let ran = match (anchor, capture.anchor) {
+        (Some(pc), Some(theirs)) => {
+            let anchored = video::run_to_anchor(
+                &roms,
+                configuration.cartridge(),
+                configuration.held(),
+                pc,
+                capture.cycle - theirs,
+                ANCHOR_SEARCH_LIMIT,
+            );
+            assert!(
+                anchored.anchor.is_some(),
+                "our machine never reached the anchor ${pc:04X}: whatever the held \
+                 key was supposed to make happen did not happen here"
+            );
+            anchored.ran
+        }
+        (None, None) => {
+            let ran = video::run_to_cycle(
+                &roms,
+                configuration.cartridge(),
+                configuration.held(),
+                capture.cycle,
+            );
+            // Landing on the cycle rather than past it is itself a check: an
+            // instruction is indivisible, so a machine that agreed all the way
+            // has an instruction boundary exactly where MAME's debugger
+            // stopped. An anchored run makes no such claim — its two sides are
+            // at different absolute cycles on purpose.
+            assert_eq!(
+                ran.cycles, capture.cycle,
+                "we ran to cycle {} and MAME stopped at {}: no instruction boundary \
+                 of ours falls where one of theirs does",
+                ran.cycles, capture.cycle
+            );
+            ran
+        }
+        (a, b) => panic!(
+            "half an anchored capture: the address is {a:?} and the cycle is {b:?}. \
+             Recapture with `video-script --anchor`."
+        ),
+    };
     assert_eq!(
         ran.trap, None,
         "our machine trapped before the capture point"
@@ -127,7 +189,12 @@ fn matches_the_capture(configuration: &Configuration) {
 
     // The MC6846's port drives both the video page and the border, so a
     // disagreement here would explain a wrong screen that video RAM alone
-    // cannot account for.
+    // cannot account for. Not for an anchored capture: its timer counts from
+    // the reset and the two runs are at different absolute cycles by
+    // construction, so this register file is not comparable there.
+    if anchor.is_some() {
+        return;
+    }
     if let Some(theirs) = &capture.mc6846 {
         let ours: Vec<u8> = (0..8).map(|reg| ran.machine.mc6846().peek(reg)).collect();
         assert_eq!(&ours, theirs, "the MC6846's registers at the capture point");
@@ -151,7 +218,7 @@ fn the_frame_comes_out_of_the_machine_that_was_compared() {
     let roms = romset::load(&romset_path).expect("the romset is present");
     // Far enough in that the monitor has drawn its startup screen: video RAM
     // settles well before this, and the boot capture reaches it.
-    let ran = video::run_to_cycle(&roms, None, boot::BOOT_CAPTURE_END_CYCLE);
+    let ran = video::run_to_cycle(&roms, None, &[], boot::BOOT_CAPTURE_END_CYCLE);
     let frame = ran.machine.frame();
 
     assert_eq!(frame.pixels().len(), to7_core::WIDTH * to7_core::HEIGHT);
