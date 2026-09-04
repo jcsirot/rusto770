@@ -6,7 +6,9 @@ debugger:
 - the **6809 test corpus**, harvested from traces of instructions run in
   isolation, replayed by `m6809`'s test suite;
 - the **boot comparator**, which runs a machine of ours against a trace of the
-  monitor actually booting and says how far the two agree.
+  monitor actually booting and says how far the two agree;
+- the **probe facility**, which loads a 6809 program of our own into both
+  emulators and compares what it recorded.
 
 There is no ready-made 6809 test suite — no `SingleStepTests` JSON set, no
 ZEXALL equivalent. MAME has a `to770` driver with an independent 6809 core and
@@ -416,6 +418,97 @@ reading of its code.)
 kilobyte, and it is what the README shows. No ROM, dump, trace or state file
 is committed, and none ever will be.
 
+## Probes: guest programs as measuring instruments
+
+The corpus and the boot comparator both watch a program somebody else wrote.
+A probe is the other half: **our own 6809 program, loaded into both emulators,
+asking the hardware a question we chose.**
+
+```sh
+cargo run -p to7-tools -- probe-script --out-dir work
+MAME_HOME=~/Games/mame work/run-probe-init-edges.sh
+MAME_HOME=~/Games/mame work/run-probe-firq-edges.sh
+cargo run -p to7-tools -- probe
+```
+
+`--probe <name>` runs one instead of all of them. There is no `--cartridge`:
+the monitor never runs and no probe reads `$0000-$3FFF`, so a probe has no
+configuration and its artefacts carry no fingerprint.
+
+The programs are in `probes/*.asm`, assembled by `asm6809`, and each carries
+its own reasoning. The facility fills the buffer with `$A5` on both sides
+before the run, writes the program with `b@`, points `PC` at it, breaks on the
+spin it ends with, and dumps the buffer.
+
+### Why the comparison is exact rather than approximate
+
+Both sides run **the same instructions**, so they sample at the same points in
+the program. We are not measuring an edge against a clock we hold; we are
+comparing two runs of one program. A polling loop that takes eight cycles does
+not therefore give an eight-cycle-fuzzy answer: if the two machines agree,
+every recorded byte is identical, and any difference at all is a real
+difference in the machine.
+
+The *intervals* a run reports in cycles are a weaker, separate claim — they
+come from our own clock read at each sample and carry the probe's latency.
+
+### What the two INIT probes can and cannot see
+
+`Position::count` is computed from `gpl = cycle - INIT_FALLS`, and so is the
+register's `init` bit. **`INIT_FALLS`' absolute position in the frame therefore
+cancels**: no program running inside the machine can measure it against the
+vertical blank, because everything it can read is already measured from it.
+That phase is pinned elsewhere, by the beam registers in a video capture —
+`frame::MAME_PHASE`.
+
+What is measured is everything else: the distance between the two edges, the
+frame period over six frames rather than one, and the **inversion** between the
+wire and the register bit that `frame.rs` calls out as reading like a bug —
+`init-edges` sees the register's threshold, `firq-edges` sees the wire's edges,
+and the two land on the same two instants.
+
+### What they found
+
+`init-edges` polls bit 7 of `$E7E7` and records `$E7E7`, `$E7E4` and `$E7E5` at
+every transition, twelve times over six frames. **All 36 bytes are identical to
+MAME's.** On our clock the register's `INIT` rises at frame cycle 3030-3036 and
+falls at 15805-15811, against the 3015 and 15791 `frame.rs` computes: the
+difference is the poll loop's latency, and the intervals — 12 769-12 777
+cycles one way and 7 191-7 193 the other — bracket the 12 776 and 7 192 the
+constants imply. Both runs reach the spin within eight cycles of each other.
+
+`firq-edges` arms `CA1` on the system PIA, clears `F`, spins on a three-cycle
+`bra`, and records `CRA`, `$E7E4` and `$E7E5` in the handler, flipping the edge
+selection each time so successive interrupts alternate. **Twelve FIRQs taken,
+end to end** — the wire, `CA1`, `IRQA1`, `FIRQ`, the vector and the handler —
+and 24 of its 36 bytes are identical to MAME's. The other twelve are the beam
+counter's low half, each exactly 40 counts — five cycles — below MAME's, on
+every interrupt and both edges. That is a **declared divergence**, in
+`probe::KNOWN_DIVERGENCES`, and an entry there is not a pass: it names one byte
+of every sample and exactly what ours must be, so a divergence that spread,
+moved or went away fails again.
+
+It is not a misplaced edge. A misplaced edge would move the intervals between
+samples, and those agree. Five cycles is the width of the `LDA` extended that
+does the read: our machine advances its peripherals at instruction boundaries,
+so a gate-array read answers from the beam as it stood when the instruction
+started, while MAME answers from the cycle the read really happens on. The high
+half only changes every thirty-two cycles and so does not see it.
+`to7-core`'s `clock.rs` names that approximation and leaves the finer model
+open. **Nothing in `frame.rs` was moved to absorb it**: a constant changed to
+make a comparison pass is worse than a constant that is wrong, because nobody
+questions it again.
+
+### The monitor's FIRQ vector goes through RAM
+
+`$FFF6` in the `to770` monitor holds `$FB6B`, and `$FB6B` holds `6E 9F 60 23` —
+`JMP [$6023]`. That is what makes an interrupt probe possible at all: the
+vector table is in ROM and neither MAME's debugger nor `to7-core` can write to
+it, but `$6023` is ordinary base RAM. The FIRQ probe's handler address is a
+segment of the assembled program like any other, and `probe::check_indirection`
+refuses to run against a monitor that does not carry the indirection, so a
+wrong assumption cannot present itself as a broken probe.
+
 ## Things about the MAME debugger that cost time to find out
 
 **The right-hand side of an assignment is an expression, not a literal.** Two
@@ -444,6 +537,21 @@ touches it. `$FFFE` is still watched, so a real vector fetch is still caught.
 **The first instruction after `go` is not traced.** The trace begins with the
 *second* one. Each batch's `lds`/`rti` prologue absorbs that, and no case is
 ever the first instruction — keep it that way.
+
+**`gtime` blocks, so it goes last, not first.** In a debugger script `go` and
+`gtime` both run the machine and the lines after them execute when it stops. A
+script that opens with `gtime 200` runs the monitor for its whole duration
+*before* the `do pc =` that was meant to set the entry point — it looks right
+and measures nothing. As the last line it reads as "run, but not for ever": the
+breakpoint normally ends the run, and if `gtime` returns instead then the
+program never reached its spin.
+
+**`save` works inside a breakpoint action; `step` does not.** The video capture
+takes its cycle count by starting a trace and stepping once, which works at the
+top level of a script and produces an empty file from inside a breakpoint. A
+probe therefore traces the whole run and takes the last cycle count out of it,
+which stays small because MAME's trace collapses loops by default: 115 669
+cycles of polling come out as ninety lines.
 
 **`tracelog` takes seventeen arguments and that is the whole budget.**
 `totalcycles` and the eight registers spend nine, leaving eight `w@` words —

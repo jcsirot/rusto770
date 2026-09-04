@@ -1,7 +1,8 @@
-//! Tools around the emulator, both of them built on MAME's `to770` driver: the
+//! Tools around the emulator, all of them built on MAME's `to770` driver: the
 //! 6809 test corpus harvested from traces of instructions run in isolation,
-//! and the boot comparator that runs a machine of ours against a trace of the
-//! monitor actually booting.
+//! the boot comparator that runs a machine of ours against a trace of the
+//! monitor actually booting, and the probes that put a program of ours into
+//! both emulators to measure the hardware directly.
 //!
 //! # Why this exists
 //!
@@ -63,6 +64,20 @@
 //! sixteen kilobytes check a stretch of execution that would cost hundreds of
 //! megabytes of trace to walk line by line.
 //!
+//! # Probes: a question of our own
+//!
+//! The three above all watch a program somebody else wrote. [`probe`] is the
+//! other half: **our own 6809 program, loaded into both emulators, asking the
+//! hardware a question we chose.** `asm6809` writes it, the same `b@` and
+//! `do pc =` machinery the corpus uses loads it, and the buffer it fills is
+//! compared byte for byte. Both sides run the same instructions, so the
+//! comparison is exact — any difference at all is a real difference in the
+//! machine.
+//!
+//! The facility is the point rather than any one measurement: the keyboard
+//! matrix, the MC6846's timer modes and the cassette are all measurable this
+//! way instead of taken on trust from MAME's source.
+//!
 //! # A measurement belongs to a machine
 //!
 //! Since the cartridge slot has something to put in it, none of the three
@@ -73,6 +88,10 @@
 //! saying which image produced it, and a comparison whose capture came from
 //! another machine is refused rather than scored. `boot::RECORDS` holds one
 //! set of numbers per configuration, and nothing computes one from another.
+//!
+//! A probe is the exception, and it is one by argument rather than by
+//! omission: the monitor never runs and no probe reads the cartridge window,
+//! so the slot cannot reach the result. See [`probe`].
 //!
 //! # What the sweep covers, and the gap that is a decision
 //!
@@ -105,6 +124,7 @@ pub mod corpus;
 pub mod coverage;
 pub mod harvest;
 pub mod layout;
+pub mod probe;
 pub mod rng;
 pub mod romset;
 pub mod run;

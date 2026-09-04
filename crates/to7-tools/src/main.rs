@@ -1,6 +1,6 @@
 //! The corpus pipeline's command line.
 //!
-//! Two pipelines share it. The corpus:
+//! Four pipelines share it. The corpus:
 //!
 //! ```sh
 //! cargo run -p to7-tools -- generate --out-dir work
@@ -26,6 +26,16 @@
 //! MAME_HOME=~/Games/mame work/run-video.sh
 //! cargo run -p to7-tools -- video
 //! ```
+//!
+//! And the probes are a fourth, the only one where the program under both
+//! emulators is ours rather than the monitor's:
+//!
+//! ```sh
+//! cargo run -p to7-tools -- probe-script --out-dir work
+//! MAME_HOME=~/Games/mame work/run-probe-init-edges.sh
+//! MAME_HOME=~/Games/mame work/run-probe-firq-edges.sh
+//! cargo run -p to7-tools -- probe
+//! ```
 
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;
@@ -36,7 +46,7 @@ use clap::{Parser, Subcommand};
 
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
 use to7_tools::config::{Configuration, Fingerprint};
-use to7_tools::{batch, boot, corpus, coverage, harvest, romset, video};
+use to7_tools::{batch, boot, corpus, coverage, harvest, probe, romset, video};
 
 #[derive(Debug, Parser)]
 #[command(about = "The MAME-derived corpus, the boot comparison, and the screen")]
@@ -188,6 +198,30 @@ enum Command {
         #[arg(long)]
         cartridge: Option<PathBuf>,
     },
+    /// Writes the debugger script that runs a probe under MAME, and the shell
+    /// script that runs it.
+    ///
+    /// No `--cartridge`: the monitor never runs and no probe reads the slot,
+    /// so a probe has no configuration. See `to7_tools::probe`.
+    ProbeScript {
+        /// Where the scripts go. MAME writes the dump here too.
+        #[arg(long, default_value = "work")]
+        out_dir: PathBuf,
+        /// Which probe, or every one of them.
+        #[arg(long)]
+        probe: Option<String>,
+    },
+    /// Runs a probe on our machine and compares it against MAME's dump.
+    Probe {
+        #[arg(long, default_value = "roms/to770.zip")]
+        romset: PathBuf,
+        /// Where `run-probe-<name>.sh` left MAME's dump.
+        #[arg(long, default_value = "work")]
+        dumps_dir: PathBuf,
+        /// Which probe, or every one of them.
+        #[arg(long)]
+        probe: Option<String>,
+    },
     /// Runs the stand-in machine against MAME's boot trace and reports how
     /// many instructions agree.
     Boot {
@@ -278,6 +312,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &png,
             &configuration(cartridge.as_deref())?,
         ),
+        Command::ProbeScript { out_dir, probe } => probe_script(&out_dir, probe.as_deref()),
+        Command::Probe {
+            romset,
+            dumps_dir,
+            probe,
+        } => run_probes(&romset, &dumps_dir, probe.as_deref()),
         Command::Boot {
             trace,
             romset,
@@ -774,4 +814,104 @@ fn report_the_mc6846(machine: &to7_core::Machine, theirs: &[u8]) {
 
 fn write(path: &Path, contents: &str) -> std::io::Result<()> {
     std::fs::write(path, contents)
+}
+
+/// Which probes a `--probe` names: one, or all of them.
+fn chosen(name: Option<&str>) -> Result<Vec<probe::Probe>, Box<dyn std::error::Error>> {
+    match name {
+        None => Ok(probe::PROBES.to_vec()),
+        Some(name) => probe::by_name(name).map(|p| vec![p]).ok_or_else(|| {
+            let known: Vec<&str> = probe::PROBES.iter().map(|p| p.name).collect();
+            format!("no probe called `{name}`; there is {}", known.join(", ")).into()
+        }),
+    }
+}
+
+fn probe_script(out_dir: &Path, name: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(out_dir)?;
+    // MAME resolves every path against its own working directory, not ours.
+    let absolute = std::path::absolute(out_dir)?;
+    let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
+
+    for p in chosen(name)? {
+        let script_file = format!("{dir}/probe-{}.dbg", p.name);
+        write(Path::new(&script_file), &probe::debugscript(&p, dir)?)?;
+        let runner = out_dir.join(format!("run-probe-{}.sh", p.name));
+        write(&runner, &probe::runner(&p, &script_file, dir))?;
+        std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
+        println!("{}: {}", p.name, p.about);
+        println!("next: {}", runner.display());
+    }
+    Ok(())
+}
+
+fn run_probes(
+    romset_path: &Path,
+    dumps_dir: &Path,
+    name: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let roms = romset::load(romset_path)?;
+    let mut disagreed = false;
+
+    for p in chosen(name)? {
+        let ran = probe::run(&p, &roms)?;
+        print!("{}", probe::report(&p, &ran));
+
+        match probe::read_capture(&p, dumps_dir) {
+            Err(e) => println!("  no capture to compare against: {e}"),
+            Ok(capture) => {
+                let c = probe::compare(&p, &ran.buffer, &capture.buffer);
+                println!(
+                    "  MAME reached the spin at cycle {}, we reached it at {} ({:+})",
+                    capture.cycle,
+                    ran.cycles,
+                    ran.cycles as i64 - capture.cycle as i64
+                );
+                if c.agrees() {
+                    if c.known == 0 {
+                        println!("  all {} bytes identical to MAME's", c.bytes);
+                    } else {
+                        println!(
+                            "  {} of {} bytes identical; the other {} differ exactly as \
+                             the declared divergence says they must",
+                            c.bytes - c.known,
+                            c.bytes,
+                            c.known
+                        );
+                        for d in probe::divergences_of(&p) {
+                            println!("    {}", d.what);
+                        }
+                    }
+                } else {
+                    disagreed = true;
+                    println!(
+                        "  {} of {} bytes differ from MAME's, captured at cycle {}",
+                        c.differing, c.bytes, capture.cycle
+                    );
+                    if let Some((offset, ours, theirs)) = c.first {
+                        println!(
+                            "  first at offset {offset}: ours ${ours:02X}, MAME's ${theirs:02X}"
+                        );
+                    }
+                    // Eight counts is one cycle, so a constant drift here is
+                    // the instruction-boundary catch-up and not a misplaced
+                    // edge. Saying so is the difference between a report that
+                    // names a cause and one that names a symptom.
+                    for (i, ours, theirs) in &c.count_drift {
+                        let delta = i32::from(*ours) - i32::from(*theirs);
+                        println!(
+                            "  sample {i}: count {ours} against {theirs}, \
+                             {delta} counts and therefore {} cycles",
+                            f64::from(delta) / 8.0
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    if disagreed {
+        return Err("a probe disagreed with MAME".into());
+    }
+    Ok(())
 }

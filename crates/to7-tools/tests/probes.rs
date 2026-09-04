@@ -1,0 +1,315 @@
+//! The probe programs, run on `to7-core` alone.
+//!
+//! **Is the instrument working before anything is blamed on the machine?** A
+//! probe that recorded nothing, or that recorded twelve copies of one sample,
+//! would produce a comparison against MAME that fails for a reason having
+//! nothing to do with the hardware. So the shape of what comes back is checked
+//! here, without MAME and — for the polling probe — without any ROM at all.
+//!
+//! # What needs a ROM and what does not
+//!
+//! `init-edges` asks the video device directly and never leaves its own
+//! program, so a monitor of zeroes will do: `PC` is set past it either way.
+//! `firq-edges` takes an interrupt, and the vector table is in the monitor, so
+//! it needs a monitor that carries the indirection. The test builds a
+//! synthetic one holding exactly `JMP [$6023]` at `$FB6B` — and a second test,
+//! gated on the romset being present, checks that the **real** monitor carries
+//! it too. Without that second half the first would be testing a fiction.
+//!
+//! # The comparison against MAME
+//!
+//! An integration test like `boot_score.rs`: it needs the ROMs and a capture,
+//! neither of which is in this repository, so it skips with a message saying
+//! what is missing and how to produce it.
+
+use std::path::{Path, PathBuf};
+
+use to7_tools::probe::{self, FIRQ_EDGES, INIT_EDGES, Probe};
+use to7_tools::romset::{self, Roms};
+
+/// The repository root, from this crate's manifest.
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("the workspace root is two levels up from this crate")
+}
+
+/// ROMs of zeroes, for a probe that never executes one.
+fn blank() -> Roms {
+    Roms {
+        monitor: [0; to7_core::MONITOR_LEN],
+        mc6846: [0; to7_core::MC6846_ROM_LEN],
+    }
+}
+
+/// ROMs whose monitor carries the FIRQ indirection and nothing else.
+fn with_indirection() -> Roms {
+    let mut roms = blank();
+    let at = |addr: u16| usize::from(addr) - 0xF000;
+    roms.monitor[at(0xFFF6)] = (probe::MONITOR_FIRQ_HANDLER >> 8) as u8;
+    roms.monitor[at(0xFFF6) + 1] = probe::MONITOR_FIRQ_HANDLER as u8;
+    let handler = at(probe::MONITOR_FIRQ_HANDLER);
+    roms.monitor[handler..handler + 4].copy_from_slice(&probe::MONITOR_FIRQ_INDIRECTION);
+    roms
+}
+
+/// A run that reached its spin, or a panic saying why it did not.
+fn run(probe: &Probe, roms: &Roms) -> probe::Ran {
+    let ran = probe::run(probe, roms).unwrap_or_else(|e| panic!("{}: {e}", probe.name));
+    assert_eq!(
+        ran.trap,
+        None,
+        "{}: {}",
+        probe.name,
+        probe::report(probe, &ran)
+    );
+    assert!(
+        ran.halted,
+        "{} never reached its spin:\n{}",
+        probe.name,
+        probe::report(probe, &ran)
+    );
+    ran
+}
+
+/// Where the beam counter's high half was read, per sample: the frame cycle
+/// each sample was taken at, on our clock.
+fn sampled_at(ran: &probe::Ran) -> Vec<u32> {
+    ran.accesses
+        .iter()
+        .filter(|a| a.addr == 0xE7E4)
+        .map(|a| a.frame_cycle)
+        .collect()
+}
+
+/// The cycle, on the CPU's own counter, of each sample.
+fn sampled_on(ran: &probe::Ran) -> Vec<u64> {
+    ran.accesses
+        .iter()
+        .filter(|a| a.addr == 0xE7E4)
+        .map(|a| a.cycles)
+        .collect()
+}
+
+// ============================================== the instrument itself
+
+/// Twelve samples, the levels alternating, and every one taken inside a
+/// frame. A probe that stopped early or recorded the same edge twice fails
+/// here rather than in a comparison against MAME.
+#[test]
+fn the_polling_probe_records_twelve_alternating_transitions() {
+    let ran = run(&INIT_EDGES, &blank());
+    let samples = probe::samples(&ran.buffer);
+
+    assert_eq!(samples.len(), INIT_EDGES.samples);
+    assert_eq!(ran.interrupts, 0, "this probe arms nothing");
+    for (i, sample) in samples.iter().enumerate() {
+        assert_eq!(
+            sample.high(),
+            i % 2 == 0,
+            "sample {i} is on the wrong edge:\n{}",
+            probe::report(&INIT_EDGES, &ran)
+        );
+    }
+
+    for at in sampled_at(&ran) {
+        assert!(at < to7_core::frame::CYCLES_PER_FRAME, "cycle {at}");
+    }
+}
+
+/// The whole point of running for several frames: an error of a whole frame
+/// cannot hide in a single period. Two samples of the same edge are one frame
+/// apart, and two of opposite edges are the distance between the two edges —
+/// both to within the eight-cycle poll loop.
+#[test]
+fn the_polled_edges_repeat_a_frame_apart() {
+    let ran = run(&INIT_EDGES, &blank());
+    let on = sampled_on(&ran);
+
+    // The register's INIT is true across the active area, so a rise of the
+    // bit is `gpl` wrapping to zero and a fall is it reaching the threshold.
+    let active = u64::from(to7_core::frame::INIT_RISES - to7_core::frame::INIT_FALLS);
+    let frame = u64::from(to7_core::frame::CYCLES_PER_FRAME);
+    let slack = 16;
+
+    for i in 1..on.len() {
+        let gap = on[i] - on[i - 1];
+        let expected = if i % 2 == 1 { active } else { frame - active };
+        assert!(
+            gap.abs_diff(expected) <= slack,
+            "samples {} to {i} are {gap} cycles apart, not {expected}:\n{}",
+            i - 1,
+            probe::report(&INIT_EDGES, &ran)
+        );
+    }
+
+    for i in 2..on.len() {
+        let gap = on[i] - on[i - 2];
+        assert!(
+            gap.abs_diff(frame) <= slack,
+            "the same edge two frames running is {gap} cycles apart, not {frame}"
+        );
+    }
+}
+
+/// The interrupt path, end to end: twelve FIRQs taken, the handler alternating
+/// the edge it asks for, and the run leaving its spin by rewriting a
+/// three-byte frame.
+#[test]
+fn the_interrupt_probe_takes_twelve_firqs_on_alternating_edges() {
+    let ran = run(&FIRQ_EDGES, &with_indirection());
+    let samples = probe::samples(&ran.buffer);
+
+    assert_eq!(samples.len(), FIRQ_EDGES.samples);
+    assert_eq!(
+        ran.interrupts,
+        FIRQ_EDGES.samples,
+        "one interrupt per sample:\n{}",
+        probe::report(&FIRQ_EDGES, &ran)
+    );
+
+    for (i, sample) in samples.iter().enumerate() {
+        assert!(
+            sample.high(),
+            "sample {i} was recorded with IRQA1 clear:\n{}",
+            probe::report(&FIRQ_EDGES, &ran)
+        );
+        let rising = sample.status & probe::CRA_RISING_EDGE != 0;
+        assert_eq!(
+            rising,
+            i % 2 == 1,
+            "sample {i} was taken on the wrong edge of CA1:\n{}",
+            probe::report(&FIRQ_EDGES, &ran)
+        );
+    }
+}
+
+/// The same frame arithmetic as the polling probe, and sharper: the spin is
+/// three cycles, so an edge is located to within three.
+#[test]
+fn the_interrupt_edges_repeat_a_frame_apart() {
+    let ran = run(&FIRQ_EDGES, &with_indirection());
+    let on = sampled_on(&ran);
+    let frame = u64::from(to7_core::frame::CYCLES_PER_FRAME);
+
+    for i in 2..on.len() {
+        let gap = on[i] - on[i - 2];
+        assert!(
+            gap.abs_diff(frame) <= 4,
+            "the same edge two frames running is {gap} cycles apart, not {frame}:\n{}",
+            probe::report(&FIRQ_EDGES, &ran)
+        );
+    }
+}
+
+/// The two probes see the same two instants from opposite sides — one polls
+/// the register bit, the other is woken by the wire — and that is what pins
+/// the inversion `to7_core::frame`'s module docs argue about. If the wire and
+/// the register ever stopped being complements, these two lists would drift
+/// apart.
+#[test]
+fn the_wire_and_the_register_change_at_the_same_two_instants() {
+    let polled = run(&INIT_EDGES, &blank());
+    let woken = run(&FIRQ_EDGES, &with_indirection());
+
+    // Both lists are frame cycles, so a probe's latency is the only
+    // difference: the poll loop reacts within eight cycles, the interrupt
+    // sequence takes a fixed thirty-odd. Comparing them modulo the frame is
+    // what makes the two instants comparable at all.
+    let mut theirs: Vec<u32> = sampled_at(&woken);
+    theirs.sort_unstable();
+    for at in sampled_at(&polled) {
+        let near = theirs
+            .iter()
+            .any(|other| at.abs_diff(*other) <= 64 || at.abs_diff(*other) >= 19_904);
+        assert!(
+            near,
+            "the register changed at frame cycle {at}, and no interrupt \
+             happened near it: {theirs:?}"
+        );
+    }
+}
+
+// ============================================== the ROM's half of the story
+
+/// The real monitor carries the indirection the synthetic one above pretends
+/// to. Without this the interrupt probe would be testing a machine of its own
+/// invention.
+#[test]
+fn the_real_monitor_jumps_through_the_ram_vector() {
+    let path = root().join("roms/to770.zip");
+    if !path.exists() {
+        eprintln!(
+            "skipped: no romset at {} — see roms/README.md",
+            path.display()
+        );
+        return;
+    }
+    let roms = romset::load(&path).expect("the romset loads");
+    probe::check_indirection(&roms.monitor).expect("the monitor jumps through $6023");
+}
+
+// ============================================== against MAME
+
+/// Every byte our machine recorded equals every byte MAME's did, bar the
+/// differences that have been looked at and declared.
+///
+/// Both sides ran the same instructions, so this is exact: any difference at
+/// all is a real difference in the machine. `probe::KNOWN_DIVERGENCES` is
+/// where the ones that have been decided about live, and an entry there is
+/// not a pass — it names one byte of every sample and exactly what ours must
+/// be, so a divergence that spread, moved or went away fails here.
+#[test]
+fn the_probes_agree_with_mame_byte_for_byte() {
+    let romset = root().join("roms/to770.zip");
+    if !romset.exists() {
+        eprintln!(
+            "skipped: no romset at {} — see roms/README.md",
+            romset.display()
+        );
+        return;
+    }
+    let roms = romset::load(&romset).expect("the romset loads");
+
+    let mut ran_any = false;
+    for probe in probe::PROBES {
+        let dump = root().join("work").join(probe::dump_name(&probe));
+        if !dump.exists() {
+            eprintln!(
+                "skipped {}: no capture at {} — \
+                 `cargo run -p to7-tools -- probe-script` then the runner it names",
+                probe.name,
+                dump.display()
+            );
+            continue;
+        }
+        let capture =
+            probe::read_capture(&probe, &root().join("work")).expect("the capture reads back");
+        let ours = run(&probe, &roms);
+        let comparison = probe::compare(&probe, &ours.buffer, &capture.buffer);
+        assert_eq!(
+            comparison.known,
+            probe::expected_known(&probe),
+            "{}: {} bytes match a declared divergence, and {} should",
+            probe.name,
+            comparison.known,
+            probe::expected_known(&probe),
+        );
+        assert!(
+            comparison.agrees(),
+            "{}: {} of {} bytes differ, first at offset {:?}; counts {:?}\n{}",
+            probe.name,
+            comparison.differing,
+            comparison.bytes,
+            comparison.first,
+            comparison.count_drift,
+            probe::report(&probe, &ours)
+        );
+        ran_any = true;
+    }
+
+    if !ran_any {
+        eprintln!("skipped: no probe capture to compare against");
+    }
+}

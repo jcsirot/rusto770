@@ -119,6 +119,28 @@ No interrupt fires during the boot even so. The frame signal arrives and the
 PIA latches it — `CRA` reads `$BC`, flag and all — but the monitor never
 enables it and never looks.
 
+**And now we can ask the hardware a question of our own.** Until here the guest
+has always been the monitor: we watch what it happens to do and infer what we
+can. `to7-tools` now has a **probe facility** — a 6809 program of ours,
+assembled by `asm6809`, loaded into both emulators, run, and its buffer
+compared byte for byte. Both sides run the same instructions, so the comparison
+is exact: any difference at all is a real difference in the machine.
+
+The first probe polls `INIT` and records the beam at every transition over six
+frames; **all 36 bytes are identical to MAME's**. The second arms `CA1` on the
+system PIA, clears `F`, and takes **twelve `FIRQ`s end to end** — the wire, the
+flag, the vector through the monitor's RAM indirection at `$6023`, and a
+three-byte frame the handler rewrites to leave its spin — alternating the edge
+selection each time. Its status bytes and beam high halves match MAME's; its
+twelve low halves are each exactly five cycles behind, uniformly, which is the
+instruction-boundary catch-up and not a misplaced edge. That is recorded as a
+**declared divergence** with the shape it must keep, and **no constant in
+`frame.rs` was moved to absorb it**.
+
+The facility is the point rather than the two measurements: the keyboard
+matrix, the MC6846's timer modes and the cassette are all measurable this way
+instead of taken on trust from MAME's source.
+
 Still absent, and deliberately: sound, the light pen, the extension I/O — and
 the keyboard, which is what the monitor is waiting for and therefore what comes
 next.
@@ -144,6 +166,7 @@ next.
 | Video output | ✅ 320 x 200 frame, computed on demand; PNG in the tool |
 | Video timing | ✅ 19 968 cycles a frame, both `INIT` edges, `CA1` and the `FIRQ` behind it |
 | Video gate array | ✅ `$E7E4-$E7E7`: beam position, matching MAME's at three cycles; light pen not plugged in |
+| Probe facility | ✅ our own programs run on both emulators and compared byte for byte; two probes on the `INIT` edges |
 | Keyboard, cassette, sound | ⬜ next — the monitor is scanning the matrix and waiting |
 | Frontend | ⬜ |
 
@@ -154,7 +177,7 @@ crates/
   m6809/      the CPU alone, knows nothing about the TO7/70
   asm6809/    a small 6809 assembler, so tests can be read
   to7-core/   the machine around the CPU: memory map and peripherals
-  to7-tools/  the corpus pipeline and the boot trace comparator
+  to7-tools/  the corpus pipeline, the boot trace comparator and the probes
 corpus/       the harvested cases, one file per mnemonic
 ```
 
