@@ -14,6 +14,25 @@ publish = false
 # pump, and a quirk papered over in one is invisible to every instrument this
 # project has built.
 to7-core = { path = "../to7-core" }
+# The ROMs and the cartridge, out of the same reader the tools use, and the
+# same PNG on the way back out. Not duplicated here and not moved into the
+# machine: see `to7-files`.
+to7-files = { path = "../to7-files" }
+# The window and its events. 0.30 rather than the 0.31 betas: a frontend is
+# the one place where a beta's churn buys nothing.
+winit = "0.30"
+# Pixels onto the window. A CPU-side buffer blitted across, which is what this
+# actually is — `pixels` would pull `wgpu` and a shader pipeline to do a
+# memcpy. Scaling a 320 x 200 frame by an integer factor is a nested loop, and
+# it is in `scale.rs` where it can be tested.
+softbuffer = "0.4"
+# The romset and the cartridge come from the command line, and nothing else
+# does: no menus, no file dialog.
+clap = { version = "4", features = ["derive"] }
+
+[[bin]]
+name = "to7-desktop"
+path = "src/main.rs"
 
 [lints]
 workspace = true
