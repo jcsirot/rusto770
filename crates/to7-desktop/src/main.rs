@@ -22,7 +22,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 /// A TO7/70, in a window.
@@ -100,8 +100,9 @@ enum Command {
     Screenshot,
 }
 
-/// What a host key does, if it is one of ours.
+/// What a bare host key does, if it is one of ours.
 ///
+/// Only the reset is here, because only the reset costs the machine a key.
 /// Takes a [`Host`] rather than a `winit` key so that it and
 /// [`keymap::RESERVED`] can be checked against each other — see
 /// `every_reserved_key_does_something`. A key reserved from the machine and
@@ -110,8 +111,35 @@ enum Command {
 const fn command(host: Host) -> Option<Command> {
     match host {
         Host::Named(Named::Escape) => Some(Command::Reset),
-        Host::Named(Named::F11) => Some(Command::Fullscreen),
-        Host::Named(Named::F12) => Some(Command::Screenshot),
+        _ => None,
+    }
+}
+
+/// The modifier that turns a key into one of the frontend's own.
+///
+/// The command key on a Mac, the Windows key elsewhere. The TO7/70 has no
+/// counterpart to it — its modifiers are shift and `CONTROL` — so nothing is
+/// taken away from the machine by claiming it, which is why only the reset
+/// needs a key of its own.
+///
+/// It replaces the function keys, which were the obvious choice and were
+/// wrong: macOS binds F11 to Show Desktop and F12 to Notification Centre
+/// before an application ever sees them, and F1 to F4 to brightness and
+/// Mission Control. A shortcut the window system eats is a shortcut that does
+/// not exist.
+const COMMAND_MODIFIER: ModifiersState = ModifiersState::SUPER;
+
+/// What a key held with [`COMMAND_MODIFIER`] does.
+///
+/// Matched on where the key **is** rather than on what it produces. A
+/// character is a meaning and belongs to the layout; a shortcut is a place on
+/// the keyboard, and holding a modifier changes what a key produces on most
+/// layouts anyway — on a French Mac the letter under `S` stops being `s` the
+/// moment a modifier is down.
+const fn shortcut(code: KeyCode) -> Option<Command> {
+    match code {
+        KeyCode::KeyF => Some(Command::Fullscreen),
+        KeyCode::KeyS => Some(Command::Screenshot),
         _ => None,
     }
 }
@@ -148,8 +176,6 @@ const fn named_host(named: NamedKey) -> Option<Host> {
         NamedKey::Escape => Named::Escape,
         NamedKey::Tab => Named::Tab,
         NamedKey::F3 => Named::F3,
-        NamedKey::F11 => Named::F11,
-        NamedKey::F12 => Named::F12,
         NamedKey::Shift => Named::Shift,
         NamedKey::Control => Named::Control,
         NamedKey::Home => Named::Home,
@@ -185,6 +211,10 @@ struct Emulator {
     /// When frame 0 was due. Every deadline is measured from here — see
     /// `pace`.
     start: Instant,
+    /// What the host's modifier keys are doing. Only [`COMMAND_MODIFIER`] is
+    /// read; shift reaches the machine through the key table, not through
+    /// this.
+    modifiers: ModifiersState,
     /// The surface size the buffer was last sized for. Resizing it is not
     /// free, and a window that has not changed size does not need it.
     surface: (u32, u32),
@@ -221,6 +251,7 @@ impl Emulator {
             pixels: None,
             scale,
             start: Instant::now(),
+            modifiers: ModifiersState::empty(),
             surface: (0, 0),
             frame: 0,
             dropped: 0,
@@ -436,6 +467,30 @@ impl ApplicationHandler for Emulator {
             // what keeps it right while the window is being resized, when the
             // platform may hold the loop and deliver nothing else.
             WindowEvent::RedrawRequested | WindowEvent::Resized(_) => self.draw(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                // Nothing reaches the machine while the command modifier is
+                // down, so anything held when it goes down would stay held.
+                if self.modifiers.contains(COMMAND_MODIFIER) {
+                    self.release_everything();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if self.modifiers.contains(COMMAND_MODIFIER) =>
+            {
+                // A shortcut, or nothing. The machine hears none of it: the
+                // TO7/70 has no key like this modifier, so a character typed
+                // with it down was not meant for the machine.
+                if event.state == ElementState::Pressed && !event.repeat {
+                    if let PhysicalKey::Code(code) = event.physical_key {
+                        match shortcut(code) {
+                            Some(Command::Fullscreen) => self.toggle_fullscreen(),
+                            Some(Command::Screenshot) => self.screenshot(),
+                            Some(Command::Reset) | None => {}
+                        }
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let Some(host) = host(&event.logical_key) else {
                     return;
@@ -522,6 +577,27 @@ mod tests {
             assert!(
                 command(Host::Named(reserved)).is_some(),
                 "{reserved:?} is held back from the machine and does nothing"
+            );
+        }
+    }
+
+    /// Every command has a key. Adding a `Command` and forgetting to bind it
+    /// leaves a feature that exists in the type and nowhere else.
+    #[test]
+    fn every_command_is_reachable() {
+        let bare: Vec<Command> = keymap::RESERVED
+            .into_iter()
+            .filter_map(|named| command(Host::Named(named)))
+            .collect();
+        let combos: Vec<Command> = [KeyCode::KeyF, KeyCode::KeyS]
+            .into_iter()
+            .filter_map(shortcut)
+            .collect();
+
+        for wanted in [Command::Reset, Command::Fullscreen, Command::Screenshot] {
+            assert!(
+                bare.contains(&wanted) || combos.contains(&wanted),
+                "{wanted:?} cannot be reached from any key"
             );
         }
     }

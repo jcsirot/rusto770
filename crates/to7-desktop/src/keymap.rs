@@ -89,8 +89,6 @@ pub enum Named {
     Escape,
     Tab,
     F3,
-    F11,
-    F12,
     Shift,
     Control,
     Home,
@@ -178,6 +176,10 @@ use Named::{
 /// reset that also typed one would be worse. `no_reserved_key_is_in_the_table`
 /// is what enforces it, and it can only do so against a list it can read.
 ///
+/// It is a short list because the frontend's other commands are on a modifier
+/// the machine has no use for, and take nothing away from it. Only the reset
+/// costs the machine a key.
+///
 /// `Escape` is the reset, and that one is **not** an arbitrary choice: the
 /// TO7/70's RESET is a large button at the top left of the machine, which is
 /// where `Escape` sits on a modern keyboard. The reset is the one thing here
@@ -186,7 +188,7 @@ use Named::{
 ///
 /// It costs the Thomson's `STOP` its obvious host key, which moves to `F3` —
 /// that one *is* a choice, like the other keys the host does not have.
-pub const RESERVED: [Named; 3] = [Named::Escape, Named::F11, Named::F12];
+pub const RESERVED: [Named; 1] = [Named::Escape];
 
 /// The whole mapping, one line per host key.
 ///

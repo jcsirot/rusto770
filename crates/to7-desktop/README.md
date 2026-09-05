@@ -63,14 +63,36 @@ not measurements**:
 | `CLEAR` | F2 | no counterpart |
 | `STOP` | F3 | Escape would have been the obvious one — it is the reset |
 
-The frontend keeps three keys for itself. None of them is a Thomson key, and a
-test keeps it that way:
+The frontend keeps one key for itself and puts everything else behind the
+**command modifier** — `Cmd` on a Mac, the Windows key elsewhere:
 
 | key | what it does |
 |---|---|
 | `Escape` | reset — builds the machine again from the same ROMs and cartridge |
-| `F11` | borderless fullscreen, on and off |
-| `F12` | screenshot, written as `to7-<seconds>.png` in the working directory |
+| `Cmd`+`F` | borderless fullscreen, on and off |
+| `Cmd`+`S` | screenshot, written as `to7-<seconds>.png` in the working directory |
+
+Only `Escape` costs the machine a key, and a test keeps it out of the table.
+The TO7/70 has no key like the command modifier — its modifiers are shift and
+`CONTROL` — so nothing reaches the machine while it is held, and the shortcuts
+take nothing away.
+
+**Not the function keys**, which were the obvious choice and were wrong: macOS
+binds F11 to Show Desktop and F12 to Notification Centre before an application
+ever sees them. A shortcut the window system eats is a shortcut that does not
+exist.
+
+The shortcuts are matched on where the key **is**, not on what it produces: a
+character is a meaning and belongs to the layout, and holding a modifier
+changes what a key produces on most layouts anyway.
+
+### One thing to check on macOS
+
+`ACC`, `CLEAR` and `STOP` are on F1, F2 and F3, and macOS binds those to
+brightness and Mission Control unless **Keyboard → "Use F1, F2, etc. keys as
+standard function keys"** is on. Without it those three Thomson keys cannot be
+pressed. Everything else — letters, digits, punctuation, Enter, Space, the
+arrows, Backspace, Tab — is unaffected.
 
 The screenshot is **the same PNG the tools produce**, from the same encoder in
 `to7-files`: 320 x 200 indexed, one pixel per pixel, no border and no scaling.
