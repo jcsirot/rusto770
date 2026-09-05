@@ -15,13 +15,15 @@ use std::time::Instant;
 use clap::Parser;
 use pixels::{Pixels, SurfaceTexture};
 use to7_core::{Machine, System};
+use to7_desktop::keymap::{self, Host, Named};
 use to7_desktop::pace::{self, Pace};
 use to7_desktop::scale;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowId};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Fullscreen, Window, WindowId};
 
 /// A TO7/70, in a window.
 #[derive(Debug, Parser)]
@@ -60,24 +62,103 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(to7_files::Image::load)
         .transpose()?;
 
-    let machine = Machine::with_cartridge(
-        &roms.monitor,
-        &roms.mc6846,
-        cartridge.as_ref().map(to7_files::Image::cartridge),
-    );
-
     let event_loop = EventLoop::new()?;
     // `Poll` rather than `Wait`: the machine has somewhere to be every 19.968
     // ms whether or not anything happened, so the loop asks to be called back
     // and `about_to_wait` decides how long to give the host in between.
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut Emulator::new(machine, options.scale))?;
+    event_loop.run_app(&mut Emulator::new(roms, cartridge, options.scale))?;
     Ok(())
+}
+
+/// A machine with the ROMs and whatever is in the slot.
+///
+/// One function because the reset key needs to do exactly what the start-up
+/// did; two copies of this is how a reset comes to differ from a cold start.
+fn build(roms: &to7_files::Roms, cartridge: Option<&to7_files::Image>) -> Machine {
+    Machine::with_cartridge(
+        &roms.monitor,
+        &roms.mc6846,
+        cartridge.map(to7_files::Image::cartridge),
+    )
+}
+
+/// The keys the frontend keeps for itself.
+///
+/// None of them is a Thomson key — `keymap`'s `no_reserved_key_is_in_the_table`
+/// is what keeps that true — so nothing here can also type a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    /// Build the machine again from the same ROMs and the same cartridge.
+    Reset,
+    /// Borderless fullscreen, on and off.
+    Fullscreen,
+    /// Write the frame as the same PNG the tools produce.
+    Screenshot,
+}
+
+/// What the host key does, if it is one of ours.
+const fn command(key: &Key) -> Option<Command> {
+    match key {
+        Key::Named(NamedKey::F5) => Some(Command::Reset),
+        Key::Named(NamedKey::F11) => Some(Command::Fullscreen),
+        Key::Named(NamedKey::F12) => Some(Command::Screenshot),
+        _ => None,
+    }
+}
+
+/// `winit`'s idea of a key, as the table's.
+///
+/// The library does not depend on `winit` — the mapping is testable without a
+/// window system, and this is the seam that keeps it that way. It is a
+/// translation and nothing more: every decision about what a key *means* is in
+/// `keymap`.
+fn host(key: &Key) -> Option<Host> {
+    match key {
+        // A `Character` can be more than one `char` — a dead key resolving to
+        // a combining sequence, for instance. The Thomson has no such key, so
+        // anything longer than one is not one of ours.
+        Key::Character(text) => {
+            let mut characters = text.chars();
+            match (characters.next(), characters.next()) {
+                (Some(character), None) => Some(Host::Char(character)),
+                _ => None,
+            }
+        }
+        Key::Named(named) => named_host(*named),
+        _ => None,
+    }
+}
+
+/// The named half of the translation, one line per name.
+const fn named_host(named: NamedKey) -> Option<Host> {
+    let named = match named {
+        NamedKey::Enter => Named::Enter,
+        NamedKey::Space => Named::Space,
+        NamedKey::Backspace => Named::Backspace,
+        NamedKey::Escape => Named::Escape,
+        NamedKey::Tab => Named::Tab,
+        NamedKey::Shift => Named::Shift,
+        NamedKey::Control => Named::Control,
+        NamedKey::Home => Named::Home,
+        NamedKey::ArrowUp => Named::ArrowUp,
+        NamedKey::ArrowDown => Named::ArrowDown,
+        NamedKey::ArrowLeft => Named::ArrowLeft,
+        NamedKey::ArrowRight => Named::ArrowRight,
+        NamedKey::F1 => Named::F1,
+        NamedKey::F2 => Named::F2,
+        _ => return None,
+    };
+    Some(Host::Named(named))
 }
 
 /// The machine, the window it is shown in, and where the loop has got to.
 struct Emulator {
     system: System<Machine>,
+    /// Kept so the reset key can build the machine again. Nothing else reads
+    /// them once it has started.
+    roms: to7_files::Roms,
+    cartridge: Option<to7_files::Image>,
     /// Set once the event loop has come up. `winit` will not create a window
     /// before that, and on some platforms may tear one down and ask again.
     window: Option<Arc<Window>>,
@@ -119,9 +200,11 @@ impl std::fmt::Debug for Emulator {
 }
 
 impl Emulator {
-    fn new(machine: Machine, scale: u32) -> Self {
+    fn new(roms: to7_files::Roms, cartridge: Option<to7_files::Image>, scale: u32) -> Self {
         Self {
-            system: System::new(machine),
+            system: System::new(build(&roms, cartridge.as_ref())),
+            roms,
+            cartridge,
             window: None,
             pixels: None,
             scale,
@@ -158,6 +241,86 @@ impl Emulator {
         }
         self.frame += 1;
         self.draw();
+    }
+
+    /// A host key going down or coming up.
+    ///
+    /// Repeats are dropped: the host sends them because a text field wants
+    /// them, and a key that is already down cannot be pressed again in a
+    /// matrix. Passing them on would release the key between repeats and give
+    /// the monitor's scan a key that flickers.
+    fn key(&mut self, event: &KeyEvent) {
+        if event.repeat {
+            return;
+        }
+        let Some(host) = host(&event.logical_key) else {
+            return;
+        };
+        let Some(key) = keymap::lookup(host) else {
+            return;
+        };
+        self.system
+            .bus_mut()
+            .set_key(key, event.state == ElementState::Pressed);
+    }
+
+    /// Lets go of everything.
+    ///
+    /// The host stops sending key events when the window loses the focus, so a
+    /// key held across a window switch would otherwise still be down when it
+    /// comes back — and the monitor would be scanning a key nobody is
+    /// pressing.
+    fn release_everything(&mut self) {
+        for entry in to7_core::keyboard::KEYS {
+            self.system.bus_mut().set_key(entry.key, false);
+        }
+    }
+
+    /// Builds the machine again, from the same ROMs and the same cartridge.
+    ///
+    /// A cold start rather than the TO7/70's own RESET button: what that
+    /// button does to RAM has not been measured, and a frontend is not where
+    /// that question gets answered. What this does is exactly what starting
+    /// the program does, which is a thing with no doubt in it.
+    fn reset(&mut self) {
+        self.system = System::new(build(&self.roms, self.cartridge.as_ref()));
+    }
+
+    /// Writes the frame as a PNG beside wherever the program was run.
+    ///
+    /// The same file the tools produce, from the same encoder: that is what
+    /// turns "I saw something odd" into something the comparison machinery can
+    /// pick up, and it is why the encoder is in `to7-files` rather than in
+    /// either caller.
+    fn screenshot(&self) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+
+        let mut path = PathBuf::from(format!("to7-{stamp}.png"));
+        // A second screenshot inside the same second must not overwrite the
+        // first.
+        for suffix in 2..100 {
+            if !path.exists() {
+                break;
+            }
+            path = PathBuf::from(format!("to7-{stamp}-{suffix}.png"));
+        }
+
+        let png = to7_files::screenshot::png(&self.system.bus().frame());
+        match std::fs::write(&path, png) {
+            Ok(()) => eprintln!("wrote {}", path.display()),
+            Err(e) => eprintln!("{}: {e}", path.display()),
+        }
+    }
+
+    /// Borderless fullscreen, on and off. Borderless rather than exclusive:
+    /// nothing here wants to change the display's mode.
+    fn toggle_fullscreen(&self) {
+        if let Some(window) = self.window.as_ref() {
+            let full = window.fullscreen().is_none();
+            window.set_fullscreen(full.then(|| Fullscreen::Borderless(None)));
+        }
     }
 
     /// Puts the machine's current frame on the window.
@@ -251,6 +414,22 @@ impl ApplicationHandler for Emulator {
             // what keeps it right while the window is being resized, when the
             // platform may hold the loop and deliver nothing else.
             WindowEvent::RedrawRequested | WindowEvent::Resized(_) => self.draw(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                match command(&event.logical_key) {
+                    // On the way down only: a command that fired again on the
+                    // way up would reset twice and screenshot twice.
+                    Some(command) if event.state == ElementState::Pressed && !event.repeat => {
+                        match command {
+                            Command::Reset => self.reset(),
+                            Command::Fullscreen => self.toggle_fullscreen(),
+                            Command::Screenshot => self.screenshot(),
+                        }
+                    }
+                    Some(_) => {}
+                    None => self.key(&event),
+                }
+            }
+            WindowEvent::Focused(false) => self.release_everything(),
             _ => {}
         }
     }

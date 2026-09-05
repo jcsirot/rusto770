@@ -1,0 +1,114 @@
+# to7-desktop
+
+A TO7/70 in a window. A keyboard, a screen, and the machine running at its own
+speed — no sound, no light pen, no joysticks, no cassette.
+
+## Running it
+
+```sh
+cargo run --release -p to7-desktop -- roms/to770.zip --cartridge roms/basic.m7
+```
+
+**`--release`, and it matters.** A debug build is far too slow to keep a
+19.968 ms frame and the window stays empty long enough to look broken.
+
+The cartridge is optional; without one the machine boots to the monitor.
+
+| option | what it does |
+|---|---|
+| `<ROMSET>` | the MAME romset zip, positional and required |
+| `--cartridge <IMAGE>` | a `.m7` image for the slot |
+| `--scale <N>` | the starting scale factor, 1 to 16, default 4 |
+
+## Where the ROMs go
+
+**They are not in this repository and never will be**: the Thomson ROMs are not
+redistributable. `roms/` is gitignored and is where they are expected.
+
+Two files are needed, read straight out of a MAME `to770` romset zip under
+MAME's own names — `to770.i29`, the monitor, and `tha010_ef6846p.i33`, the
+MC6846's internal ROM. The archive can be used exactly as it comes; nothing
+needs unpacking.
+
+A cartridge image is a raw Memo7 dump, bank *n* at offset *n* x 16 KB.
+
+## The keys
+
+The mapping is **symbolic**: the host key that produces `A` is the Thomson `A`,
+whatever layout the host is set to. It is a table, one line per host key, in
+`src/keymap.rs` — changing it is editing a list.
+
+Letters, digits and `. , / * + - @` are themselves. Shift and Control are
+themselves. So are the four arrows.
+
+The TO7/70 has five keys a modern keyboard does not, and these are **choices,
+not measurements**:
+
+| Thomson | host | why |
+|---|---|---|
+| `EFF` (erase) | Backspace | the host's erase key |
+| `STOP` | Escape | the host's interrupt key |
+| `INS` (insert) | Tab | no counterpart; a key that is free |
+| `ACC` (accent) | F1 | no counterpart |
+| `CLEAR` | F2 | no counterpart |
+
+The frontend keeps three keys for itself. None of them is a Thomson key, and a
+test keeps it that way:
+
+| key | what it does |
+|---|---|
+| `F5` | reset — builds the machine again from the same ROMs and cartridge |
+| `F11` | borderless fullscreen, on and off |
+| `F12` | screenshot, written as `to7-<seconds>.png` in the working directory |
+
+The screenshot is **the same PNG the tools produce**, from the same encoder in
+`to7-files`: 320 x 200 indexed, one pixel per pixel, no border and no scaling.
+That is the point of it beyond convenience — it turns something noticed by eye
+into a file the comparison machinery can pick up.
+
+`F5` is a cold start rather than the TO7/70's own RESET button. What that
+button does to RAM has not been measured, and a frontend is not where that
+question gets answered.
+
+## The window
+
+Resizable, and the picture fits itself to it: the largest **integer** factor
+that fits, nearest-neighbour, centred, never below 1. Integer factors keep the
+pixels crisp — anything else turns a sharp 8 x 1 attribute cell, which is what
+the TO7/70's colour encoding is, into mush.
+
+The bands left over are filled with **the machine's own border colour**, out of
+the MC6846's port, so a program that changes the border changes the surround.
+
+The factor is computed against the **physical** surface, so the picture is
+sharp on a Retina display rather than soft on exactly the screens where
+sharpness is the point. `--scale` is in logical pixels, because that is what
+somebody asking for "4x" means by it.
+
+**The pixels are square, and the real machine's are not.** 320 across a 4:3
+screen makes them about 1.2 times taller than wide. Correcting it means
+independent horizontal and vertical factors; it is a nicety rather than a need
+and is not done.
+
+## The loop, and the one decision in it
+
+The machine runs at 1 MHz and a frame is 19 968 cycles — 50.08 Hz, which
+divides into no host refresh rate. So the pacing is on the machine's clock:
+run a frame's worth of cycles, present, and wait until that frame's deadline.
+Every deadline is measured from one origin, so nothing drifts.
+
+**When the host falls behind, the missed frames are dropped, not caught up.**
+Nothing without sound needs emulated time to track wall time exactly, and
+catching up makes the machine lurch. The count is reported on the way out. This
+is the first thing audio will have to revisit.
+
+## What is not here, deliberately
+
+No sound, no light pen, no joysticks, no cassette. No debugger, no menus, no
+file dialog.
+
+And **no machine behaviour**. If something needs fixing about timing, the
+keyboard matrix or a peripheral, it belongs in `to7-core`, where the tests and
+the MAME comparisons can reach it. A frontend is where a quirk is easiest to
+paper over, and one papered over here is invisible to every instrument this
+project has.
