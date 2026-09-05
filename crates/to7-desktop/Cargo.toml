@@ -1,0 +1,19 @@
+[package]
+name = "to7-desktop"
+description = "A window, a keyboard and the machine running at its own speed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# The machine. Everything this crate knows about a TO7/70 comes from here, and
+# nothing about a TO7/70 is decided here: a frontend is a window and an event
+# pump, and a quirk papered over in one is invisible to every instrument this
+# project has built.
+to7-core = { path = "../to7-core" }
+
+[lints]
+workspace = true

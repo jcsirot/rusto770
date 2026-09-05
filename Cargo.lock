@@ -412,6 +412,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "to7-desktop"
+version = "0.1.0"
+dependencies = [
+ "to7-core",
+]
+
+[[package]]
 name = "to7-files"
 version = "0.1.0"
 dependencies = [
