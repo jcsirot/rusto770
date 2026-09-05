@@ -412,18 +412,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "to7-files"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "png",
+ "to7-core",
+ "zip",
+]
+
+[[package]]
 name = "to7-tools"
 version = "0.1.0"
 dependencies = [
  "asm6809",
  "clap",
- "flate2",
  "m6809",
- "png",
  "serde",
  "serde_json",
  "to7-core",
- "zip",
+ "to7-files",
 ]
 
 [[package]]

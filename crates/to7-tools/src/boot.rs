@@ -21,10 +21,10 @@
 use std::path::Path;
 
 use m6809::Trap;
+use to7_files::romset;
 
 use crate::compare::{self, Outcome, WindowOutcome};
 use crate::config::{Configuration, Fingerprint};
-use crate::romset;
 use crate::run::{Trace, Watched};
 use crate::trace;
 

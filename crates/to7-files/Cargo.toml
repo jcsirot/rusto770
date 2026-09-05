@@ -1,0 +1,33 @@
+[package]
+name = "to7-files"
+description = "The files around the machine: romsets and cartridge images in, screenshots out"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# The sizes and the checks are the machine's: a romset entry is the length
+# `to7-core` expects, and an image is legal exactly when `Cartridge::load`
+# accepts it. Nothing here has an opinion of its own about either.
+to7-core = { path = "../to7-core" }
+# The two TO7/70 ROMs come out of a MAME romset zip, whose entries are
+# deflated: an inflate is needed and is not something to write by hand here.
+# Version 7 rather than 8 because `rust-toolchain.toml` pins 1.85 and zip 8
+# requires 1.88. Decompression only: no compression backend, no encryption,
+# no timestamps.
+zip = { version = "7.2", default-features = false, features = ["deflate-flate2"] }
+# Named here only to pick zip's inflate backend: `deflate-flate2` turns flate2
+# on but leaves the choice of backend to whoever depends on it. `rust_backend`
+# is miniz_oxide, so nothing here needs a C toolchain.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# A screenshot has to leave the process as a file someone can look at. Writing
+# the container by hand was tried and reverted: an emulator is complex enough
+# on its own without sixty lines of PNG plumbing sitting next to it, and
+# nothing about a sixteen-colour indexed image is this project's problem.
+png = "0.18.1"
+
+[lints]
+workspace = true

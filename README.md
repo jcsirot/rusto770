@@ -244,6 +244,7 @@ crates/
   m6809/      the CPU alone, knows nothing about the TO7/70
   asm6809/    a small 6809 assembler, so tests can be read
   to7-core/   the machine around the CPU: memory map and peripherals
+  to7-files/  romsets and cartridge images in, screenshots out
   to7-tools/  the corpus pipeline, the boot trace comparator and the probes
 corpus/       the harvested cases, one file per mnemonic
 ```

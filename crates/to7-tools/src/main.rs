@@ -44,9 +44,10 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use to7_files::romset;
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
 use to7_tools::config::{Configuration, Fingerprint};
-use to7_tools::{batch, boot, corpus, coverage, harvest, probe, romset, video};
+use to7_tools::{batch, boot, corpus, coverage, harvest, probe, video};
 
 #[derive(Debug, Parser)]
 #[command(about = "The MAME-derived corpus, the boot comparison, and the screen")]
@@ -817,7 +818,7 @@ fn run_video(
 
     let frame = ran.machine.frame();
     let border = frame.border() as usize;
-    std::fs::write(png, video::png(&frame))?;
+    std::fs::write(png, to7_files::screenshot::png(&frame))?;
     println!(
         "\nscreen: {}x{} written to {}, border index {border} ({})",
         to7_core::WIDTH,

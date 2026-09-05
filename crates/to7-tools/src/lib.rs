@@ -43,7 +43,7 @@
 //!
 //! A different question with the same machinery: **how many instructions of
 //! the monitor's boot do we execute identically to MAME?** [`boot`] ties it
-//! together — [`romset`] loads the ROMs, `to7-core` is the machine, [`run`]
+//! together — `to7-files` loads the ROMs, `to7-core` is the machine, [`run`]
 //! turns any [`m6809::Bus`] into a trace of the same shape MAME produces, and
 //! [`compare`] walks the two and says where they part.
 //!
@@ -56,8 +56,9 @@
 //! A third question, same oracle, much cheaper than a trace: **do the sixteen
 //! kilobytes our machine computed equal the sixteen kilobytes MAME computed,
 //! at the same cycle?** [`video`] captures MAME's copy, compares ours against
-//! it, and renders the frame `to7-core` builds — the `png` crate writes the
-//! file, because the picture belongs in the tool and not in the machine.
+//! it, and renders the frame `to7-core` builds — `to7-files` writes the file,
+//! because the picture belongs neither in the machine nor in one caller: the
+//! frontend's screenshot key produces the same PNG.
 //!
 //! Every byte of video RAM is downstream of the memory map, the page
 //! switching, the MC6846's port, both PIAs and every instruction that ran, so
@@ -126,7 +127,6 @@ pub mod harvest;
 pub mod layout;
 pub mod probe;
 pub mod rng;
-pub mod romset;
 pub mod run;
 pub mod trace;
 pub mod video;
