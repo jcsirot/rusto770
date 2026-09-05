@@ -56,11 +56,21 @@
 //! | shift and `P R I N T` | `PRINT` — shift does nothing to a letter |
 //! | `* + - . , /` | `*+-.,/` |
 //! | shift and those six | `:;=><?` |
+//! | shift and `1` to `9` | `!"#$%&'()` |
+//! | shift and `0` | a blank |
 //!
-//! That last row is worth more than it looks: those are exactly the shifted
-//! legends `to7_core::Key` documents, transcribed from MAME's `INPUT_PORTS`.
-//! Two independent sources — MAME's port names and BASIC's own output —
-//! agreeing about the same six keys.
+//! The punctuation row is worth more than it looks: those are exactly the
+//! shifted legends `to7_core::Key` documents, transcribed from MAME's
+//! `INPUT_PORTS`. Two independent sources — MAME's port names and BASIC's own
+//! output — agreeing about the same six keys.
+//!
+//! The digit row is where `"`, `(` and `)` live, and there was no way to guess
+//! it: the TO7/70 has no key of its own for any of the three, and BASIC cannot
+//! be used without them. Nothing but the machine could have said which digit
+//! carries which.
+//!
+//! `CONTROL` is a third possibility and is not one: held with a digit, a
+//! letter or a punctuation key it changes nothing about what appears.
 //!
 //! So every entry carries the shift state the *character* needs, and the
 //! host's own shift key is one entry among the rest. A key press asserts the
@@ -195,7 +205,7 @@ pub const RESERVED: [Named; 1] = [Named::Escape];
 /// Every one of the TO7/70's 57 keys is reachable, and no host key appears
 /// twice; `the_table_reaches_every_matrix_key` and
 /// `no_host_key_is_claimed_twice` are what keep that true as lines are edited.
-pub const MAPPINGS: [Mapping; 90] = [
+pub const MAPPINGS: [Mapping; 99] = [
     // ------------------------------------------------ letters, both cases
     //
     // Both cases reach the same key with the shift *released*, because shift
@@ -279,7 +289,22 @@ pub const MAPPINGS: [Mapping; 90] = [
     Mapping::plain('+', Key::Plus),
     Mapping::plain('-', Key::Minus),
     Mapping::plain('@', Key::At),
-    // ------------------------------------------------ and their shifted legends
+    // ------------------------------------------------ the digit row shifted
+    //
+    // Where `"`, `(` and `)` come from, which is not a small matter: BASIC
+    // cannot be used without them and the TO7/70 has no key of their own.
+    // Measured at the prompt, key by key. `0` is the one gap — under shift it
+    // emits a blank, so there is nothing to map to it.
+    Mapping::shifted('!', Key::D1),
+    Mapping::shifted('"', Key::D2),
+    Mapping::shifted('#', Key::D3),
+    Mapping::shifted('$', Key::D4),
+    Mapping::shifted('%', Key::D5),
+    Mapping::shifted('&', Key::D6),
+    Mapping::shifted('\'', Key::D7),
+    Mapping::shifted('(', Key::D8),
+    Mapping::shifted(')', Key::D9),
+    // ------------------------------------------------ and the punctuation's
     //
     // Measured at the BASIC prompt, and the same six MAME's port names give.
     Mapping::shifted('>', Key::Period),
@@ -319,7 +344,7 @@ pub const MAPPINGS: [Mapping; 90] = [
 
 /// The line of the table a host key matches, if it matches one.
 ///
-/// A linear walk of 90 entries, once per key event: a host cannot press keys
+/// A linear walk of 99 entries, once per key event: a host cannot press keys
 /// fast enough for this to be worth a map, and a table that can be read top to
 /// bottom is worth more than the saved microsecond.
 #[must_use]
@@ -461,6 +486,32 @@ mod tests {
 
             assert_eq!((up.key, up.shift), (key, Modifier::Released), "{plain}");
             assert_eq!((down.key, down.shift), (key, Modifier::Held), "{shifted}");
+        }
+    }
+
+    /// The characters BASIC cannot do without, and where they actually are.
+    ///
+    /// `"`, `(` and `)` have no key of their own on this machine: they are the
+    /// shifted legends of `2`, `8` and `9`, which nothing but the machine
+    /// could have said. Measured at the prompt — see the module
+    /// documentation.
+    #[test]
+    fn the_shifted_digits_are_where_the_string_punctuation_lives() {
+        for (character, key) in [
+            ('!', Key::D1),
+            ('"', Key::D2),
+            ('#', Key::D3),
+            ('$', Key::D4),
+            ('%', Key::D5),
+            ('&', Key::D6),
+            ('\'', Key::D7),
+            ('(', Key::D8),
+            (')', Key::D9),
+        ] {
+            let mapping = lookup(Host::Char(character)).expect("a shifted digit");
+
+            assert_eq!(mapping.key, key, "{character}");
+            assert_eq!(mapping.shift, Modifier::Held, "{character}");
         }
     }
 
