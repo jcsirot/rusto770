@@ -8,12 +8,12 @@
 //!
 //! Read `README.md` in this directory for how to run it.
 
-use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use clap::Parser;
+use pixels::{Pixels, SurfaceTexture};
 use to7_core::{Machine, System};
 use to7_desktop::pace::{self, Pace};
 use to7_desktop::scale;
@@ -80,14 +80,21 @@ struct Emulator {
     system: System<Machine>,
     /// Set once the event loop has come up. `winit` will not create a window
     /// before that, and on some platforms may tear one down and ask again.
-    window: Option<Rc<Window>>,
-    surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
+    window: Option<Arc<Window>>,
+    /// Where the picture goes. Its buffer is the window's own size, in
+    /// physical pixels: `scale.rs` does the scaling, and `pixels` carries the
+    /// result to the GPU. See this crate's `Cargo.toml` for why it is not the
+    /// other way round.
+    pixels: Option<Pixels<'static>>,
     /// The starting scale factor, for the window's initial size only. After
     /// that the window's own size decides, through `scale::fit`.
     scale: u32,
     /// When frame 0 was due. Every deadline is measured from here — see
     /// `pace`.
     start: Instant,
+    /// The surface size the buffer was last sized for. Resizing it is not
+    /// free, and a window that has not changed size does not need it.
+    surface: (u32, u32),
     /// The frame the loop is about to run.
     frame: u64,
     /// How many frames have been given up to a host that fell behind. Counted
@@ -100,8 +107,8 @@ struct Emulator {
 }
 
 impl std::fmt::Debug for Emulator {
-    /// By hand because neither `softbuffer::Surface` nor `Window` derives it,
-    /// and the workspace warns on a missing one.
+    /// By hand because neither `Pixels` nor `Window` derives it, and the
+    /// workspace warns on a missing one.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Emulator")
             .field("frame", &self.frame)
@@ -116,9 +123,10 @@ impl Emulator {
         Self {
             system: System::new(machine),
             window: None,
-            surface: None,
+            pixels: None,
             scale,
             start: Instant::now(),
+            surface: (0, 0),
             frame: 0,
             dropped: 0,
             stopped: false,
@@ -154,35 +162,36 @@ impl Emulator {
 
     /// Puts the machine's current frame on the window.
     fn draw(&mut self) {
-        let (Some(window), Some(surface)) = (self.window.as_ref(), self.surface.as_mut()) else {
+        let (Some(window), Some(pixels)) = (self.window.as_ref(), self.pixels.as_mut()) else {
             return;
         };
+        // Physical, which is the whole point: on a Retina display a
+        // 1280-logical-pixel window has 2560 physical ones, and a factor taken
+        // from the logical size would be half what it should be.
         let size = window.inner_size();
-        let (Some(width), Some(height)) =
-            (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
-        else {
-            // A minimised window is zero by zero on some platforms, and
-            // `softbuffer` will not take that.
-            return;
-        };
-
-        if surface.resize(width, height).is_err() {
+        if size.width == 0 || size.height == 0 {
+            // A minimised window is zero by zero on some platforms.
             return;
         }
-        let Ok(mut buffer) = surface.buffer_mut() else {
-            return;
-        };
 
-        // `size` is physical, which is the whole point: on a Retina display a
-        // 1280-logical-pixel window has 2560 physical ones, and a factor
-        // computed against the logical size would be half what it should be.
+        if (size.width, size.height) != self.surface {
+            if pixels.resize_surface(size.width, size.height).is_err()
+                || pixels.resize_buffer(size.width, size.height).is_err()
+            {
+                return;
+            }
+            self.surface = (size.width, size.height);
+        }
+
         scale::present(
             &self.system.bus().frame(),
             size.width,
             size.height,
-            &mut buffer,
+            pixels.frame_mut(),
         );
-        let _ = buffer.present();
+        if let Err(e) = pixels.render() {
+            eprintln!("the frame could not be drawn: {e}");
+        }
     }
 }
 
@@ -205,7 +214,7 @@ impl ApplicationHandler for Emulator {
             .with_inner_size(size);
 
         let window = match event_loop.create_window(attributes) {
-            Ok(window) => Rc::new(window),
+            Ok(window) => Arc::new(window),
             Err(e) => {
                 eprintln!("no window: {e}");
                 event_loop.exit();
@@ -213,10 +222,13 @@ impl ApplicationHandler for Emulator {
             }
         };
 
-        match softbuffer::Context::new(window.clone())
-            .and_then(|context| softbuffer::Surface::new(&context, window.clone()))
-        {
-            Ok(surface) => self.surface = Some(surface),
+        let physical = window.inner_size();
+        let surface = SurfaceTexture::new(physical.width, physical.height, window.clone());
+        match Pixels::new(physical.width.max(1), physical.height.max(1), surface) {
+            Ok(pixels) => {
+                self.surface = (physical.width, physical.height);
+                self.pixels = Some(pixels);
+            }
             Err(e) => {
                 eprintln!("no surface to draw on: {e}");
                 event_loop.exit();

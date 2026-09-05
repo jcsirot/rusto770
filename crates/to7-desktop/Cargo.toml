@@ -21,11 +21,17 @@ to7-files = { path = "../to7-files" }
 # The window and its events. 0.30 rather than the 0.31 betas: a frontend is
 # the one place where a beta's churn buys nothing.
 winit = "0.30"
-# Pixels onto the window. A CPU-side buffer blitted across, which is what this
-# actually is — `pixels` would pull `wgpu` and a shader pipeline to do a
-# memcpy. Scaling a 320 x 200 frame by an integer factor is a nested loop, and
-# it is in `scale.rs` where it can be tested.
-softbuffer = "0.4"
+# Pixels onto the window. This started on `softbuffer`, which is the smaller
+# dependency and was the right first choice — a CPU-side buffer blitted across
+# is what this actually is. It was measured and it does not hold: its `present`
+# costs about 12.5 ns per pixel on macOS, linear in the window's area, so a
+# 2560 x 1600 Retina surface takes 52 ms and caps the default window at 20 Hz
+# against a 19.968 ms frame. `pixels` hands the buffer to the GPU instead.
+#
+# What it is *not* used for is scaling. The frame is drawn at the window's own
+# size by `scale.rs`, which is ours and has tests; `pixels` carries the result
+# across and nothing more.
+pixels = "0.15"
 # The romset and the cartridge come from the command line, and nothing else
 # does: no menus, no file dialog.
 clap = { version = "4", features = ["derive"] }

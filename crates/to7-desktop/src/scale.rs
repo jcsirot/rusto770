@@ -91,58 +91,96 @@ pub const fn fit(surface_width: u32, surface_height: u32) -> Placement {
     }
 }
 
-/// One palette index as the `0x00RR_GGBB` a software framebuffer wants.
+/// How many bytes one pixel takes in the buffer this draws into.
+pub const BYTES_PER_PIXEL: usize = 4;
+
+/// The sixteen colours as the RGBA bytes a texture wants.
 ///
-/// The palette itself is `to7-core`'s, taken from MAME's `thomson_m.cpp` and
-/// cited there. Nothing about the colours is decided here.
+/// The colours themselves are `to7-core`'s, taken from MAME's `thomson_m.cpp`
+/// and cited there. Nothing about them is decided here — this is a change of
+/// units and nothing else. Alpha is opaque throughout: the TO7/70 has no
+/// notion of one.
+///
+/// **Call it once and keep the result.** `to7_core::video::palette()`
+/// *computes* the sixteen colours, a `powf` per component, rather than reading
+/// a table. That is right there — keeping the arithmetic is what keeps the
+/// twelve-bit entries the thing that was transcribed from MAME — and it makes
+/// the function far too expensive to call per pixel. Calling it per pixel is
+/// exactly what this module did at first: 24 million `powf` calls a frame, and
+/// 850 ms to draw one. Hence a table built once and indexed.
 #[must_use]
-pub fn colour(index: u8) -> u32 {
-    let [r, g, b] = to7_core::video::palette()[index as usize & 0x0F];
-    (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+pub fn palette() -> [[u8; BYTES_PER_PIXEL]; 16] {
+    let mut out = [[0u8; BYTES_PER_PIXEL]; 16];
+    for ([r, g, b], entry) in to7_core::video::palette().into_iter().zip(out.iter_mut()) {
+        *entry = [r, g, b, 0xFF];
+    }
+    out
 }
 
-/// Draws a frame into a framebuffer: border everywhere, picture in the middle.
+/// One palette index as a framebuffer pixel.
 ///
-/// `out` is `surface_width * surface_height` pixels, row major, which is what
-/// both `softbuffer` and any other software presenter hands over. Rows and
-/// columns that fall outside the surface are clipped, so a window smaller than
-/// the picture is a smaller view of it rather than a panic.
+/// A convenience for a caller that wants a single colour. Anything drawing a
+/// picture wants [`palette`] instead — see the warning there.
+#[must_use]
+pub fn colour(index: u8) -> [u8; BYTES_PER_PIXEL] {
+    palette()[index as usize & 0x0F]
+}
+
+/// Draws a frame into an RGBA framebuffer: border everywhere, picture in the
+/// middle.
+///
+/// `out` is `surface_width * surface_height` pixels of four bytes each, row
+/// major — which is what `pixels` hands over and what a texture upload wants.
+/// Rows and columns that fall outside the surface are clipped, so a window
+/// smaller than the picture is a smaller view of it rather than a panic.
 ///
 /// # Panics
 ///
-/// If `out` is not exactly `surface_width * surface_height` long. That is a
-/// mistake in the caller — the surface's own size is what says how big the
+/// If `out` is not exactly `surface_width * surface_height * 4` long. That is
+/// a mistake in the caller — the surface's own size is what says how big the
 /// buffer is.
-pub fn present(frame: &Frame, surface_width: u32, surface_height: u32, out: &mut [u32]) {
-    let expected = surface_width as usize * surface_height as usize;
+pub fn present(frame: &Frame, surface_width: u32, surface_height: u32, out: &mut [u8]) {
+    let expected = surface_width as usize * surface_height as usize * BYTES_PER_PIXEL;
     assert_eq!(out.len(), expected, "the buffer is the surface's own size");
 
-    out.fill(colour(frame.border()));
+    let palette = palette();
+    let border = palette[frame.border() as usize & 0x0F];
+    for pixel in out.chunks_exact_mut(BYTES_PER_PIXEL) {
+        pixel.copy_from_slice(&border);
+    }
 
     let placement = fit(surface_width, surface_height);
     let factor = placement.factor as usize;
+    let (width, height) = (surface_width as usize, surface_height as usize);
+    let (left, top) = (placement.x as usize, placement.y as usize);
 
-    // One source row is `factor` destination rows, and one source pixel is
-    // `factor` destination pixels: nearest-neighbour is this and nothing more.
+    // How much of a scaled row actually fits. Only ever short of the whole
+    // thing in a window narrower than 320, where the factor is already 1.
+    let columns = (WIDTH * factor).min(width.saturating_sub(left)) * BYTES_PER_PIXEL;
+    if columns == 0 {
+        return;
+    }
+
+    // One source row scaled across, built once and then copied down `factor`
+    // times: nearest-neighbour vertically is repetition, and repetition of a
+    // contiguous run is a memcpy. Doing it a pixel at a time instead is the
+    // same picture several times slower.
+    let mut row = vec![0u8; WIDTH * factor * BYTES_PER_PIXEL];
     for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let pixel = palette[frame.pixel(x, y) as usize & 0x0F];
+            let run = &mut row[x * factor * BYTES_PER_PIXEL..(x + 1) * factor * BYTES_PER_PIXEL];
+            for cell in run.chunks_exact_mut(BYTES_PER_PIXEL) {
+                cell.copy_from_slice(&pixel);
+            }
+        }
         for sub in 0..factor {
-            let row = placement.y as usize + y * factor + sub;
-            if row >= surface_height as usize {
+            let line = top + y * factor + sub;
+            if line >= height {
                 return;
             }
-            let start = row * surface_width as usize + placement.x as usize;
-            for x in 0..WIDTH {
-                let pixel = colour(frame.pixel(x, y));
-                for run in 0..factor {
-                    // A row that runs off the right edge would otherwise wrap
-                    // into the next one; the bound is the row's own end, not
-                    // the buffer's.
-                    if placement.x as usize + x * factor + run >= surface_width as usize {
-                        break;
-                    }
-                    out[start + x * factor + run] = pixel;
-                }
-            }
+            let start = (line * width + left) * BYTES_PER_PIXEL;
+            out[start..start + columns].copy_from_slice(&row[..columns]);
         }
     }
 }
@@ -238,27 +276,40 @@ mod tests {
         Frame::from_pages(&forme, &page(0xCA), border)
     }
 
+    /// The buffer, as pixels rather than as bytes.
+    fn buffer(width: u32, height: u32) -> Vec<u8> {
+        vec![0u8; width as usize * height as usize * BYTES_PER_PIXEL]
+    }
+
+    /// One pixel out of a drawn buffer.
+    fn at(out: &[u8], width: u32, x: usize, y: usize) -> [u8; BYTES_PER_PIXEL] {
+        let start = (y * width as usize + x) * BYTES_PER_PIXEL;
+        out[start..start + BYTES_PER_PIXEL]
+            .try_into()
+            .expect("four bytes")
+    }
+
     #[test]
     fn the_letterbox_is_filled_with_the_machines_border_colour() {
         let frame = marked_frame(7);
         let (w, h) = (WIDTH as u32 + 4, HEIGHT as u32 + 4);
-        let mut out = vec![0u32; (w * h) as usize];
+        let mut out = buffer(w, h);
 
         present(&frame, w, h, &mut out);
 
         // The corners are outside the centred picture, which starts at (2, 2).
-        assert_eq!(out[0], colour(7));
-        assert_eq!(out[(w - 1) as usize], colour(7));
-        assert_eq!(out[out.len() - 1], colour(7));
+        assert_eq!(at(&out, w, 0, 0), colour(7));
+        assert_eq!(at(&out, w, w as usize - 1, 0), colour(7));
+        assert_eq!(at(&out, w, w as usize - 1, h as usize - 1), colour(7));
     }
 
     /// The scaler is nearest-neighbour: one source pixel becomes a factor by
-    /// factor block, and the block's corners all carry the same colour.
+    /// factor block, and every cell of the block carries the same colour.
     #[test]
     fn one_source_pixel_becomes_a_square_block() {
         let frame = marked_frame(0);
         let (w, h) = (WIDTH as u32 * 3, HEIGHT as u32 * 3);
-        let mut out = vec![0u32; (w * h) as usize];
+        let mut out = buffer(w, h);
 
         present(&frame, w, h, &mut out);
 
@@ -268,40 +319,42 @@ mod tests {
 
         for row in 0..3 {
             for column in 0..3 {
-                assert_eq!(out[row * w as usize + column], lit, "({column}, {row})");
+                assert_eq!(at(&out, w, column, row), lit, "({column}, {row})");
             }
         }
         // And the pixel next door is the next source pixel, not the same one.
-        assert_eq!(out[3], unlit);
+        assert_eq!(at(&out, w, 3, 0), unlit);
     }
 
-    /// Every destination pixel inside the picture is the source pixel the
-    /// arithmetic names — checked against an independent expression of the
-    /// mapping rather than against a second copy of the loop.
+    /// Every destination pixel is the source pixel the arithmetic names —
+    /// checked against an independent expression of the mapping rather than
+    /// against a second copy of the loop.
     #[test]
     fn every_pixel_lands_where_the_arithmetic_says() {
         let frame = marked_frame(3);
-        let (width, height) = (1000usize, 700usize); // factor 3, offset (20, 50)
-        let mut out = vec![0u32; width * height];
+        let (width, height) = (1000u32, 700u32); // factor 3, offset (20, 50)
+        let mut out = buffer(width, height);
 
-        present(&frame, width as u32, height as u32, &mut out);
+        present(&frame, width, height, &mut out);
 
-        let placed = fit(width as u32, height as u32);
+        let colours = palette();
+        let placed = fit(width, height);
         let (left, top) = (placed.x as usize, placed.y as usize);
         let factor = placed.factor as usize;
-        for (index, &pixel) in out.iter().enumerate() {
-            let (x, y) = (index % width, index / width);
-            let inside = x >= left
-                && y >= top
-                && x < left + placed.width() as usize
-                && y < top + placed.height() as usize;
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let inside = x >= left
+                    && y >= top
+                    && x < left + placed.width() as usize
+                    && y < top + placed.height() as usize;
 
-            let expected = if inside {
-                colour(frame.pixel((x - left) / factor, (y - top) / factor))
-            } else {
-                colour(frame.border())
-            };
-            assert_eq!(pixel, expected, "at ({x}, {y})");
+                let expected = if inside {
+                    colours[frame.pixel((x - left) / factor, (y - top) / factor) as usize]
+                } else {
+                    colours[frame.border() as usize]
+                };
+                assert_eq!(at(&out, width, x, y), expected, "at ({x}, {y})");
+            }
         }
     }
 
@@ -311,18 +364,27 @@ mod tests {
     fn a_window_too_small_clips_instead_of_wrapping() {
         let frame = marked_frame(0);
         let (w, h) = (100u32, 50u32);
-        let mut out = vec![0u32; (w * h) as usize];
+        let mut out = buffer(w, h);
 
         present(&frame, w, h, &mut out);
 
         for y in 0..h as usize {
             for x in 0..w as usize {
                 assert_eq!(
-                    out[y * w as usize + x],
+                    at(&out, w, x, y),
                     colour(frame.pixel(x, y)),
                     "at ({x}, {y})"
                 );
             }
+        }
+    }
+
+    /// Alpha is opaque on every colour: a texture sampled with a zero alpha is
+    /// an invisible picture, and nothing about the TO7/70 is transparent.
+    #[test]
+    fn every_colour_is_opaque() {
+        for colour in palette() {
+            assert_eq!(colour[3], 0xFF);
         }
     }
 }
