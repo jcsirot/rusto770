@@ -157,6 +157,20 @@ enum Command {
         /// the fourth measured, and its artefacts keep their old names.
         #[arg(long)]
         cartridge: Option<PathBuf>,
+        /// A key to hold down from reset, by name — `1`, `e`, `shift`. May be
+        /// given more than once. A run with a key held is a different
+        /// configuration: its artefacts are named apart and a capture taken
+        /// with a different key held is refused rather than compared.
+        #[arg(long)]
+        hold: Vec<String>,
+        /// Where to start measuring from, as a hexadecimal address: the
+        /// machine runs to this `PC`, and the capture is taken a fixed number
+        /// of cycles later. For a run with a key held this is what makes the
+        /// two machines comparable at all — the anchor is an address only
+        /// reached once the key has been seen, so whenever the human pressed
+        /// it, both sides dump the same distance past the same event.
+        #[arg(long, value_parser = parse_address)]
+        anchor: Option<u16>,
     },
     /// Runs our machine alone and reports when video RAM stops changing.
     ///
@@ -176,6 +190,12 @@ enum Command {
         /// the fourth measured, and its artefacts keep their old names.
         #[arg(long)]
         cartridge: Option<PathBuf>,
+        /// A key to hold down from reset, by name — `1`, `e`, `shift`. May be
+        /// given more than once. A run with a key held is a different
+        /// configuration: its artefacts are named apart and a capture taken
+        /// with a different key held is refused rather than compared.
+        #[arg(long)]
+        hold: Vec<String>,
     },
     /// Compares our video RAM against MAME's dumps and renders the screen.
     Video {
@@ -197,6 +217,12 @@ enum Command {
         /// the fourth measured, and its artefacts keep their old names.
         #[arg(long)]
         cartridge: Option<PathBuf>,
+        /// A key to hold down from reset, by name — `1`, `e`, `shift`. May be
+        /// given more than once. A run with a key held is a different
+        /// configuration: its artefacts are named apart and a capture taken
+        /// with a different key held is refused rather than compared.
+        #[arg(long)]
+        hold: Vec<String>,
     },
     /// Writes the debugger script that runs a probe under MAME, and the shell
     /// script that runs it.
@@ -265,7 +291,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             out_dir,
             gtime,
             cartridge,
-        } => boot_script(&out_dir, gtime, &configuration(cartridge.as_deref())?),
+        } => boot_script(&out_dir, gtime, &configuration(cartridge.as_deref(), &[])?),
         Command::WindowScript {
             out_dir,
             start,
@@ -275,7 +301,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             &out_dir,
             start,
             length,
-            &configuration(cartridge.as_deref())?,
+            &configuration(cartridge.as_deref(), &[])?,
         ),
         Command::Window {
             trace,
@@ -283,7 +309,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             verified_through,
             cartridge,
         } => {
-            let config = configuration(cartridge.as_deref())?;
+            let config = configuration(cartridge.as_deref(), &[])?;
             let trace = trace
                 .unwrap_or_else(|| PathBuf::from(format!("work/{}.tr", config.artefact("window"))));
             run_window(&trace, &romset, verified_through, &config)
@@ -292,25 +318,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             out_dir,
             gtime,
             cartridge,
-        } => video_script(&out_dir, gtime, &configuration(cartridge.as_deref())?),
+            hold,
+            anchor,
+        } => video_script(
+            &out_dir,
+            gtime,
+            anchor,
+            &configuration(cartridge.as_deref(), &hold)?,
+        ),
         Command::VideoSettle {
             romset,
             until,
             every,
             cartridge,
-        } => video_settle(&romset, until, every, &configuration(cartridge.as_deref())?),
+            hold,
+        } => video_settle(
+            &romset,
+            until,
+            every,
+            &configuration(cartridge.as_deref(), &hold)?,
+        ),
         Command::Video {
             romset,
             dumps_dir,
             at_cycle,
             png,
             cartridge,
+            hold,
         } => run_video(
             &romset,
             &dumps_dir,
             at_cycle,
             &png,
-            &configuration(cartridge.as_deref())?,
+            &configuration(cartridge.as_deref(), &hold)?,
         ),
         Command::ProbeScript { out_dir, probe } => probe_script(&out_dir, probe.as_deref()),
         Command::Probe {
@@ -323,7 +363,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             romset,
             cartridge,
         } => {
-            let config = configuration(cartridge.as_deref())?;
+            let config = configuration(cartridge.as_deref(), &[])?;
             let trace = trace
                 .unwrap_or_else(|| PathBuf::from(format!("work/{}.tr", config.artefact("boot"))));
             run_boot(&trace, &romset, &config)
@@ -331,9 +371,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// Reads the image `--cartridge` names, or the empty slot.
-fn configuration(path: Option<&Path>) -> Result<Configuration, Box<dyn std::error::Error>> {
-    let config = Configuration::from_cartridge(path)?;
+/// Reads the image `--cartridge` names and the keys `--hold` names.
+fn configuration(
+    path: Option<&Path>,
+    held: &[String],
+) -> Result<Configuration, Box<dyn std::error::Error>> {
+    let config = Configuration::of(path, held)?;
     println!("configuration: {}", config.fingerprint().describe());
     Ok(config)
 }
@@ -611,9 +654,16 @@ fn run_boot(
 }
 
 /// Writes the video capture's script and its runner.
+/// An address on a command line, hexadecimal with or without `0x`.
+fn parse_address(text: &str) -> Result<u16, String> {
+    let digits = text.trim_start_matches("0x").trim_start_matches('$');
+    u16::from_str_radix(digits, 16).map_err(|e| format!("`{text}` is not an address: {e}"))
+}
+
 fn video_script(
     out_dir: &Path,
     gtime: boot::Gtime,
+    anchor: Option<u16>,
     config: &Configuration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // A configuration's dumps live apart from another's, and the sidecar goes
@@ -628,9 +678,33 @@ fn video_script(
     let script_file = format!("{dir}/video.dbg");
     let cart = cartridge_path(config)?;
 
-    write(Path::new(&script_file), &video::debugscript(dir, gtime))?;
+    let anchor = anchor.map(|pc| video::Anchor {
+        pc,
+        ceiling: video::DEFAULT_ANCHOR_CEILING,
+    });
+    // Beside the dumps rather than on the command line of the comparison: an
+    // anchor the two halves disagreed about would produce two screens taken
+    // from different places and no complaint at all.
+    let anchor_file = dumps.join(video::ANCHOR_PC_FILE);
+    match anchor {
+        Some(a) => write(&anchor_file, &format!("{:04X}\n", a.pc))?,
+        None => drop(std::fs::remove_file(&anchor_file)),
+    }
+    write(
+        Path::new(&script_file),
+        &video::debugscript(dir, gtime, anchor),
+    )?;
     let runner = out_dir.join(format!("run-{}.sh", config.artefact("video")));
-    write(&runner, &video::runner(&script_file, dir, cart.as_deref()))?;
+    write(
+        &runner,
+        &video::runner(
+            &script_file,
+            dir,
+            cart.as_deref(),
+            config.held(),
+            anchor.is_some(),
+        ),
+    )?;
     std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
     let sidecar = Fingerprint::sidecar_in(&dumps, video::CAPTURE_STEM);
     config.fingerprint().write(&sidecar)?;
@@ -651,7 +725,7 @@ fn video_settle(
     let roms = romset::load(romset)?;
     print!(
         "{}",
-        video::settle(&roms, config.cartridge(), until, every).report()
+        video::settle(&roms, config.cartridge(), config.held(), until, every).report()
     );
     Ok(())
 }
@@ -684,12 +758,23 @@ fn run_video(
     };
     let cycle = at_cycle.unwrap_or_else(|| capture.as_ref().expect("read above").cycle);
 
-    let ran = video::run_to_cycle(&roms, config.cartridge(), cycle);
+    // An anchored capture is not compared at a cycle count. It is compared at
+    // a distance past an address both machines reached, because with a key
+    // held the cycle counts cannot line up: MAME's key goes down when a hand
+    // decides and ours at the reset. See `video::debugscript`.
+    let anchor = video::read_anchor_pc(dumps_dir)?;
+    let ran = our_run(
+        &roms,
+        config,
+        anchor,
+        capture.as_ref().and_then(|c| c.anchor),
+        cycle,
+    )?;
     println!(
         "our machine: {} instructions to cycle {}",
         ran.instructions, ran.cycles
     );
-    if ran.cycles != cycle {
+    if anchor.is_none() && ran.cycles != cycle {
         println!(
             "note: we stopped at {} rather than {cycle} — no instruction boundary \
              falls on it, so we ran to the first one past it",
@@ -709,11 +794,24 @@ fn run_video(
 
     if let Some(capture) = &capture {
         print!("{}", video::compare(&ran.machine, capture).report());
-        if let Some(theirs) = &capture.mc6846 {
-            report_the_mc6846(&ran.machine, theirs);
-        }
-        if let Some(theirs) = &capture.beam {
-            report_the_beam(&ran.machine, theirs);
+        // The beam and the MC6846's timer are functions of the absolute cycle,
+        // and an anchored pair is at two different absolute cycles **by
+        // construction**: the key went down at the reset on our side and when
+        // a hand decided on MAME's. Comparing them here would report a
+        // disagreement that is the anchoring rather than the machine. The
+        // beam is checked where it can be — in a capture taken at a cycle
+        // both machines were run to, which is every capture without a key.
+        if anchor.is_some() {
+            println!("the beam and the MC6846 are not compared here:");
+            println!("  an anchored pair is at two different absolute cycles on purpose,");
+            println!("  and both of those registers count from the reset. Video RAM does not.");
+        } else {
+            if let Some(theirs) = &capture.mc6846 {
+                report_the_mc6846(&ran.machine, theirs);
+            }
+            if let Some(theirs) = &capture.beam {
+                report_the_beam(&ran.machine, theirs);
+            }
         }
     }
 
@@ -729,6 +827,71 @@ fn run_video(
     );
     Ok(())
 }
+
+/// Our machine's half of a video comparison: to a cycle, or past an anchor.
+///
+/// The two are not variations on one thing. A capture without a key held is
+/// taken at an absolute cycle, and landing on it is itself a check. A capture
+/// with one is taken a fixed distance past an address both machines reached,
+/// because a human decided when MAME's key went down; see
+/// `video::debugscript`. Half an anchored capture — an address without a cycle
+/// or the reverse — is refused rather than silently treated as the other kind.
+fn our_run(
+    roms: &romset::Roms,
+    config: &Configuration,
+    anchor: Option<u16>,
+    theirs: Option<u64>,
+    cycle: u64,
+) -> Result<video::Ran, Box<dyn std::error::Error>> {
+    match (anchor, theirs) {
+        (Some(pc), Some(theirs)) => {
+            let then = cycle.saturating_sub(theirs);
+            let anchored = video::run_to_anchor(
+                roms,
+                config.cartridge(),
+                config.held(),
+                pc,
+                then,
+                ANCHOR_SEARCH_LIMIT,
+            );
+            let Some(ours) = anchored.anchor else {
+                return Err(format!(
+                    "our machine never reached the anchor ${pc:04X} in \
+                     {ANCHOR_SEARCH_LIMIT} cycles: whatever the key was supposed \
+                     to make happen did not happen here"
+                )
+                .into());
+            };
+            println!(
+                "anchor ${pc:04X}: MAME reached it at cycle {theirs}, we reached it \
+                 at {ours}; the capture is {then} cycles past it on both"
+            );
+            Ok(anchored.ran)
+        }
+        (Some(pc), None) => Err(format!(
+            "the capture names an anchor (${pc:04X}) and holds no anchor cycle: \
+             recapture with `video-script --anchor`"
+        )
+        .into()),
+        (None, Some(_)) => Err("the capture was taken from an anchor and no anchor \
+                                address is recorded beside it: recapture with \
+                                `video-script --anchor`"
+            .into()),
+        (None, None) => Ok(video::run_to_cycle(
+            roms,
+            config.cartridge(),
+            config.held(),
+            cycle,
+        )),
+    }
+}
+
+/// How far our machine may run looking for the anchor before giving up.
+///
+/// Generous: BASIC's cold start is a little over a million cycles in with the
+/// key held from reset, and the point of the bound is only that a machine
+/// which will never reach the anchor stops and says so.
+const ANCHOR_SEARCH_LIMIT: u64 = 20_000_000;
 
 /// Where the beam is, ours against MAME's.
 ///
@@ -860,6 +1023,21 @@ fn run_probes(
         match probe::read_capture(&p, dumps_dir) {
             Err(e) => println!("  no capture to compare against: {e}"),
             Ok(capture) => {
+                // A scan is read back on both sides, and MAME's is the half
+                // that can contradict the table: ours can only ever agree with
+                // it, because ours is built from it.
+                if p.shape == probe::Shape::Scan {
+                    print!("{}", probe::scan_report(&p, &capture.buffer, "MAME's"));
+                }
+                if probe::timed_out(&capture.buffer) {
+                    disagreed = true;
+                    println!(
+                        "  MAME's run recorded nothing: nobody held {} while it ran, \n                           so there is no measurement to compare against. Run \n                           run-probe-{}.sh again and hold the key.",
+                        p.hold.map_or("a key", to7_core::Key::name),
+                        p.name
+                    );
+                    continue;
+                }
                 let c = probe::compare(&p, &ran.buffer, &capture.buffer);
                 println!(
                     "  MAME reached the spin at cycle {}, we reached it at {} ({:+})",

@@ -71,6 +71,7 @@ use std::ops::RangeInclusive;
 use std::path::Path;
 
 use m6809::{Bus, Cpu, StepKind, Trap};
+use to7_core::keyboard::{self, Key};
 use to7_core::{Clocked, Machine, System};
 
 use crate::boot::{Gtime, MAME_RESET_CHARGE};
@@ -117,6 +118,15 @@ pub struct Probe {
     pub source: &'static str,
     /// How many samples the program records before it stops.
     pub samples: usize,
+    /// What a sample is, and therefore how the buffer is read.
+    pub shape: Shape,
+    /// A key held down for the whole run.
+    ///
+    /// Ours is a field and MAME's is a human, which is the whole difficulty
+    /// the keyboard probe is built around: see [`KEYBOARD_SCAN`]. `None` is a
+    /// probe that asks nothing of the keyboard, and its runner says nothing
+    /// about one.
+    pub hold: Option<Key>,
     /// A ceiling on the run, as MAME's `gtime` counts it. The breakpoint is
     /// what normally ends a run; this is the guard against one that never
     /// reaches it, and it leaves no dump behind, so the runner fails loudly.
@@ -130,11 +140,43 @@ pub struct Probe {
 
 /// Three bytes: a status register, then the beam counter's two halves.
 ///
-/// Both probes record this shape, which is what lets one decoder read either.
-/// The status byte is the register that decided the sample — `$E7E7` for the
-/// polling probe, `CRA` for the interrupt one — and in both its bit 7 is the
-/// thing being measured.
-pub const BYTES_PER_SAMPLE: usize = 3;
+/// Both beam probes record this shape, which is what lets one decoder read
+/// either. The status byte is the register that decided the sample — `$E7E7`
+/// for the polling probe, `CRA` for the interrupt one — and in both its bit 7
+/// is the thing being measured.
+pub const BEAM_BYTES_PER_SAMPLE: usize = 3;
+
+/// Eight bytes: port A read once for each of the eight row selections, in
+/// selection order.
+///
+/// **Selections, not row numbers.** The inversion between the two is one of
+/// the things being measured, so the program records what it drove and what
+/// came back and leaves the interpretation to [`measure`].
+pub const SCAN_BYTES_PER_SAMPLE: usize = keyboard::ROWS;
+
+/// What one sample of a probe's buffer is.
+///
+/// A probe's buffer is bytes and the comparison is bytes; this only says how
+/// to read them back for a report, and how wide a sample is when a declared
+/// divergence names a byte of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// A status register and the beam counter's two halves.
+    Beam,
+    /// One eight-row keyboard scan.
+    Scan,
+}
+
+impl Shape {
+    /// How many bytes a sample of this shape takes.
+    #[must_use]
+    pub const fn bytes_per_sample(self) -> usize {
+        match self {
+            Self::Beam => BEAM_BYTES_PER_SAMPLE,
+            Self::Scan => SCAN_BYTES_PER_SAMPLE,
+        }
+    }
+}
 
 /// Bit 7 of a sample's status byte: the register's `INIT` for `init-edges`,
 /// the `IRQA1` flag for `firq-edges`.
@@ -149,6 +191,8 @@ pub const INIT_EDGES: Probe = Probe {
     about: "polls INIT and records the beam at every transition",
     source: include_str!("../probes/init-edges.asm"),
     samples: 12,
+    shape: Shape::Beam,
+    hold: None,
     ceiling: 200,
     max_cycles: 400_000,
     needs_monitor: false,
@@ -161,13 +205,88 @@ pub const FIRQ_EDGES: Probe = Probe {
     about: "takes a FIRQ on every INIT edge and records the beam in the handler",
     source: include_str!("../probes/firq-edges.asm"),
     samples: 12,
+    shape: Shape::Beam,
+    hold: None,
     ceiling: 200,
     max_cycles: 400_000,
     needs_monitor: true,
 };
 
+/// The source every keyboard probe runs. They differ only in the key that is
+/// held while it runs.
+const KEYBOARD_SOURCE: &str = include_str!("../probes/keyboard-scan.asm");
+
+/// How many scans a keyboard probe records once a key is down.
+pub const SCANS_RECORDED: usize = 4;
+
+/// A keyboard probe: the same program, a different key held.
+///
+/// Four keys in four different rows, which is what exercises the row
+/// mechanism instead of confirming one row four times. `1` because it is the
+/// key the monitor's menu wants; `E` for a letter; `N` and `Shift` because
+/// they sit at opposite ends of the matrix — row 7 and row 0 — and an
+/// inversion transcribed backwards swaps exactly those two.
+const fn keyboard_probe(name: &'static str, about: &'static str, hold: Key) -> Probe {
+    Probe {
+        name,
+        about,
+        source: KEYBOARD_SOURCE,
+        samples: SCANS_RECORDED,
+        shape: Shape::Scan,
+        hold: Some(hold),
+        // Twenty-odd seconds of a throttled MAME, which is what the program's
+        // own timeout allows; the ceiling has to outlast it so that a run
+        // nobody pressed a key in ends at the spin and says so, rather than
+        // being killed here with no dump.
+        ceiling: 25_000,
+        // Ours needs none of that: the key is down from the first
+        // instruction, so the first scan is the one that catches it.
+        max_cycles: 1_000_000,
+        needs_monitor: false,
+    }
+}
+
+/// `1`, the key the monitor's menu is waiting for. Row 2, bit 7.
+pub const KEYBOARD_1: Probe = keyboard_probe(
+    "key-1",
+    "scans the eight rows with `1` held and records the first four scans",
+    Key::D1,
+);
+
+/// A letter, in a different row: `E`. Row 4, bit 5.
+pub const KEYBOARD_E: Probe = keyboard_probe(
+    "key-e",
+    "scans the eight rows with `E` held and records the first four scans",
+    Key::E,
+);
+
+/// One end of the matrix: `N`. Row 7, bit 0.
+pub const KEYBOARD_N: Probe = keyboard_probe(
+    "key-n",
+    "scans the eight rows with `N` held and records the first four scans",
+    Key::N,
+);
+
+/// The other end, and a modifier: `Shift`. Row 0, bit 0.
+pub const KEYBOARD_SHIFT: Probe = keyboard_probe(
+    "key-shift",
+    "scans the eight rows with Shift held and records the first four scans",
+    Key::Shift,
+);
+
+/// The keyboard probe this module's docs point at, for a link that means the
+/// program rather than one of its four runs.
+pub const KEYBOARD_SCAN: Probe = KEYBOARD_1;
+
 /// Every probe there is.
-pub const PROBES: [Probe; 2] = [INIT_EDGES, FIRQ_EDGES];
+pub const PROBES: [Probe; 6] = [
+    INIT_EDGES,
+    FIRQ_EDGES,
+    KEYBOARD_1,
+    KEYBOARD_E,
+    KEYBOARD_N,
+    KEYBOARD_SHIFT,
+];
 
 /// The probe `name` denotes.
 #[must_use]
@@ -189,7 +308,7 @@ impl Probe {
     /// How many bytes the buffer holds.
     #[must_use]
     pub const fn buffer_len(&self) -> usize {
-        self.samples * BYTES_PER_SAMPLE
+        self.samples * self.shape.bytes_per_sample()
     }
 
     /// Where the buffer is, from the `buffer` label the source defines.
@@ -331,10 +450,35 @@ fn poke(script: &mut String, addr: u16, byte: u8) {
 }
 
 /// The shell script that runs one probe.
+///
+/// # A probe with a key held runs at the machine's own speed
+///
+/// Every other probe passes `-nothrottle`, because nothing outside the
+/// emulation has to keep up with it. A keyboard probe does: the key is a human
+/// on MAME's side, and emulated time running as fast as the host allows would
+/// be over before a hand reached the keyboard. So the throttle stays on, the
+/// video window stays on — a window nobody can see cannot be typed into —
+/// and the script says which key to hold before it starts MAME.
 #[must_use]
 pub fn runner(probe: &Probe, script: &str, dir: &str) -> String {
     let dump = dump_name(probe);
     let trace = trace_name(probe);
+    let (speed, video) = if probe.hold.is_some() {
+        ("", "auto")
+    } else {
+        (" -nothrottle", "none")
+    };
+    let hold = probe.hold.map_or_else(String::new, |key| {
+        format!(
+            "echo \"click the MAME machine window -- the one with the screen in it, \
+             not the debugger --\"\n\
+             echo \"then hold {key} down and keep it down until MAME quits by \
+             itself.\"\n\
+             echo \"nothing is recorded until the key arrives, so a late press \
+             costs only the wait.\"\n",
+            key = key.name().to_uppercase(),
+        )
+    });
     format!(
         "#!/bin/sh\n\
          # Generated by to7-tools. Do not edit.\n\
@@ -348,7 +492,8 @@ pub fn runner(probe: &Probe, script: &str, dir: &str) -> String {
          MAME_HOME=${{MAME_HOME:-.}}\n\
          cd \"$MAME_HOME\"\n\
          rm -f {dir}/{dump} {dir}/{trace}\n\
-         \"$MAME\" to770 -window -debug -video none -sound none -nothrottle \\\n\
+         {hold}\
+         \"$MAME\" to770 -window -debug -video {video} -sound none{speed} \\\n\
              -debugscript {script}\n\
          for f in {dump} {trace}; do\n\
              test -s {dir}/\"$f\" || {{ echo \"no {dir}/$f -- the probe never \
@@ -504,6 +649,27 @@ pub struct Ran {
 /// If the source does not assemble, or if `probe.needs_monitor` and the ROM
 /// does not carry the indirection [`MONITOR_FIRQ_INDIRECTION`] describes.
 pub fn run(probe: &Probe, roms: &Roms) -> Result<Ran, Box<dyn std::error::Error>> {
+    run_pressing_at(probe, roms, 0)
+}
+
+/// The same run, with the key going down partway through instead of before
+/// the first instruction.
+///
+/// This exists to prove the property the whole comparison rests on: **when the
+/// key arrives changes nothing about what is recorded.** MAME's key is a human
+/// and cannot be placed on a chosen cycle; ours can, and a run with the key
+/// pressed late must produce the same buffer as one with it held from the
+/// start. Only the cycle count differs, which is the wait, which is outside
+/// the data.
+///
+/// # Errors
+///
+/// As [`run`].
+pub fn run_pressing_at(
+    probe: &Probe,
+    roms: &Roms,
+    press_at: u64,
+) -> Result<Ran, Box<dyn std::error::Error>> {
     if probe.needs_monitor {
         check_indirection(&roms.monitor)?;
     }
@@ -512,6 +678,11 @@ pub fn run(probe: &Probe, roms: &Roms) -> Result<Ran, Box<dyn std::error::Error>
     let halt = probe.halt(&assembled);
 
     let mut machine = Machine::new(&roms.monitor, &roms.mc6846);
+    // Held from before the first instruction, which is what makes the wait
+    // this program does end immediately on our side: see [`KEYBOARD_SCAN`].
+    if let Some(key) = probe.hold.filter(|_| press_at == 0) {
+        machine.set_key(key, true);
+    }
     for addr in buffer.clone() {
         machine.write(addr, FILL);
     }
@@ -537,6 +708,11 @@ pub fn run(probe: &Probe, roms: &Roms) -> Result<Ran, Box<dyn std::error::Error>
     while trap.is_none() && !halted {
         if system.cpu().cycles + MAME_RESET_CHARGE >= probe.max_cycles {
             break;
+        }
+        if press_at > 0 && system.cpu().cycles >= press_at {
+            if let Some(key) = probe.hold {
+                system.bus_mut().inner.set_key(key, true);
+            }
         }
         match system.step() {
             Ok(step) => match step.kind {
@@ -626,12 +802,126 @@ impl Sample {
 #[must_use]
 pub fn samples(buffer: &[u8]) -> Vec<Sample> {
     buffer
-        .chunks_exact(BYTES_PER_SAMPLE)
+        .chunks_exact(BEAM_BYTES_PER_SAMPLE)
         .map(|c| Sample {
             status: c[0],
             count: (u16::from(c[1]) << 8) | u16::from(c[2]),
         })
         .collect()
+}
+
+// ============================================== reading a keyboard scan
+
+/// One pass over the matrix: port A read once per selection, in selection
+/// order.
+pub type Scan = [u8; SCAN_BYTES_PER_SAMPLE];
+
+/// Splits a keyboard probe's buffer into scans.
+#[must_use]
+pub fn scans(buffer: &[u8]) -> Vec<Scan> {
+    buffer
+        .chunks_exact(SCAN_BYTES_PER_SAMPLE)
+        .map(|c| c.try_into().expect("chunks_exact gives exactly that many"))
+        .collect()
+}
+
+/// Whether a run ended on its timeout with nothing recorded.
+///
+/// The buffer is filled with [`FILL`] before the run and the program writes to
+/// it only once a key is down, so a buffer that is still all fill is a run
+/// nobody pressed a key in. That is a legitimate outcome — MAME's side needs a
+/// human — and it is reported rather than compared.
+#[must_use]
+pub fn timed_out(buffer: &[u8]) -> bool {
+    buffer.iter().all(|&b| b == FILL)
+}
+
+/// What one scan says about the machine, read off the bytes alone.
+///
+/// Nothing here consults [`to7_core::keyboard`]: this is the measurement, and
+/// the table is what it is checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Measurement {
+    /// What the seven quiet selections read — the idle value, measured.
+    pub idle: u8,
+    /// The selection port B was driving when the odd byte came back.
+    pub select: u8,
+    /// The byte port A answered with.
+    pub read: u8,
+    /// Which bit of it moved.
+    pub bit: u8,
+    /// Whether the pressed bit went low. The other way round is a machine
+    /// whose idle rows read `$00`.
+    pub active_low: bool,
+}
+
+impl Measurement {
+    /// The row index MAME's `keyboard.N` would call this, given its model of
+    /// the selection — `7 - select`. **Derived, not measured**: what the probe
+    /// sees is a selection, and calling it a row is already an interpretation.
+    /// It is here so that a report can be read against MAME's `INPUT_PORTS`.
+    #[must_use]
+    pub const fn row_if_inverted(&self) -> u8 {
+        7 - (self.select & 7)
+    }
+}
+
+/// What a scan can be read as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reading {
+    /// Every selection answered the same: nothing was pressed.
+    Idle(u8),
+    /// One selection answered differently, in one bit.
+    One(Measurement),
+    /// Anything else, said in words rather than forced into a shape. More
+    /// than one selection differing, or more than one bit, is not a broken
+    /// probe — it is a real thing about the machine, and it is not what this
+    /// run set out to measure.
+    Unreadable(String),
+}
+
+/// Reads one scan.
+#[must_use]
+pub fn measure(scan: &Scan) -> Reading {
+    // The idle value is whatever most selections agree on, which is what makes
+    // this polarity-agnostic: `$FF` is not assumed anywhere.
+    // Folded rather than filtered and counted, which clippy reads as counting
+    // bytes the naive way and would rather see a crate for. Eight bytes.
+    let occurrences = |byte: u8| {
+        scan.iter()
+            .fold(0_usize, |n, &b| n + usize::from(b == byte))
+    };
+    let idle = *scan
+        .iter()
+        .max_by_key(|&&byte| occurrences(byte))
+        .expect("a scan is never empty");
+    let odd: Vec<usize> = (0..scan.len()).filter(|&i| scan[i] != idle).collect();
+
+    match odd.as_slice() {
+        [] => Reading::Idle(idle),
+        [i] => {
+            let (select, read) = (*i as u8, scan[*i]);
+            let moved = idle ^ read;
+            if moved.count_ones() != 1 {
+                return Reading::Unreadable(format!(
+                    "selection {select} reads ${read:02X} against an idle ${idle:02X}:                      {} bits moved, and one key moves one",
+                    moved.count_ones()
+                ));
+            }
+            let bit = moved.trailing_zeros() as u8;
+            Reading::One(Measurement {
+                idle,
+                select,
+                read,
+                bit,
+                active_low: idle & moved != 0,
+            })
+        }
+        many => Reading::Unreadable(format!(
+            "{} selections differ from the idle ${idle:02X}: {many:?}",
+            many.len()
+        )),
+    }
 }
 
 /// A difference from MAME that has been looked at and decided about.
@@ -733,7 +1023,7 @@ pub fn compare(probe: &Probe, ours: &[u8], theirs: &[u8]) -> Comparison {
     let declared = divergences_of(probe);
     let explained = |i: usize| -> bool {
         declared.iter().any(|d| {
-            i % BYTES_PER_SAMPLE == d.byte
+            i % probe.shape.bytes_per_sample() == d.byte
                 && ours[i] == theirs[i].wrapping_add((d.delta % 256) as u8)
                 && ours[i] != theirs[i]
         })
@@ -745,6 +1035,18 @@ pub fn compare(probe: &Probe, ours: &[u8], theirs: &[u8]) -> Comparison {
     let known = (0..bytes).filter(|&i| explained(i)).count();
     let differing = unexplained.len();
     let first = unexplained.first().map(|&i| (i, ours[i], theirs[i]));
+
+    // The beam counter is what drifts; a scan has no counter in it, so the
+    // list stays empty rather than decoding eight row bytes as three.
+    if probe.shape != Shape::Beam {
+        return Comparison {
+            bytes,
+            differing,
+            known,
+            first,
+            count_drift: Vec::new(),
+        };
+    }
 
     let (mine, yours) = (samples(&ours[..bytes]), samples(&theirs[..bytes]));
     let count_drift = mine
@@ -792,6 +1094,11 @@ pub fn report(probe: &Probe, ran: &Ran) -> String {
         let _ = writeln!(s, "  our machine trapped: {trap:?}");
     }
 
+    if probe.shape == Shape::Scan {
+        scan_tail(probe, ran, &mut s);
+        return s;
+    }
+
     // The beam's high half is read once per sample, so these are the samples,
     // in order, with the frame cycle each was taken at.
     let beam: Vec<&Access> = ran.accesses.iter().filter(|a| a.addr == 0xE7E4).collect();
@@ -836,6 +1143,147 @@ pub fn report(probe: &Probe, ran: &Ran) -> String {
     s
 }
 
+/// What a keyboard buffer says: the scans, what they measure, and whether that
+/// is what MAME's `INPUT_PORTS` say.
+///
+/// `whose` names the machine the buffer came from, because **both** are read
+/// through this. Ours says whether our matrix does what the table says; MAME's
+/// is the measurement itself, and it is the one that can contradict the table.
+/// A report that only ever read our own buffer would be checking this crate
+/// against itself.
+///
+/// The measurement and the check are kept apart on the page as they are in the
+/// code: [`measure`] reads the bytes and knows nothing about the table, and
+/// only then is the table brought alongside.
+#[must_use]
+pub fn scan_report(probe: &Probe, buffer: &[u8], whose: &str) -> String {
+    let mut s = String::new();
+    if timed_out(buffer) {
+        let _ = writeln!(
+            s,
+            "  {whose}: nothing recorded — every byte is still the fill, so the \
+             run timed out"
+        );
+        let _ = writeln!(
+            s,
+            "  with no key down. On MAME that means the key was not held in time; \
+             on ours,"
+        );
+        let _ = writeln!(s, "  that the probe never pressed one.");
+        return s;
+    }
+
+    let recorded = scans(buffer);
+    let _ = writeln!(s, "  {whose}:");
+    let _ = writeln!(s, "    scan   selection 0   1   2   3   4   5   6   7");
+    for (i, scan) in recorded.iter().enumerate() {
+        let bytes: Vec<String> = scan.iter().map(|b| format!("${b:02X}")).collect();
+        let _ = writeln!(s, "    {i:>4}             {}", bytes.join(" "));
+    }
+
+    // Four scans of one held key must be four identical scans. They are a few
+    // hundred cycles apart, so anything moving between them is the key
+    // bouncing, a row being latched, or a peripheral answering differently the
+    // second time — none of which this run could measure, and all of which
+    // would poison the reading below.
+    if let Some(odd) = recorded.iter().position(|scan| scan != &recorded[0]) {
+        let _ = writeln!(
+            s,
+            "    scan {odd} differs from scan 0: the matrix did not hold still, \
+             and what follows reads scan 0 alone"
+        );
+    }
+
+    match measure(&recorded[0]) {
+        Reading::Idle(idle) => {
+            let _ = writeln!(
+                s,
+                "    every selection reads ${idle:02X}: no key was down, which the \
+                 trigger should have made impossible"
+            );
+        }
+        Reading::Unreadable(why) => {
+            let _ = writeln!(s, "    not one key in one row: {why}");
+        }
+        Reading::One(m) => {
+            let _ = writeln!(
+                s,
+                "    idle ${:02X}, selection {} reads ${:02X}: bit {} went {}",
+                m.idle,
+                m.select,
+                m.read,
+                m.bit,
+                low_or_high(m.active_low)
+            );
+            let _ = writeln!(
+                s,
+                "    the key is bit {} of the row selection {} reaches — MAME's \
+                 keyboard.{} if the selection is inverted",
+                m.bit,
+                m.select,
+                m.row_if_inverted()
+            );
+            if let Some(key) = probe.hold {
+                s.push_str(&against_the_table(key, m));
+            }
+        }
+    }
+    s
+}
+
+/// Our own run's half of that, for [`report`].
+fn scan_tail(probe: &Probe, ran: &Ran, s: &mut String) {
+    s.push_str(&scan_report(probe, &ran.buffer, "ours"));
+}
+
+/// The measurement beside MAME's `INPUT_PORTS`, agreeing or not.
+///
+/// Three separate claims, reported separately: the row, the bit, and the
+/// polarity. Two of them agreeing is not the same as the table being right,
+/// and a single "agrees" line would hide which one moved.
+fn against_the_table(key: Key, m: Measurement) -> String {
+    let entry = key.entry();
+    let mut s = String::new();
+    let verdict = |ours: String, theirs: String| -> String {
+        if ours == theirs {
+            format!("agrees ({ours})")
+        } else {
+            format!("DISAGREES: this run {ours}, the table {theirs}")
+        }
+    };
+    let _ = writeln!(
+        s,
+        "    against MAME's INPUT_PORTS for {}:",
+        entry.name.to_uppercase()
+    );
+    let _ = writeln!(
+        s,
+        "      row      {}",
+        verdict(
+            format!("keyboard.{}", m.row_if_inverted()),
+            format!("keyboard.{}", entry.row)
+        )
+    );
+    let _ = writeln!(
+        s,
+        "      bit      {}",
+        verdict(m.bit.to_string(), entry.bit.to_string())
+    );
+    let _ = writeln!(
+        s,
+        "      polarity {}",
+        verdict(
+            format!("idle ${:02X}, active {}", m.idle, low_or_high(m.active_low)),
+            format!("idle ${:02X}, active {}", keyboard::IDLE, low_or_high(true))
+        )
+    );
+    s
+}
+
+fn low_or_high(low: bool) -> &'static str {
+    if low { "low" } else { "high" }
+}
+
 /// The byte the assembled program puts at `addr`.
 #[cfg(test)]
 fn byte_at(assembled: &asm6809::Assembled, addr: u16) -> u8 {
@@ -869,12 +1317,28 @@ mod tests {
         }
     }
 
+    /// The timeout in the source and the wait the runner promises are two
+    /// claims about the same thing.
+    #[test]
+    fn the_keyboard_source_gives_up_rather_than_hanging() {
+        let assembled = KEYBOARD_1.assemble().expect("assembles");
+        let at = assembled.symbol("again").expect("the reload is labelled");
+        // `again: ldx #50000` — the two bytes after the opcode are the count.
+        let count =
+            (u16::from(byte_at(&assembled, at + 1)) << 8) | u16::from(byte_at(&assembled, at + 2));
+        assert_eq!(count, 50_000, "the inner half of the timeout moved");
+    }
+
     /// The count in the assembly and the count in Rust are two claims, and
     /// this is where they meet: the byte after the `count` label's opcode is
     /// the immediate operand of the `ldb #` / `cmpb #` that bounds the run.
     #[test]
     fn the_sample_count_in_the_source_is_the_one_the_facility_expects() {
-        for (probe, label) in [(INIT_EDGES, "count"), (FIRQ_EDGES, "taken")] {
+        for (probe, label) in [
+            (INIT_EDGES, "count"),
+            (FIRQ_EDGES, "taken"),
+            (KEYBOARD_1, "scans"),
+        ] {
             let assembled = probe.assemble().expect("assembles");
             let at = assembled.symbol(label).expect("the label is there");
             let operand = byte_at(&assembled, at + 1);
@@ -1059,7 +1523,16 @@ mod tests {
     fn every_declared_divergence_names_a_probe_and_a_byte_there_is() {
         for d in KNOWN_DIVERGENCES {
             assert!(by_name(d.probe).is_some(), "no probe called `{}`", d.probe);
-            assert!(d.byte < BYTES_PER_SAMPLE, "{}: byte {}", d.probe, d.byte);
+            assert!(
+                d.byte
+                    < by_name(d.probe)
+                        .expect("named above")
+                        .shape
+                        .bytes_per_sample(),
+                "{}: byte {}",
+                d.probe,
+                d.byte
+            );
             assert!(d.delta != 0, "{}: a divergence of nothing", d.probe);
         }
         assert_eq!(expected_known(&INIT_EDGES), 0);

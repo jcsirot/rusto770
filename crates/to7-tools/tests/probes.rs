@@ -24,7 +24,9 @@
 
 use std::path::{Path, PathBuf};
 
-use to7_tools::probe::{self, FIRQ_EDGES, INIT_EDGES, Probe};
+use to7_tools::probe::{
+    self, FIRQ_EDGES, INIT_EDGES, KEYBOARD_1, KEYBOARD_E, KEYBOARD_N, KEYBOARD_SHIFT, Probe,
+};
 use to7_tools::romset::{self, Roms};
 
 /// The repository root, from this crate's manifest.
@@ -229,6 +231,79 @@ fn the_wire_and_the_register_change_at_the_same_two_instants() {
              happened near it: {theirs:?}"
         );
     }
+}
+
+// ============================================== the keyboard, and its wait
+
+/// The program, run on `to7-core` alone with a key held: four scans, all
+/// the same, and the key exactly where the matrix says it is.
+#[test]
+fn the_keyboard_probe_records_the_key_it_is_given() {
+    for probe in [KEYBOARD_1, KEYBOARD_E, KEYBOARD_N, KEYBOARD_SHIFT] {
+        let ran = probe::run(&probe, &blank()).expect("runs without a ROM");
+        assert!(ran.halted, "{}: never reached its spin", probe.name);
+        assert!(ran.trap.is_none(), "{}: {:?}", probe.name, ran.trap);
+        assert!(
+            !probe::timed_out(&ran.buffer),
+            "{}: nothing recorded",
+            probe.name
+        );
+
+        let recorded = probe::scans(&ran.buffer);
+        assert_eq!(recorded.len(), probe::SCANS_RECORDED, "{}", probe.name);
+        assert!(
+            recorded.iter().all(|scan| scan == &recorded[0]),
+            "{}: the four scans are not identical: {recorded:02X?}",
+            probe.name
+        );
+
+        let entry = probe.hold.expect("a keyboard probe holds a key").entry();
+        let probe::Reading::One(m) = probe::measure(&recorded[0]) else {
+            panic!("{}: not one key in one row: {recorded:02X?}", probe.name);
+        };
+        assert_eq!(m.idle, to7_core::keyboard::IDLE, "{}", probe.name);
+        assert_eq!(m.row_if_inverted(), entry.row, "{}", probe.name);
+        assert_eq!(m.bit, entry.bit, "{}", probe.name);
+        assert!(m.active_low, "{}", probe.name);
+    }
+}
+
+/// And with no key held it records nothing at all. This is the property
+/// the whole comparison rests on: the idle scans stay out of the buffer,
+/// so both machines' buffers begin at the same place however long they
+/// waited.
+#[test]
+fn the_keyboard_probe_records_nothing_while_the_matrix_is_idle() {
+    let idle = Probe {
+        hold: None,
+        // Far more than a scan and far less than the program's own
+        // timeout: what is being asked is what the buffer holds while the
+        // wait is still going on.
+        max_cycles: 1_000_000,
+        ..KEYBOARD_1
+    };
+    let ran = probe::run(&idle, &blank()).expect("runs without a ROM");
+    assert!(!ran.halted, "it should still be waiting");
+    assert!(
+        probe::timed_out(&ran.buffer),
+        "an idle scan reached the buffer: {:02X?}",
+        ran.buffer
+    );
+}
+
+/// A key that arrives late is recorded from the scan that catches it, and
+/// the buffer is the same as if it had been down all along — which is what
+/// makes MAME's human and our field comparable.
+#[test]
+fn a_key_pressed_late_gives_the_same_buffer_as_one_held_from_the_start() {
+    let held = run(&KEYBOARD_1, &blank());
+    let late = probe::run_pressing_at(&KEYBOARD_1, &blank(), 20_000).expect("runs");
+    assert!(late.halted && !probe::timed_out(&late.buffer));
+    assert_eq!(held.buffer, late.buffer);
+    assert!(
+        late.cycles > held.cycles,
+        "the late run should have waited longer"
+    );
 }
 
 // ============================================== the ROM's half of the story

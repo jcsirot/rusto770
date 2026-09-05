@@ -137,13 +137,79 @@ instruction-boundary catch-up and not a misplaced edge. That is recorded as a
 **declared divergence** with the shape it must keep, and **no constant in
 `frame.rs` was moved to absorb it**.
 
-The facility is the point rather than the two measurements: the keyboard
-matrix, the MC6846's timer modes and the cassette are all measurable this way
-instead of taken on trust from MAME's source.
+The facility is the point rather than any one measurement: the keyboard matrix
+below was measured with it, and the MC6846's timer modes and the cassette are
+measurable the same way instead of taken on trust from MAME's source.
 
-Still absent, and deliberately: sound, the light pen, the extension I/O — and
-the keyboard, which is what the monitor is waiting for and therefore what comes
-next.
+**And the machine now answers when a key is pressed.** The 8 x 8 matrix
+behind the system PIA — port B selects a row, port A reads it back — with
+`Machine::set_key` naming keys rather than rows and bits, and the table itself
+one greppable line per key.
+
+Three things about that matrix could not be taken on trust: whether an
+unpressed row reads `$FF` or `$00`, whether the row select is inverted, and
+which bit is which key. None of them can be seen on an idle machine, because
+with nothing pressed every row reads the same byte. So a **third probe** puts a
+key down and scans: it throws away every scan while the eight rows agree with
+each other, and the moment one differs it records four scans and stops. On
+MAME a human holds the key and the program waits; on ours the key is held from
+the reset and the wait ends at once — **so both buffers hold the same thing and
+the comparison is byte for byte again.** The waiting is outside the recorded
+data, which is what makes the thing measurable at all.
+
+Four keys, in four different rows, and all four are exact — **32 of 32 bytes
+identical to MAME's** each time:
+
+| key | selection driven | port A | row | bit | polarity |
+|---|---|---|---|---|---|
+| `1` | 5 | `$7F` | `keyboard.2` | 7 | idle `$FF`, active low |
+| `E` | 3 | `$DF` | `keyboard.4` | 5 | idle `$FF`, active low |
+| `N` | 0 | `$FE` | `keyboard.7` | 0 | idle `$FF`, active low |
+| `Shift` | 7 | `$FE` | `keyboard.0` | 0 | idle `$FF`, active low |
+
+All four agree with MAME's `INPUT_PORTS`, and `N` and `Shift` sit at opposite
+ends of the matrix, which is what pins the inversion: transcribed backwards,
+those two swap. The other 53 keys are transcribed from MAME and **marked
+`Transcribed`** in the table, against `Measured` for these four — a
+transcription is only safe because the thing that interprets it has been
+measured, and the two claims are not allowed to look alike.
+
+**So BASIC starts.** Hold `1` from the reset, boot with the cartridge in the
+slot, and the monitor hands over:
+
+![BASIC 1.0 running on our machine](docs/to770-basic-started.png)
+
+### What that last comparison is worth, exactly
+
+Less than the ones before it, and the difference is worth writing down rather
+than glossing.
+
+Every comparison until here was exact because the machine was passive: same
+ROMs, same cartridge, no input, so both sides ran the same instructions and a
+cycle count meant the same thing on each. A held key breaks that. On MAME the
+key goes down when a hand decides — in this run, over a million cycles after
+ours — so the two machines are no longer doing the same thing at the same
+cycle, and "identical" becomes "converged to the same state".
+
+So **no boot score was taken with a key held, and no existing mark was
+overwritten**; `boot` and `window` have no `--hold` at all. What was compared
+is the **screen**, and not at an absolute cycle either: the capture is
+**anchored**. MAME breaks at `$3832` — BASIC's cold start, an address the
+machine only reaches once the key has been seen — records the cycle it got
+there, and runs a fixed 848 004 cycles further before dumping. Our machine
+runs to the same address and the same distance past it. Whenever the human
+pressed the key, both sides dump the same distance past the same event, and
+the human's own waiting is outside the measurement, exactly as it is in the
+probe.
+
+On that footing, **all 16 384 bytes match** — MAME reached the anchor at cycle
+2 683 901 and we reached it at 1 164 604, and the two screens are identical.
+The beam and the MC6846's timer are *not* compared there, and the tool says so
+rather than reporting a difference: both count from the reset, and an anchored
+pair is at two different absolute cycles on purpose.
+
+Still absent, and deliberately: sound, the light pen, the extension I/O, and
+the cassette.
 
 | Component | Status |
 |---|---|
@@ -166,8 +232,9 @@ next.
 | Video output | ✅ 320 x 200 frame, computed on demand; PNG in the tool |
 | Video timing | ✅ 19 968 cycles a frame, both `INIT` edges, `CA1` and the `FIRQ` behind it |
 | Video gate array | ✅ `$E7E4-$E7E7`: beam position, matching MAME's at three cycles; light pen not plugged in |
-| Probe facility | ✅ our own programs run on both emulators and compared byte for byte; two probes on the `INIT` edges |
-| Keyboard, cassette, sound | ⬜ next — the monitor is scanning the matrix and waiting |
+| Probe facility | ✅ our own programs run on both emulators and compared byte for byte; the `INIT` edges, and the keyboard matrix |
+| Keyboard | ✅ the 8 x 8 matrix; four keys measured against MAME, the rest transcribed and marked so |
+| Cassette, sound, light pen | ⬜ |
 | Frontend | ⬜ |
 
 ## Layout

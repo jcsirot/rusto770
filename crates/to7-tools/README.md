@@ -342,6 +342,48 @@ The cycle the dumps were taken at is recorded by a one-line trace around a
 single `step`, placed **after** the dumps — that step executes an instruction,
 and an instruction can write to video RAM.
 
+### A capture with a key held is anchored, not timed
+
+`--hold <key>` presses a key on our machine from before the reset, and puts it
+in the configuration's name, its dumps directory and its sidecar, so a capture
+taken with `1` held cannot be compared against one taken without.
+
+But a held key cannot be captured at an absolute cycle. The key goes down at
+the reset on our side and when a hand decides on MAME's — in the capture
+committed here, over a million cycles later — and on top of that MAME's
+debugger window takes the focus at startup, so the machine window may not be
+able to receive the key until somebody clicks it.
+
+`--anchor <address>` answers both at once, the same way the keyboard probe
+does. MAME breaks at the address, records the cycle it got there, and only then
+runs the fixed stretch the dumps are taken at the end of; the tool runs our
+machine to the same address and the same number of cycles past it, taking that
+distance from MAME's own two cycle files. The anchor is an address the machine
+only reaches once the key has been seen — `$3832`, BASIC's cold start, for this
+capture — so **whenever the human pressed the key, both sides dump the same
+distance past the same event**, and the human's waiting is outside the
+measurement. The address is written beside the dumps as `anchor.pc` rather than
+given again on the comparison's command line, because two halves disagreeing
+about the anchor would produce two screens taken from different places and no
+complaint at all.
+
+```sh
+cargo run -p to7-tools -- video-script --cartridge roms/basic.m7 --hold 1 \
+    --anchor 3832 --gtime 350
+MAME=/opt/local/bin/mame MAME_HOME=~/Games/mame work/run-video-basic-hold-1.sh
+cargo run -p to7-tools -- video --cartridge roms/basic.m7 --hold 1
+```
+
+The beam and the MC6846 are **not** compared for an anchored capture, and the
+tool says so rather than reporting a difference: both count from the reset, and
+an anchored pair is at two different absolute cycles on purpose. Video RAM is
+not, which is why it is the thing compared.
+
+And a run with a key held **is not scored**. `boot` and `window` have no
+`--hold`: with a human deciding when the key arrives, a trace comparison stops
+meaning "identical" and starts meaning "converged", and no high-water mark may
+be raised from one.
+
 ### The picture is the `png` crate's job
 
 `to7-core` stops at palette indices and `video` writes the file. The encoder
@@ -428,6 +470,7 @@ asking the hardware a question we chose.**
 cargo run -p to7-tools -- probe-script --out-dir work
 MAME_HOME=~/Games/mame work/run-probe-init-edges.sh
 MAME_HOME=~/Games/mame work/run-probe-firq-edges.sh
+MAME_HOME=~/Games/mame work/run-probe-key-1.sh      # and key-e, key-n, key-shift
 cargo run -p to7-tools -- probe
 ```
 
@@ -498,6 +541,37 @@ half only changes every thirty-two cycles and so does not see it.
 open. **Nothing in `frame.rs` was moved to absorb it**: a constant changed to
 make a comparison pass is worse than a constant that is wrong, because nobody
 questions it again.
+
+### The keyboard probe, and the trick that makes it measurable
+
+With no key pressed every row of the matrix reads the same byte, so a program
+that scans the eight rows on an idle machine distinguishes **nothing** — not
+the row inversion, not the polarity, not even whether the row selection works.
+A key has to be down. And a key cannot be put down on the same cycle on both
+machines: on ours it is a field, on MAME's it is a hand.
+
+So the program waits and **records nothing while it waits**. It scans the eight
+selections over and over and throws every scan away while the eight bytes agree
+with each other; the moment one differs it records four scans and stops. On
+MAME somebody holds a key and the wait ends when they press it; on ours the key
+is held from the reset and the wait ends at once. Both buffers then hold the
+same thing, and the comparison is byte for byte again. **The waiting is outside
+the recorded data**, and `probe::run_pressing_at` is the test that proves it:
+a key pressed twenty thousand cycles late produces the same buffer as one held
+from the start, and only the cycle count differs.
+
+The trigger is "the eight bytes are not all equal" rather than "a byte is not
+`$FF`", because the idle value is one of the things being measured — a trigger
+that assumed it would have decided the answer in advance. A run nobody presses
+a key in reaches its spin with the buffer still holding the fill byte, and the
+tool says so instead of hanging.
+
+Two things about these runs differ from every other MAME run in this crate, and
+both follow from there being a human in them: the runner keeps the **throttle**
+on, because emulated time running as fast as the host allows would be over
+before a hand arrived; and it keeps the **video window**, because a window
+nobody can see cannot be typed into. Click the machine window, not the
+debugger.
 
 ### The monitor's FIRQ vector goes through RAM
 

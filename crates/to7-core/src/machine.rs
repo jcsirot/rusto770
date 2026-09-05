@@ -47,7 +47,7 @@
 //!
 //! # What is deliberately missing
 //!
-//! No sound, no keyboard input, no light pen and no extension I/O. Reads of
+//! No sound, no light pen and no extension I/O. Reads of
 //! what is not built return zero and writes are dropped. That is not an
 //! oversight to fix quietly: the boot comparator stops at the first
 //! divergence, so an unimplemented peripheral the monitor depends on
@@ -64,6 +64,7 @@ use m6809::Bus;
 use crate::cartridge::Cartridge;
 use crate::clock::Clocked;
 use crate::frame::Timing;
+use crate::keyboard::{Key, Keyboard};
 use crate::mc6846::Mc6846;
 use crate::pia::{Pia, Pins, Reg};
 use crate::video::{self, Frame};
@@ -127,14 +128,6 @@ const UNBUILT: u8 = 0x00;
 /// against the datasheet and a bit-twiddle cannot.
 pub const REGISTERS: [Reg; 4] = [Reg::DataA, Reg::DataB, Reg::ControlA, Reg::ControlB];
 
-/// What the system PIA's port A reads with no key pressed.
-///
-/// The matrix is active low — MAME's `KEY` macro is `IP_ACTIVE_LOW` — so an
-/// unpressed row is all ones. Getting this backwards would tell the monitor
-/// that every key is held down, which is exactly the divergence milestone 1
-/// stopped on.
-const NO_KEY_PRESSED: u8 = 0xFF;
-
 /// What the system PIA's port B reads on its input pins.
 ///
 /// Nothing drives them. MAME's PIA returns zero for undriven port B pins —
@@ -166,6 +159,9 @@ pub struct Machine {
     timing: Timing,
     /// Keyboard, cassette, the RAM bank — and the `FIRQ` line.
     sys_pia: Pia,
+    /// Which keys are down. Nothing here decides *when* they go down: a
+    /// frontend or a tool says so through [`Machine::set_key`].
+    keyboard: Keyboard,
     /// Joysticks and sound, neither of them connected to anything — and the
     /// `IRQ` line.
     game_pia: Pia,
@@ -195,6 +191,7 @@ impl core::fmt::Debug for Machine {
             .field("mc6846", &self.mc6846)
             .field("timing", &self.timing)
             .field("sys_pia", &self.sys_pia)
+            .field("keyboard", &self.keyboard)
             .field("game_pia", &self.game_pia)
             .field("video_page", &self.video_page)
             .field("cartridge", &self.cartridge)
@@ -231,6 +228,7 @@ impl Machine {
             mc6846: Mc6846::new(),
             timing: Timing::at(crate::frame::MAME_PHASE),
             sys_pia: Pia::new(),
+            keyboard: Keyboard::new(),
             game_pia: Pia::new(),
             video_page: 0,
             cartridge,
@@ -274,15 +272,29 @@ impl Machine {
         &self.timing
     }
 
+    /// Presses or releases a key.
+    ///
+    /// The matrix carries a level rather than an event, so this is idempotent
+    /// and a key stays down until something says otherwise. Naming keys rather
+    /// than rows and bits is deliberate: a caller should not have to know the
+    /// matrix, and [`crate::keyboard`] is the only place that does.
+    pub fn set_key(&mut self, key: Key, pressed: bool) {
+        self.keyboard.set(key, pressed);
+    }
+
+    /// Which keys are down, for a test or a frontend that wants to ask.
+    #[must_use]
+    pub const fn keyboard(&self) -> &Keyboard {
+        &self.keyboard
+    }
+
     /// What the keyboard matrix is driving onto the system PIA's port A.
     ///
-    /// Port B's three low bits select a row, inverted: MAME reads
-    /// `m_io_keyboard[7 - (b_output & 7)]`. The row is computed even though
-    /// every row answers the same thing today, because the selection is the
-    /// part that has to be right when keys arrive.
+    /// Port B's three low bits select a row, inverted. The inversion itself is
+    /// [`Keyboard::row`]'s, which is where it is documented and where the
+    /// probe's measurement is recorded.
     const fn keyboard_row(&self) -> u8 {
-        let _row = 7 - (self.sys_pia.output_b() & 7);
-        NO_KEY_PRESSED
+        self.keyboard.row(self.sys_pia.output_b())
     }
 
     /// What each PIA sees on its pins right now.
@@ -528,6 +540,7 @@ impl Clocked for Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keyboard;
 
     /// A machine with recognisable ROMs and nothing else.
     fn machine() -> Machine {
@@ -792,7 +805,7 @@ mod tests {
         m.write(0xE7C8, 0xFF);
         assert_eq!(
             m.read(0xE7C8),
-            NO_KEY_PRESSED,
+            keyboard::IDLE,
             "$E7C8 is port A, reading the keyboard"
         );
         assert_eq!(m.read(0xE7CA) & 0x3F, 0x04, "$E7CA is CRA");
@@ -812,21 +825,65 @@ mod tests {
     fn an_unpressed_keyboard_row_reads_all_ones() {
         let mut m = machine();
         m.write(0xE7CA, 0x04); // CRA: select the data register
-        assert_eq!(m.read(0xE7C8), NO_KEY_PRESSED);
+        assert_eq!(m.read(0xE7C8), keyboard::IDLE);
     }
 
-    /// Port B's three low bits pick a row, inverted. Every row answers the
-    /// same today; what is pinned is the selection.
+    /// Sets the system PIA up the way a keyboard scan needs it: port A an
+    /// input on its data address, port B's three low bits outputs on theirs.
+    ///
+    /// `DDRB` is `$07` and not `$FF` on purpose — the RAM bank select is the
+    /// *complement* of the other five bits, so a wider direction register
+    /// would move the bank while scanning the keyboard.
+    fn ready_to_scan(m: &mut Machine) {
+        m.write(0xE7C8, 0x00); // DDRA: port A is all inputs
+        m.write(0xE7CA, 0x04); // CRA: select the data register
+        m.write(0xE7C9, 0x07); // DDRB: the three row bits are outputs
+        m.write(0xE7CB, 0x04); // CRB: select the data register
+    }
+
+    /// Port B's three low bits pick a row, inverted, and the row that answers
+    /// is the one with the key in it. This is the test that would catch the
+    /// inversion transcribed backwards: `1` is in row 2, so it answers
+    /// selection 5 and nothing else.
     #[test]
     fn port_b_selects_a_keyboard_row_counting_from_seven() {
         let mut m = machine();
-        m.write(0xE7C9, 0x07); // DDRB: the three row bits are outputs
-        m.write(0xE7CB, 0x04); // CRB: select the data register
-        m.write(0xE7C9, 0x05);
+        ready_to_scan(&mut m);
+        m.set_key(Key::D1, true);
 
+        m.write(0xE7C9, 0x05);
         assert_eq!(m.sys_pia.output_b() & 7, 5);
-        assert_eq!(7 - (m.sys_pia.output_b() & 7), 2, "row 5 selects row 2");
-        assert_eq!(m.keyboard_row(), NO_KEY_PRESSED);
+        assert_eq!(
+            m.read(0xE7C8),
+            0x7F,
+            "selection 5 is row 2, and `1` is bit 7"
+        );
+
+        m.write(0xE7C9, 0x02);
+        assert_eq!(
+            m.read(0xE7C8),
+            keyboard::IDLE,
+            "selection 2 is row 5, where nothing is pressed"
+        );
+    }
+
+    /// A key reaches port A through the PIA, and only through the row it is
+    /// in: the whole scan, one selection at a time.
+    #[test]
+    fn a_pressed_key_reaches_port_a_in_exactly_one_row() {
+        let mut m = machine();
+        ready_to_scan(&mut m);
+        m.set_key(Key::Shift, true);
+
+        for select in 0..8u8 {
+            m.write(0xE7C9, select);
+            let expected = if select == 7 { 0xFE } else { keyboard::IDLE };
+            assert_eq!(m.read(0xE7C8), expected, "selection {select}");
+        }
+
+        m.set_key(Key::Shift, false);
+        m.write(0xE7C9, 0x07);
+        assert_eq!(m.read(0xE7C8), keyboard::IDLE, "and it comes back up");
     }
 
     /// The bank comes from the *complement* of DDRB, and an unknown code
@@ -893,7 +950,7 @@ mod tests {
         m.tick(crate::frame::INIT_RISES);
         assert!(m.firq());
 
-        assert_eq!(m.peek(0xE7C8), NO_KEY_PRESSED);
+        assert_eq!(m.peek(0xE7C8), keyboard::IDLE);
         assert!(m.firq(), "peeking is not acknowledging");
         assert_ne!(m.peek(0xE7CA) & 0x80, 0, "and the flag is still visible");
 
