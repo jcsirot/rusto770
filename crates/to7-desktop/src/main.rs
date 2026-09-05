@@ -97,12 +97,18 @@ enum Command {
     Screenshot,
 }
 
-/// What the host key does, if it is one of ours.
-const fn command(key: &Key) -> Option<Command> {
-    match key {
-        Key::Named(NamedKey::F5) => Some(Command::Reset),
-        Key::Named(NamedKey::F11) => Some(Command::Fullscreen),
-        Key::Named(NamedKey::F12) => Some(Command::Screenshot),
+/// What a host key does, if it is one of ours.
+///
+/// Takes a [`Host`] rather than a `winit` key so that it and
+/// [`keymap::RESERVED`] can be checked against each other — see
+/// `every_reserved_key_does_something`. A key reserved from the machine and
+/// then not given a command would simply do nothing, which is the sort of
+/// mistake that survives a long time.
+const fn command(host: Host) -> Option<Command> {
+    match host {
+        Host::Named(Named::Escape) => Some(Command::Reset),
+        Host::Named(Named::F11) => Some(Command::Fullscreen),
+        Host::Named(Named::F12) => Some(Command::Screenshot),
         _ => None,
     }
 }
@@ -138,6 +144,9 @@ const fn named_host(named: NamedKey) -> Option<Host> {
         NamedKey::Backspace => Named::Backspace,
         NamedKey::Escape => Named::Escape,
         NamedKey::Tab => Named::Tab,
+        NamedKey::F3 => Named::F3,
+        NamedKey::F11 => Named::F11,
+        NamedKey::F12 => Named::F12,
         NamedKey::Shift => Named::Shift,
         NamedKey::Control => Named::Control,
         NamedKey::Home => Named::Home,
@@ -249,13 +258,10 @@ impl Emulator {
     /// them, and a key that is already down cannot be pressed again in a
     /// matrix. Passing them on would release the key between repeats and give
     /// the monitor's scan a key that flickers.
-    fn key(&mut self, event: &KeyEvent) {
+    fn key(&mut self, host: Host, event: &KeyEvent) {
         if event.repeat {
             return;
         }
-        let Some(host) = host(&event.logical_key) else {
-            return;
-        };
         let Some(key) = keymap::lookup(host) else {
             return;
         };
@@ -415,7 +421,10 @@ impl ApplicationHandler for Emulator {
             // platform may hold the loop and deliver nothing else.
             WindowEvent::RedrawRequested | WindowEvent::Resized(_) => self.draw(),
             WindowEvent::KeyboardInput { event, .. } => {
-                match command(&event.logical_key) {
+                let Some(host) = host(&event.logical_key) else {
+                    return;
+                };
+                match command(host) {
                     // On the way down only: a command that fired again on the
                     // way up would reset twice and screenshot twice.
                     Some(command) if event.state == ElementState::Pressed && !event.repeat => {
@@ -426,7 +435,7 @@ impl ApplicationHandler for Emulator {
                         }
                     }
                     Some(_) => {}
-                    None => self.key(&event),
+                    None => self.key(host, &event),
                 }
             }
             WindowEvent::Focused(false) => self.release_everything(),
@@ -476,6 +485,41 @@ impl ApplicationHandler for Emulator {
                 "{} of {} frames were dropped to keep up with the clock.",
                 self.dropped,
                 self.frame + self.dropped
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every key held back from the machine actually does something.
+    ///
+    /// The two lists live apart on purpose — `keymap` owns what the machine
+    /// may not have, this file owns what the frontend does instead — and a key
+    /// on the first list missing from the second would simply be dead. Nothing
+    /// about a dead key announces itself.
+    #[test]
+    fn every_reserved_key_does_something() {
+        for reserved in keymap::RESERVED {
+            assert!(
+                command(Host::Named(reserved)).is_some(),
+                "{reserved:?} is held back from the machine and does nothing"
+            );
+        }
+    }
+
+    /// And nothing else is a command: a key that both typed a character and
+    /// ran a command would do both.
+    #[test]
+    fn no_machine_key_is_also_a_command() {
+        for mapping in keymap::MAPPINGS {
+            assert_eq!(
+                command(mapping.host),
+                None,
+                "{:?} is both a machine key and a command",
+                mapping.host
             );
         }
     }

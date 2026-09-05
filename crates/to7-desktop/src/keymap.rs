@@ -68,6 +68,9 @@ pub enum Named {
     Backspace,
     Escape,
     Tab,
+    F3,
+    F11,
+    F12,
     Shift,
     Control,
     Home,
@@ -115,9 +118,22 @@ impl Mapping {
 }
 
 use Named::{
-    ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Backspace, Control, Enter, Escape, F1, F2, Home,
-    Shift, Space, Tab,
+    ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Backspace, Control, Enter, F1, F2, F3, Home, Shift,
+    Space, Tab,
 };
+
+/// The host keys the frontend keeps for itself, and which therefore cannot be
+/// machine keys.
+///
+/// Here rather than in the binary because the constraint is the table's: a
+/// command that also typed a character would be a nuisance at best, and a
+/// reset that also typed one would be worse. `no_reserved_key_is_in_the_table`
+/// is what enforces it, and it can only do so against a list it can read.
+///
+/// `Escape` is the reset. It costs the Thomson's `STOP` its obvious host key,
+/// which moves to `F3` — a choice, like the other three keys the host does not
+/// have.
+pub const RESERVED: [Named; 3] = [Named::Escape, Named::F11, Named::F12];
 
 /// The whole mapping, one line per host key.
 ///
@@ -220,15 +236,14 @@ pub const MAPPINGS: [Mapping; 84] = [
     // ------------------------------------------------ the four the host lacks
     //
     // Choices, not findings. `EFF` erases, so it takes the host's erase key;
-    // `STOP` interrupts, so it takes the host's interrupt key; `INS` and `ACC`
-    // have no obvious counterpart and take a function key each. F5, F11 and
-    // F12 are left free for the frontend's own reset, fullscreen and
-    // screenshot — see `no_reserved_key_is_in_the_table`.
+    // the other four have no obvious counterpart and take whatever is free.
+    // `STOP` would have taken Escape, which interrupts, but Escape is the
+    // reset — see `RESERVED`.
     Mapping::named(Backspace, Key::Delete),
-    Mapping::named(Escape, Key::Stop),
     Mapping::named(Tab, Key::Insert),
     Mapping::named(F1, Key::Accent),
     Mapping::named(F2, Key::Clear),
+    Mapping::named(F3, Key::Stop),
 ];
 
 /// The matrix key a host key reaches, if it reaches one.
@@ -304,12 +319,11 @@ mod tests {
     /// reset key that also typed one would be worse.
     #[test]
     fn no_reserved_key_is_in_the_table() {
-        for reserved in ["F5", "F11", "F12"] {
-            assert!(
-                !MAPPINGS
-                    .iter()
-                    .any(|mapping| format!("{:?}", mapping.host).contains(reserved)),
-                "{reserved} is reserved for the frontend"
+        for reserved in RESERVED {
+            assert_eq!(
+                lookup(Host::Named(reserved)),
+                None,
+                "{reserved:?} is reserved for the frontend"
             );
         }
     }

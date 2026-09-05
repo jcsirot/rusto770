@@ -47,17 +47,17 @@ not measurements**:
 | Thomson | host | why |
 |---|---|---|
 | `EFF` (erase) | Backspace | the host's erase key |
-| `STOP` | Escape | the host's interrupt key |
 | `INS` (insert) | Tab | no counterpart; a key that is free |
 | `ACC` (accent) | F1 | no counterpart |
 | `CLEAR` | F2 | no counterpart |
+| `STOP` | F3 | Escape would have been the obvious one — it is the reset |
 
 The frontend keeps three keys for itself. None of them is a Thomson key, and a
 test keeps it that way:
 
 | key | what it does |
 |---|---|
-| `F5` | reset — builds the machine again from the same ROMs and cartridge |
+| `Escape` | reset — builds the machine again from the same ROMs and cartridge |
 | `F11` | borderless fullscreen, on and off |
 | `F12` | screenshot, written as `to7-<seconds>.png` in the working directory |
 
@@ -66,7 +66,7 @@ The screenshot is **the same PNG the tools produce**, from the same encoder in
 That is the point of it beyond convenience — it turns something noticed by eye
 into a file the comparison machinery can pick up.
 
-`F5` is a cold start rather than the TO7/70's own RESET button. What that
+`Escape` is a cold start rather than the TO7/70's own RESET button. What that
 button does to RAM has not been measured, and a frontend is not where that
 question gets answered.
 
