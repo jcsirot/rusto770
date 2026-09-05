@@ -208,6 +208,36 @@ The beam and the MC6846's timer are *not* compared there, and the tool says so
 rather than reporting a difference: both count from the reset, and an anchored
 pair is at two different absolute cycles on purpose.
 
+**And now it can be used.** `to7-desktop` is a window, a keyboard and the
+machine running at its own speed: 19 968 cycles, present, wait for the frame's
+own deadline. Nothing in it decides anything about the machine — if timing or a
+peripheral needs fixing it goes in `to7-core`, where the instruments can reach
+it — so what is left is small enough to test: the best-fit integer scaling and
+its centring, the pacing arithmetic, and the key table.
+
+Two things it settled that no still image could. **The cursor blinks**, and
+**BASIC accepts a typed command**: `PRINT 2+3` gives `5`.
+
+![PRINT 2+3 answered on our machine](docs/to770-basic-print.png)
+
+The first attempt at typing found a real bug, and found it the way this project
+prefers. `1` would not start BASIC — because on an AZERTY keyboard a digit is
+typed *with* shift, the shift travelled to the machine alongside the digit, and
+the TO7/70's digits are unshifted. Rather than guess, the question went to the
+machine: held from reset, `1` starts BASIC and `1` with shift does not; at the
+prompt, `PRINT` and shift-`PRINT` both give `PRINT`, and `* + - . , /` under
+shift give `:;=><?`. That last row is a **cross-check**, not just a
+measurement: those are exactly the shifted legends MAME's `INPUT_PORTS` give
+for the same six keys, so two independent sources agree. The shift is now the
+key table's business and not the host's, and no digit carries one.
+
+Presentation had to be measured too. It started on `softbuffer`, the smaller
+dependency and the right first choice, and that does not hold: its `present`
+costs about 12.5 ns a pixel on macOS, so a Retina 4x window is 52 ms against a
+19.968 ms frame — half the frames were being dropped. `pixels` carries the
+buffer to the GPU instead; the scaling stays ours, and tested. Drops went from
+699 in 1430 to 110 in 1020, all of them in the first two seconds.
+
 Still absent, and deliberately: sound, the light pen, the extension I/O, and
 the cassette.
 
@@ -235,7 +265,7 @@ the cassette.
 | Probe facility | ✅ our own programs run on both emulators and compared byte for byte; the `INIT` edges, and the keyboard matrix |
 | Keyboard | ✅ the 8 x 8 matrix; four keys measured against MAME, the rest transcribed and marked so |
 | Cassette, sound, light pen | ⬜ |
-| Frontend | ⬜ |
+| Frontend | ✅ `to7-desktop`: window, keyboard, reset, fullscreen, screenshot; no sound, no cassette |
 
 ## Layout
 
@@ -244,12 +274,13 @@ crates/
   m6809/      the CPU alone, knows nothing about the TO7/70
   asm6809/    a small 6809 assembler, so tests can be read
   to7-core/   the machine around the CPU: memory map and peripherals
+  to7-desktop/ the window, the event pump and the machine at its own speed
   to7-files/  romsets and cartridge images in, screenshots out
   to7-tools/  the corpus pipeline, the boot trace comparator and the probes
 corpus/       the harvested cases, one file per mnemonic
 ```
 
-Coming: `to7-desktop` (winit + pixels + cpal).
+Coming: sound (`cpal`), and the cassette.
 
 The `m6809` crate is `no_std` by design: the `std` feature only serves the test
 utilities. That keeps the door open to WebAssembly.
