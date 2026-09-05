@@ -66,9 +66,20 @@ The screenshot is **the same PNG the tools produce**, from the same encoder in
 That is the point of it beyond convenience — it turns something noticed by eye
 into a file the comparison machinery can pick up.
 
-`Escape` is a cold start rather than the TO7/70's own RESET button. What that
+**`Escape` is where the real RESET is.** The TO7/70 has a large RESET button at
+the top left of the machine, which is where `Escape` sits on a modern keyboard.
+Everything else here is mapped by what a key *means*; the reset is mapped by
+where it *is*, on purpose.
+
+What it does is a cold start — the machine built again from the same ROMs and
+the same cartridge — rather than whatever the real button does. What that
 button does to RAM has not been measured, and a frontend is not where that
 question gets answered.
+
+**There is no way to remap any of this yet.** The table in `src/keymap.rs` is
+where such a thing would hook in: it is already data, one line per host key, so
+what is missing is a way to read that list from somewhere else rather than a
+different shape for it.
 
 ## The window
 

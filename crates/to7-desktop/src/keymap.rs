@@ -130,9 +130,14 @@ use Named::{
 /// reset that also typed one would be worse. `no_reserved_key_is_in_the_table`
 /// is what enforces it, and it can only do so against a list it can read.
 ///
-/// `Escape` is the reset. It costs the Thomson's `STOP` its obvious host key,
-/// which moves to `F3` — a choice, like the other three keys the host does not
-/// have.
+/// `Escape` is the reset, and that one is **not** an arbitrary choice: the
+/// TO7/70's RESET is a large button at the top left of the machine, which is
+/// where `Escape` sits on a modern keyboard. The reset is the one thing here
+/// mapped by position rather than by meaning, and it is mapped to the position
+/// the real button is in.
+///
+/// It costs the Thomson's `STOP` its obvious host key, which moves to `F3` —
+/// that one *is* a choice, like the other keys the host does not have.
 pub const RESERVED: [Named; 3] = [Named::Escape, Named::F11, Named::F12];
 
 /// The whole mapping, one line per host key.

@@ -90,6 +90,9 @@ fn build(roms: &to7_files::Roms, cartridge: Option<&to7_files::Image>) -> Machin
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
     /// Build the machine again from the same ROMs and the same cartridge.
+    ///
+    /// On `Escape`, because that is where the TO7/70's own RESET button is:
+    /// large, and at the top left. See [`keymap::RESERVED`].
     Reset,
     /// Borderless fullscreen, on and off.
     Fullscreen,
