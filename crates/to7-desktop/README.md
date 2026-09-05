@@ -38,8 +38,19 @@ The mapping is **symbolic**: the host key that produces `A` is the Thomson `A`,
 whatever layout the host is set to. It is a table, one line per host key, in
 `src/keymap.rs` — changing it is editing a list.
 
-Letters, digits and `. , / * + - @` are themselves. Shift and Control are
-themselves. So are the four arrows.
+Letters, digits and `. , / * + - @` are themselves, and so are the six shifted
+legends `: ; = > < ?`. Control and the four arrows are themselves.
+
+**The shift is the table's, not yours.** On an AZERTY keyboard a digit is typed
+*with* shift, and the TO7/70's digits are unshifted — so passing your shift
+through would mean `1` was not `1`, and the monitor would not start BASIC. Each
+line of the table carries the shift state its character needs and asserts it on
+every press. Typing `:` gives `:`, whatever your keyboard needed to make it.
+
+That is measured rather than assumed. Held from reset, `1` starts BASIC and `1`
+with shift does not; at the prompt, `PRINT` and shift-`PRINT` both give
+`PRINT`, while `* + - . , /` under shift give `:;=><?` — which are the shifted
+legends MAME's port names give for the same six keys.
 
 The TO7/70 has five keys a modern keyboard does not, and these are **choices,
 not measurements**:

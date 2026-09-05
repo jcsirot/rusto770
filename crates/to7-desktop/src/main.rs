@@ -15,7 +15,7 @@ use std::time::Instant;
 use clap::Parser;
 use pixels::{Pixels, SurfaceTexture};
 use to7_core::{Machine, System};
-use to7_desktop::keymap::{self, Host, Named};
+use to7_desktop::keymap::{self, Host, Modifier, Named};
 use to7_desktop::pace::{self, Pace};
 use to7_desktop::scale;
 use winit::application::ApplicationHandler;
@@ -265,12 +265,25 @@ impl Emulator {
         if event.repeat {
             return;
         }
-        let Some(key) = keymap::lookup(host) else {
+        let Some(mapping) = keymap::lookup(host) else {
             return;
         };
-        self.system
-            .bus_mut()
-            .set_key(key, event.state == ElementState::Pressed);
+        let held = mapping.shift == Modifier::Held;
+
+        if event.state == ElementState::Pressed {
+            // The shift the *character* needs, asserted before the key that
+            // carries it. The host's own shift never reaches the machine
+            // except through its own entry: on an AZERTY keyboard `1` is made
+            // with shift and the Thomson's `1` is not, so passing the host's
+            // shift through would type something else. See `keymap`.
+            self.system.bus_mut().set_key(to7_core::Key::Shift, held);
+            self.system.bus_mut().set_key(mapping.key, true);
+        } else {
+            self.system.bus_mut().set_key(mapping.key, false);
+            if held {
+                self.system.bus_mut().set_key(to7_core::Key::Shift, false);
+            }
+        }
     }
 
     /// Lets go of everything.
