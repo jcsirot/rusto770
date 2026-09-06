@@ -20,7 +20,7 @@ use to7_desktop::pace::{self, Pace};
 use to7_desktop::scale;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
@@ -227,6 +227,16 @@ struct Emulator {
     /// Set once the CPU has trapped. The machine stops; the window stays up
     /// showing the last frame, so whatever is on the screen can still be read.
     stopped: bool,
+    /// Where the cursor is, in physical pixels of the surface, or `None` once
+    /// it has left the window.
+    ///
+    /// The mouse **is** the light pen: where it is over the picture is where
+    /// the pen points. Kept here because the two halves of that arrive in
+    /// separate events — a move and a button — and the machine wants both at
+    /// once.
+    cursor: Option<(f64, f64)>,
+    /// Whether the left button is down, which is the pen in contact.
+    contact: bool,
 }
 
 impl std::fmt::Debug for Emulator {
@@ -237,6 +247,7 @@ impl std::fmt::Debug for Emulator {
             .field("frame", &self.frame)
             .field("dropped", &self.dropped)
             .field("stopped", &self.stopped)
+            .field("contact", &self.contact)
             .finish_non_exhaustive()
     }
 }
@@ -256,6 +267,8 @@ impl Emulator {
             frame: 0,
             dropped: 0,
             stopped: false,
+            cursor: None,
+            contact: false,
         }
     }
 
@@ -317,6 +330,39 @@ impl Emulator {
         }
     }
 
+    /// Tells the machine where the light pen is pointing.
+    ///
+    /// Everything this frontend has to say about the pen is here, and it is
+    /// two lines of arithmetic it does not do itself: the window's placement
+    /// undoes its own scaling and letterboxing, and the machine gets a pixel
+    /// of the picture or nothing. What a pen *does* — when it pulses, what the
+    /// counter reads, which interrupt it raises — is `to7-core`'s, and none of
+    /// it is reachable from here.
+    ///
+    /// The window is asked for its size rather than the cached `surface`,
+    /// because a cursor event can arrive before the first draw has recorded
+    /// one.
+    fn aim_the_pen(&mut self) {
+        let at = self.window.as_ref().and_then(|window| {
+            let (x, y) = self.cursor?;
+            let size = window.inner_size();
+            scale::fit(size.width, size.height).frame_pixel(x as i32, y as i32)
+        });
+        let contact = self.contact;
+        self.system.bus_mut().set_light_pen(at, contact);
+    }
+
+    /// Lifts the pen off the screen entirely.
+    ///
+    /// The cursor leaving the window, or the window losing the focus: in both
+    /// cases the host stops saying where the mouse is, and a pen left pointing
+    /// at the last place it was seen would keep pulsing there.
+    fn put_the_pen_down(&mut self) {
+        self.cursor = None;
+        self.contact = false;
+        self.aim_the_pen();
+    }
+
     /// Lets go of everything.
     ///
     /// The host stops sending key events when the window loses the focus, so a
@@ -337,6 +383,9 @@ impl Emulator {
     /// the program does, which is a thing with no doubt in it.
     fn reset(&mut self) {
         self.system = System::new(build(&self.roms, self.cartridge.as_ref()));
+        // The new machine knows nothing about the pen, and the cursor has not
+        // moved: tell it where the pen is rather than wait for the next move.
+        self.aim_the_pen();
     }
 
     /// Writes the frame as a PNG beside wherever the program was run.
@@ -509,7 +558,23 @@ impl ApplicationHandler for Emulator {
                     None => self.key(host, &event),
                 }
             }
-            WindowEvent::Focused(false) => self.release_everything(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Some((position.x, position.y));
+                self.aim_the_pen();
+            }
+            WindowEvent::CursorLeft { .. } => self.put_the_pen_down(),
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state,
+                ..
+            } => {
+                self.contact = state == ElementState::Pressed;
+                self.aim_the_pen();
+            }
+            WindowEvent::Focused(false) => {
+                self.release_everything();
+                self.put_the_pen_down();
+            }
             _ => {}
         }
     }

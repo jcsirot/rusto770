@@ -197,7 +197,9 @@ fn matches_the_capture(configuration: &Configuration) {
         return;
     }
     if let Some(theirs) = &capture.mc6846 {
-        let ours: Vec<u8> = (0..8).map(|reg| ran.machine.mc6846().peek(reg)).collect();
+        let ours: Vec<u8> = (0..8u16)
+            .map(|reg| ran.machine.peek(0xE7C0 + reg))
+            .collect();
         assert_eq!(&ours, theirs, "the MC6846's registers at the capture point");
     }
 }

@@ -125,6 +125,7 @@ pub mod corpus;
 pub mod coverage;
 pub mod harvest;
 pub mod layout;
+pub mod pen;
 pub mod probe;
 pub mod rng;
 pub mod run;

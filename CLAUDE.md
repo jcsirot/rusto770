@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 646 tests today, all must pass
+cargo test --all                              # 669 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -86,6 +86,16 @@ through — `to7-tools`' `Watched` is the example. Do not add a second path that
 drives `Cpu::step` against a `Machine` directly: an interface with a
 synchronisation step to remember is one that will be forgotten, which is the
 same argument `bus.rs` makes about the interrupt lines.
+
+**The light pen's behaviour is `to7-core`'s; only the coordinate transform is
+the frontend's.** `Machine::set_light_pen` takes a `frame::Point` — a pixel of
+the picture, which cannot hold anything else — and a contact flag, and
+everything after that is the machine's. `to7-desktop` undoes its own scaling
+and letterboxing and hands one over; it does not know what a pulse is, when one
+fires, or what the counter reads. **Off the picture is `None`, not a clamped
+coordinate**: MAME clamps its pen to the screen, so its pen always pulses, and
+a photodetector aimed at nothing sees no flash. That is a deliberate departure
+from the oracle and the only one in `lightpen.rs`.
 
 **`to7-core` renders to palette indices and stops there.** A frame is 320 x
 200 indices plus the border's, computed from video RAM on demand — no beam, no

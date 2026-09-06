@@ -27,6 +27,24 @@
 //! changes the border changes the surround — which is what the real machine
 //! does.
 //!
+//! # The light pen comes back through here
+//!
+//! [`fit`] takes a picture to a window; the light pen needs the journey the
+//! other way — a cursor somewhere in the window, back to the pixel of the
+//! picture it is over. [`Placement::frame_pixel`] undoes exactly what [`fit`]
+//! did: subtract the letterbox offsets, divide by the factor.
+//!
+//! **Only that.** The pen's behaviour is `to7-core`'s and none of it is here:
+//! this crate does not know what a pulse is, when one fires, or what the
+//! counter reads. It knows about window pixels, which is the one thing
+//! `to7-core` must never learn about.
+//!
+//! A cursor over the letterbox is over the *border*, and a cursor outside the
+//! window is nowhere at all. Neither is a pixel of the picture, so both come
+//! back `None` — not a clamped coordinate at the edge, which is what MAME
+//! does and what would make a pen aimed at nothing pulse as though it were
+//! aimed at the corner.
+//!
 //! # What is *not* corrected
 //!
 //! The real machine's pixels are not square: 320 across a 4:3 screen makes
@@ -34,6 +52,7 @@
 //! independent horizontal and vertical factors, and it is a nicety rather
 //! than a need. The default is square, and the crate's `README.md` says so.
 
+use to7_core::Point;
 use to7_core::video::{Frame, HEIGHT, WIDTH};
 
 /// Where the picture goes and how big it is, all in physical pixels.
@@ -48,6 +67,32 @@ pub struct Placement {
 }
 
 impl Placement {
+    /// Which pixel of the picture a point of the surface is over, if it is
+    /// over one.
+    ///
+    /// The inverse of [`fit`], in the same physical pixels: subtract the
+    /// letterbox, divide by the factor. `None` for a point on the border
+    /// bands, outside the surface, or past the picture's right or bottom edge
+    /// — all three being places a light pen sees no picture.
+    ///
+    /// Integer division is the whole of the mapping. At factor 4 a four-pixel
+    /// square of the window is one pixel of the machine, and every point in it
+    /// gives the same answer, which is what "this is where the pen is
+    /// pointing" means at that magnification.
+    #[must_use]
+    pub const fn frame_pixel(&self, x: i32, y: i32) -> Option<Point> {
+        let (dx, dy) = (x - self.x as i32, y - self.y as i32);
+        if dx < 0 || dy < 0 {
+            return None;
+        }
+        let column = dx as u32 / self.factor;
+        let row = dy as u32 / self.factor;
+        if column >= WIDTH as u32 || row >= HEIGHT as u32 {
+            return None;
+        }
+        Point::new(column as u16, row as u16)
+    }
+
     /// How wide the scaled picture is.
     #[must_use]
     pub const fn width(&self) -> u32 {
@@ -386,5 +431,93 @@ mod tests {
         for colour in palette() {
             assert_eq!(colour[3], 0xFF);
         }
+    }
+}
+
+#[cfg(test)]
+mod pen_tests {
+    use super::*;
+
+    /// Every point of the surface, at a factor and a letterbox that exercise
+    /// both: the picture's pixels come back exactly once each, in a square of
+    /// `factor` by `factor` window pixels, and everything else is `None`.
+    ///
+    /// A sweep rather than a handful of samples, because what would be wrong
+    /// here is an edge — one pixel of overhang at the right of the picture, or
+    /// a letterbox band counted as picture.
+    #[test]
+    fn the_surface_maps_back_onto_the_picture_and_onto_nothing_else() {
+        // 3x the picture in a surface with room for 3 across and 4 down, so
+        // the factor is 3 and there is a vertical letterbox.
+        let (surface_width, surface_height) = (WIDTH as u32 * 3, HEIGHT as u32 * 4);
+        let placement = fit(surface_width, surface_height);
+        assert_eq!(placement.factor, 3);
+        assert_eq!((placement.x, placement.y), (0, HEIGHT as u32 / 2));
+
+        let mut hits = vec![0u32; WIDTH * HEIGHT];
+        for y in 0..surface_height as i32 {
+            for x in 0..surface_width as i32 {
+                if let Some(point) = placement.frame_pixel(x, y) {
+                    hits[usize::from(point.y()) * WIDTH + usize::from(point.x())] += 1;
+                } else {
+                    let inside =
+                        (y as u32) >= placement.y && (y as u32) < placement.y + placement.height();
+                    assert!(
+                        !inside,
+                        "({x}, {y}) is on the picture and mapped to nothing"
+                    );
+                }
+            }
+        }
+        assert!(
+            hits.iter().all(|&n| n == 9),
+            "every pixel of the picture is a 3 by 3 square of the window"
+        );
+    }
+
+    /// Outside the surface entirely, which is where the cursor goes when it
+    /// leaves the window.
+    #[test]
+    fn a_point_outside_the_picture_is_nowhere() {
+        let placement = fit(WIDTH as u32 * 2 + 20, HEIGHT as u32 * 2 + 40);
+        assert_eq!(placement.factor, 2);
+        assert_eq!((placement.x, placement.y), (10, 20));
+
+        assert!(
+            placement.frame_pixel(-1, 100).is_none(),
+            "left of the surface"
+        );
+        assert!(placement.frame_pixel(100, -1).is_none(), "above it");
+        assert!(placement.frame_pixel(9, 100).is_none(), "on the left band");
+        assert!(placement.frame_pixel(100, 19).is_none(), "on the top band");
+        assert!(placement.frame_pixel(10, 20).is_some(), "the first pixel");
+        assert!(
+            placement.frame_pixel(10 + WIDTH as i32 * 2, 20).is_none(),
+            "one pixel past the right edge"
+        );
+        assert!(
+            placement.frame_pixel(10, 20 + HEIGHT as i32 * 2).is_none(),
+            "and one line past the bottom"
+        );
+    }
+
+    /// The corners, named, because an off-by-one at either is the failure this
+    /// whole transform can have.
+    #[test]
+    fn the_corners_of_the_picture_are_where_the_letterbox_says() {
+        let placement = fit(1281, 801);
+        assert_eq!(placement.factor, 4);
+
+        assert_eq!(
+            placement.frame_pixel(placement.x as i32, placement.y as i32),
+            Point::new(0, 0)
+        );
+        assert_eq!(
+            placement.frame_pixel(
+                (placement.x + placement.width() - 1) as i32,
+                (placement.y + placement.height() - 1) as i32,
+            ),
+            Point::new(WIDTH as u16 - 1, HEIGHT as u16 - 1)
+        );
     }
 }

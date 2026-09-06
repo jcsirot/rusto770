@@ -25,7 +25,9 @@
 //! and all; both PIAs and their interrupt lines; the screen those two pages
 //! describe; the cartridge slot, banks and all, see [`cartridge`]; and **a
 //! clock**; and the keyboard matrix, which the machine reads and
-//! [`Machine::set_key`] writes. No sound, no light pen.
+//! [`Machine::set_key`] writes; and **the light pen**, which
+//! [`Machine::set_light_pen`] aims and [`lightpen`] explains. No sound, no
+//! cassette.
 //!
 //! # The clock, and the one `step`
 //!
@@ -49,6 +51,7 @@ pub mod cartridge;
 pub mod clock;
 pub mod frame;
 pub mod keyboard;
+pub mod lightpen;
 pub mod machine;
 pub mod mc6846;
 pub mod pia;
@@ -57,8 +60,9 @@ pub mod video;
 
 pub use cartridge::{Cartridge, CartridgeError};
 pub use clock::{Clocked, System};
-pub use frame::Timing;
+pub use frame::{Point, Timing};
 pub use keyboard::{Key, Keyboard};
+pub use lightpen::LightPen;
 pub use machine::{MC6846_ROM_LEN, MONITOR_LEN, Machine};
 pub use mc6846::Mc6846;
 pub use pia::Pia;

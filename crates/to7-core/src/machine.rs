@@ -12,7 +12,7 @@
 //! $E7C0-$E7C7  MC6846
 //! $E7C8-$E7CB  the system PIA: keyboard, RAM bank
 //! $E7CC-$E7CF  the game PIA: joysticks and sound
-//! $E7D0-$E7FF  the extension's I/O and the gate array   (not built)
+//! $E7D0-$E7FF  the extension's I/O (not built) and the gate array
 //! $E800-$EFFF  the MC6846's own 2 KB ROM
 //! $F000-$FFFF  the 4 KB monitor ROM
 //! ```
@@ -47,7 +47,7 @@
 //!
 //! # What is deliberately missing
 //!
-//! No sound, no light pen and no extension I/O. Reads of
+//! No sound, no cassette and no extension I/O. Reads of
 //! what is not built return zero and writes are dropped. That is not an
 //! oversight to fix quietly: the boot comparator stops at the first
 //! divergence, so an unimplemented peripheral the monitor depends on
@@ -55,16 +55,22 @@
 //! build next.
 //!
 //! What used to be on that list and is not any more: the MC6846's timer, the
-//! gate array's beam counters at `$E7E4-$E7E7`, and the 50 Hz signal on the
-//! system PIA's `CA1`. All three arrive through [`Machine::tick`], which is
-//! the only thing on this machine that moves without the CPU asking.
+//! gate array's beam counters at `$E7E4-$E7E7`, the 50 Hz signal on the
+//! system PIA's `CA1`, and the light pen — its pulse on `CB1`, the counter it
+//! takes over through bit 0 of `$E7E4`, and its button on bit 1 of the
+//! MC6846's port. All of them arrive through [`Machine::tick`], which is the
+//! only thing on this machine that moves without the CPU asking.
+//!
+//! `$E7E4-$E7E7` is now the one block in the map that takes a **write**: bit 0
+//! of the first register arms the pen. See [`crate::lightpen`].
 
 use m6809::Bus;
 
 use crate::cartridge::Cartridge;
 use crate::clock::Clocked;
-use crate::frame::Timing;
+use crate::frame::{CYCLES_PER_FRAME, Point, Timing};
 use crate::keyboard::{Key, Keyboard};
+use crate::lightpen::LightPen;
 use crate::mc6846::Mc6846;
 use crate::pia::{Pia, Pins, Reg};
 use crate::video::{self, Frame};
@@ -134,6 +140,13 @@ pub const REGISTERS: [Reg; 4] = [Reg::DataA, Reg::DataB, Reg::ControlA, Reg::Con
 /// they are three-state, and it says so — rather than the pull-ups port A has.
 const SYS_PORT_B_INPUT: u8 = 0x00;
 
+/// The MC6846 port bit the light pen's button drives.
+///
+/// `to7_timer_port_in`: `lightpen = (m_io_lightpen_button->read() & 1) ? 2 : 0`.
+/// Bit 7 of the same port is the cassette input, which is not built — it stays
+/// clear, and that is a gap rather than a measurement.
+const PEN_BUTTON: u8 = 0x02;
+
 /// What the game PIA reads with nothing plugged in.
 ///
 /// Port A is the joystick directions, active low, so idle is all ones. Port B
@@ -162,6 +175,10 @@ pub struct Machine {
     /// Which keys are down. Nothing here decides *when* they go down: a
     /// frontend or a tool says so through [`Machine::set_key`].
     keyboard: Keyboard,
+    /// Where the light pen points, and everything that follows from it. Same
+    /// rule as the keyboard: a frontend says where it is aimed through
+    /// [`Machine::set_light_pen`], and the machine does the rest.
+    light_pen: LightPen,
     /// Joysticks and sound, neither of them connected to anything — and the
     /// `IRQ` line.
     game_pia: Pia,
@@ -192,6 +209,7 @@ impl core::fmt::Debug for Machine {
             .field("timing", &self.timing)
             .field("sys_pia", &self.sys_pia)
             .field("keyboard", &self.keyboard)
+            .field("light_pen", &self.light_pen)
             .field("game_pia", &self.game_pia)
             .field("video_page", &self.video_page)
             .field("cartridge", &self.cartridge)
@@ -229,6 +247,7 @@ impl Machine {
             timing: Timing::at(crate::frame::MAME_PHASE),
             sys_pia: Pia::new(),
             keyboard: Keyboard::new(),
+            light_pen: LightPen::new(),
             game_pia: Pia::new(),
             video_page: 0,
             cartridge,
@@ -286,6 +305,53 @@ impl Machine {
     #[must_use]
     pub const fn keyboard(&self) -> &Keyboard {
         &self.keyboard
+    }
+
+    /// Points the light pen at a pixel of the picture, or at nothing.
+    ///
+    /// `None` is a pen aimed at the border, off the screen, or put down —
+    /// a real state, and not the same thing as a pen aimed at the top-left
+    /// pixel. A pen aimed at nothing never pulses.
+    ///
+    /// The window-pixels-to-frame-pixels arithmetic is emphatically **not**
+    /// here: a frontend undoes its own scaling and letterboxing and hands over
+    /// a [`Point`], and everything after that is the machine's business. Same
+    /// division of labour as [`Machine::set_key`], which takes a key rather
+    /// than a row and a bit.
+    pub const fn set_light_pen(&mut self, at: Option<Point>, contact: bool) {
+        self.light_pen.aim(at, contact);
+    }
+
+    /// The light pen, for a test or a frontend that wants to ask.
+    #[must_use]
+    pub const fn light_pen(&self) -> &LightPen {
+        &self.light_pen
+    }
+
+    /// What the outside world drives on the MC6846's port pins.
+    ///
+    /// One bit on this machine: the light pen's button. The cassette input on
+    /// bit 7 is not built.
+    const fn mc6846_pins(&self) -> u8 {
+        if self.light_pen.contact() {
+            PEN_BUTTON
+        } else {
+            0
+        }
+    }
+
+    /// What the gate array answers about the beam — or about the pen, if the
+    /// pen is armed.
+    ///
+    /// `to770_video_device::gatearray_r` computes both and picks with
+    /// `m_lightpen`. The switch is the whole interface: get it right and the
+    /// reading is right.
+    fn gate_array(&self, addr: u16) -> u8 {
+        if self.light_pen.armed() {
+            self.light_pen.position().gatearray(addr)
+        } else {
+            self.timing.position().gatearray(addr)
+        }
     }
 
     /// What the keyboard matrix is driving onto the system PIA's port A.
@@ -351,16 +417,17 @@ impl Machine {
         match addr {
             0x0000..=0x3FFF => self.cartridge_byte(addr),
             0xE000..=0xE7BF => UNMAPPED,
-            0xE7C0..=0xE7C7 => self.mc6846.peek(addr & 7),
+            0xE7C0..=0xE7C7 => self.mc6846.peek(addr & 7, self.mc6846_pins()),
             0xE7C8..=0xE7CB => self
                 .sys_pia
                 .peek(REGISTERS[(addr & 3) as usize], self.sys_pins()),
             0xE7CC..=0xE7CF => self
                 .game_pia
                 .peek(REGISTERS[(addr & 3) as usize], IDLE_JOYSTICK),
-            // The gate array's four beam registers. The rest of the block is
-            // the extension's I/O, which is not built.
-            0xE7E4..=0xE7E7 => self.timing.position().gatearray(addr),
+            // The gate array's four beam registers — or the light pen's, if
+            // it is armed. The rest of the block is the extension's I/O,
+            // which is not built.
+            0xE7E4..=0xE7E7 => self.gate_array(addr),
             0xE7D0..=0xE7FF => UNBUILT,
             0xE800..=0xEFFF => self.mc6846_rom[addr as usize - 0xE800],
             0xF000..=0xFFFF => self.monitor[addr as usize - 0xF000],
@@ -452,7 +519,10 @@ impl Bus for Machine {
             }
             // Reading the counter acknowledges the timer's flag, if a read of
             // the status armed it.
-            0xE7C0..=0xE7C7 => self.mc6846.read(addr & 7),
+            0xE7C0..=0xE7C7 => {
+                let pins = self.mc6846_pins();
+                self.mc6846.read(addr & 7, pins)
+            }
             0xE7C8..=0xE7CB => {
                 let pins = self.sys_pins();
                 self.sys_pia.read(REGISTERS[(addr & 3) as usize], pins)
@@ -493,6 +563,11 @@ impl Bus for Machine {
                 self.follow_the_bank_select();
             }
             0xE7CC..=0xE7CF => self.game_pia.write(REGISTERS[(addr & 3) as usize], value),
+            // `to770_video_device::gatearray_w`: `if (!offset) m_lightpen =
+            // data & 1`. Offset zero alone — the other three registers of the
+            // block are read-only — and bit 0 alone.
+            0xE7E4 => self.light_pen.arm(value),
+            0xE7E5..=0xE7E7 => {}
             // ROM, unmapped space, and the peripherals this milestone does not
             // build. All of them drop writes.
             _ => {}
@@ -531,8 +606,26 @@ impl Clocked for Machine {
     /// edge is seen, at the boundary after it rather than at the cycle it
     /// happened on. See [`crate::clock`].
     fn tick(&mut self, cycles: u32) {
+        let before = self.timing.cycle();
         self.timing.advance(cycles);
+        let after = self.timing.cycle();
         self.sys_pia.set_ca1(self.timing.init_line());
+
+        // `thom_vblank` fixes the pen's schedule for the frame from where the
+        // pen is at the vertical blank, which is this clock's origin. The
+        // reading, later, uses wherever the pen is by then: two instants, kept
+        // apart.
+        if cycles >= CYCLES_PER_FRAME || after < before {
+            self.light_pen.start_frame();
+        }
+        // Each pulse is `cb1_w(1)` then `cb1_w(0)` — both edges, in that
+        // order — so a PIA armed for either sets its flag, and `IRQB` reaches
+        // the CPU as `FIRQ`.
+        for _ in 0..self.light_pen.advance(before, after) {
+            self.sys_pia.set_cb1(true);
+            self.sys_pia.set_cb1(false);
+        }
+
         self.mc6846.tick(cycles);
     }
 }
@@ -690,9 +783,8 @@ mod tests {
 
     /// The gate array reports the beam, and the beam moves with the clock.
     ///
-    /// The light pen is not plugged in, so a write to `$E7E4` — which is where
-    /// MAME latches `m_lightpen` — changes nothing, and the counter keeps
-    /// answering from the beam.
+    /// With the pen unarmed, which is how the machine comes up: a write to
+    /// `$E7E4` is what changes that, and the last stanza checks it does.
     #[test]
     fn the_gate_array_reports_the_beam_and_moves_with_the_clock() {
         let mut m = machine();
@@ -709,7 +801,11 @@ mod tests {
 
         m.write(0xE7E4, 0xFF);
         let again = (u16::from(m.read(0xE7E4)) << 8) | u16::from(m.read(0xE7E5));
-        assert_eq!(again, 320, "the light pen is not plugged in");
+        assert_eq!(again, 0, "armed, and the pen is aimed at nothing");
+
+        m.write(0xE7E4, 0x00);
+        let back = (u16::from(m.read(0xE7E4)) << 8) | u16::from(m.read(0xE7E5));
+        assert_eq!(back, 320, "and the beam again");
     }
 
     /// Banked RAM answers, and answers from bank 0 until something selects

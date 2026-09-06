@@ -11,9 +11,12 @@
 //! a few lines shorter and wrong in two ways the monitor actually exercises.
 //!
 //! **A pin drives its value only when the direction register says it is an
-//! output.** What the outside world sees is `PDR & DDR`, and what the CPU
-//! reads back is the same — nothing on this machine drives the input pins, so
-//! the input half contributes zeroes.
+//! output.** What the outside world sees is `PDR & DDR`; what the CPU reads
+//! back is that, plus whatever the world is driving on the pins the direction
+//! register leaves as inputs. On a TO7/70 that is one bit — bit 1, the light
+//! pen's button, through `to7_timer_port_in` — and like [`crate::pia`]'s, the
+//! pins are **supplied to the read** rather than stored here, so they cannot
+//! go stale.
 //!
 //! **The port comes up held in reset.** `PCR` bit 7 is the reset bit and it is
 //! *set* at power-on: until the program clears it, writes to `PDR` and `DDR`
@@ -393,16 +396,22 @@ impl Mc6846 {
     /// See [`crate::machine::Machine::peek`]: reading the counter through
     /// [`Mc6846::read`] can acknowledge the timer's flag, so a debugger coming
     /// through there would clear what it was trying to look at.
+    ///
+    /// `pins` is what the outside world is driving on the port, supplied
+    /// rather than stored — the same rule [`crate::pia`] states and for the
+    /// same reason. On a TO7/70 the only pin anything drives is bit 1, the
+    /// light pen's button.
     #[must_use]
-    pub const fn peek(&self, offset: u16) -> u8 {
+    pub const fn peek(&self, offset: u16, pins: u8) -> u8 {
         match offset & 7 {
             reg::CSR | reg::CSR_ALIAS => self.status(),
             reg::PCR => self.pcr,
             reg::DDR => self.ddr,
-            // The input pins are not driven on a TO7/70 — MAME's `to770`
-            // registers no input callback — so the whole value comes from the
-            // output half.
-            reg::PDR => self.port_output(),
+            // MAME's `PORT` macro: `(m_pdr & m_ddr) | (m_in_port_cb(0) &
+            // ~m_ddr)`. An earlier comment here claimed the `to770` registers
+            // no input callback; it does — `to7_base` sets `in_port` to
+            // `to7_timer_port_in`, and `to770` inherits it.
+            reg::PDR => self.port_output() | (pins & !self.ddr),
             reg::TCR => self.tcr,
             reg::COUNTER_HI => (self.counter() >> 8) as u8,
             reg::COUNTER_LO => self.counter() as u8,
@@ -430,8 +439,8 @@ impl Mc6846 {
     /// that reads the counter without having read the status first leaves the
     /// flag standing — the chip's way of making sure the status was seen.
     /// `m_csr0_to_be_cleared` is MAME's name for the arming.
-    pub const fn read(&mut self, offset: u16) -> u8 {
-        let value = self.peek(offset);
+    pub const fn read(&mut self, offset: u16, pins: u8) -> u8 {
+        let value = self.peek(offset, pins);
         match offset & 7 {
             reg::CSR | reg::CSR_ALIAS => self.status_seen = self.csr & CSR_TIMER != 0,
             reg::COUNTER_HI | reg::COUNTER_LO => {
@@ -542,7 +551,7 @@ mod tests {
         chip.write(reg::PDR, 0xFF);
 
         assert_eq!(chip.port_output(), 0, "the reset bit refuses both writes");
-        assert_eq!(chip.read(reg::PDR), 0);
+        assert_eq!(chip.read(reg::PDR, 0), 0);
 
         chip.write(reg::PCR, 0x00);
         chip.write(reg::DDR, 0xFF);
@@ -560,9 +569,9 @@ mod tests {
         chip.write(reg::PDR, 0xFF);
 
         assert_eq!(chip.port_output(), 0x7D);
-        assert_eq!(chip.read(reg::PDR), 0x7D, "bits 1 and 7 are inputs");
-        assert_eq!(chip.read(reg::DDR), 0x7D);
-        assert_eq!(chip.read(reg::PCR), 0x38);
+        assert_eq!(chip.read(reg::PDR, 0), 0x7D, "bits 1 and 7 are inputs");
+        assert_eq!(chip.read(reg::DDR, 0), 0x7D);
+        assert_eq!(chip.read(reg::PCR, 0), 0x38);
     }
 
     /// Setting the reset bit again wipes the port, as the datasheet says.
@@ -576,7 +585,7 @@ mod tests {
 
         chip.write(reg::PCR, PCR_RESET);
         assert_eq!(chip.port_output(), 0);
-        assert_eq!(chip.read(reg::DDR), 0);
+        assert_eq!(chip.read(reg::DDR, 0), 0);
     }
 
     /// Out of reset the timer is held in preset, and both halves of the
@@ -586,11 +595,11 @@ mod tests {
     #[test]
     fn the_timer_comes_out_of_reset_stopped_and_all_ones() {
         let mut chip = Mc6846::new();
-        assert_eq!(chip.read(reg::CSR), 0);
-        assert_eq!(chip.read(reg::CSR_ALIAS), 0);
-        assert_eq!(chip.read(reg::TCR), 0x01);
-        assert_eq!(chip.read(reg::COUNTER_HI), 0xFF);
-        assert_eq!(chip.read(reg::COUNTER_LO), 0xFF);
+        assert_eq!(chip.read(reg::CSR, 0), 0);
+        assert_eq!(chip.read(reg::CSR_ALIAS, 0), 0);
+        assert_eq!(chip.read(reg::TCR, 0), 0x01);
+        assert_eq!(chip.read(reg::COUNTER_HI, 0), 0xFF);
+        assert_eq!(chip.read(reg::COUNTER_LO, 0), 0xFF);
         assert!(!chip.started());
         assert!(!chip.irq());
     }
@@ -650,7 +659,7 @@ mod tests {
         assert!(!chip.irq(), "nine cycles is one short");
         chip.tick(1);
         assert!(chip.irq(), "and the tenth expires it");
-        assert_eq!(chip.read(reg::CSR) & CSR_TIMER, CSR_TIMER);
+        assert_eq!(chip.read(reg::CSR, 0) & CSR_TIMER, CSR_TIMER);
     }
 
     /// The flag sets whatever `TCR` bit 6 says; the enable decides only
@@ -664,12 +673,12 @@ mod tests {
 
         assert!(!chip.irq(), "the interrupt is not enabled");
         assert_eq!(
-            chip.read(reg::CSR) & CSR_TIMER,
+            chip.read(reg::CSR, 0) & CSR_TIMER,
             CSR_TIMER,
             "the flag is set"
         );
         assert_eq!(
-            chip.read(reg::CSR) & CSR_COMPOSITE,
+            chip.read(reg::CSR, 0) & CSR_COMPOSITE,
             0,
             "and the composite flag follows the output, not the source"
         );
@@ -722,13 +731,13 @@ mod tests {
         chip.tick(2);
         assert!(chip.irq());
 
-        chip.read(reg::COUNTER_LO);
+        chip.read(reg::COUNTER_LO, 0);
         assert!(chip.irq(), "the counter alone acknowledges nothing");
 
-        chip.read(reg::CSR);
+        chip.read(reg::CSR, 0);
         assert!(chip.irq(), "the status alone only arms the clearing");
 
-        chip.read(reg::COUNTER_LO);
+        chip.read(reg::COUNTER_LO, 0);
         assert!(!chip.irq(), "and the pair puts it down");
     }
 
@@ -741,9 +750,9 @@ mod tests {
         chip.write(reg::TCR, TCR_IRQ_ENABLE);
         chip.tick(2);
 
-        chip.read(reg::CSR);
-        let _ = chip.peek(reg::COUNTER_LO);
-        let _ = chip.peek(reg::COUNTER_HI);
+        chip.read(reg::CSR, 0);
+        let _ = chip.peek(reg::COUNTER_LO, 0);
+        let _ = chip.peek(reg::COUNTER_HI, 0);
         assert!(chip.irq(), "peeking is not reading");
     }
 
@@ -762,7 +771,7 @@ mod tests {
         assert!(chip.cto(), "still high through the interval");
         chip.tick(1);
         assert!(!chip.cto(), "and low at the expiry");
-        assert_eq!(chip.read(reg::CSR) & CSR_TIMER, CSR_TIMER);
+        assert_eq!(chip.read(reg::CSR, 0) & CSR_TIMER, CSR_TIMER);
     }
 
     /// The cascaded mode drives `CTO` from `TCR` bit 7 rather than toggling

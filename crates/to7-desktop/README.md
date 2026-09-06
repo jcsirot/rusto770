@@ -1,7 +1,7 @@
 # to7-desktop
 
-A TO7/70 in a window. A keyboard, a screen, and the machine running at its own
-speed — no sound, no light pen, no joysticks, no cassette.
+A TO7/70 in a window. A keyboard, a screen, the mouse as the light pen, and the
+machine running at its own speed — no sound, no joysticks, no cassette.
 
 ## Running it
 
@@ -124,6 +124,36 @@ where such a thing would hook in: it is already data, one line per host key, so
 what is missing is a way to read that list from somewhere else rather than a
 different shape for it.
 
+## The mouse is the light pen
+
+Where the cursor is over the picture is where the pen points; the **left
+button** held is the pen in contact. Nothing else about the mouse reaches the
+machine.
+
+A cursor on the letterbox bands is on the *border*, and a cursor outside the
+window is nowhere at all — neither is a pixel of the picture, so both put the
+pen down. It is not clamped to the nearest edge: a clamped pen would go on
+pulsing as though it were aimed at the corner.
+
+The only thing this crate does about the pen is undo its own arithmetic —
+subtract the letterbox offsets, divide by the scale factor — and hand
+`to7-core` a pixel or nothing. What a pulse is, when one fires and what the
+counter reads is the machine's, in `to7_core::lightpen`.
+
+Try it with BASIC 1.0 in the slot:
+
+```basic
+10 INPEN X,Y
+20 IF X<0 THEN 10
+30 PRINT X,Y
+40 GOTO 10
+```
+
+`INPEN` fills two variables with the pen's position in points, and answers
+`-1, -1` where there is no reading — which includes the picture's first line
+and its last column, both of them real blind spots of the gate array rather
+than anything about this frontend.
+
 ## The window
 
 Resizable, and the picture fits itself to it: the largest **integer** factor
@@ -158,8 +188,7 @@ is the first thing audio will have to revisit.
 
 ## What is not here, deliberately
 
-No sound, no light pen, no joysticks, no cassette. No debugger, no menus, no
-file dialog.
+No sound, no joysticks, no cassette. No debugger, no menus, no file dialog.
 
 And **no machine behaviour**. If something needs fixing about timing, the
 keyboard matrix or a peripheral, it belongs in `to7-core`, where the tests and
