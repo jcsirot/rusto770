@@ -34,7 +34,8 @@ ENV CARGO_TERM_COLOR=never
 # not shipped, and `asm6809` is a library with no binary target at all — its
 # own documentation calls it a test tool rather than a product, and giving it a
 # command-line front end is a feature, not a packaging decision. If one is ever
-# added, it goes in this list and in `release.yml`'s, which must agree.
+# added, it goes in this list and in `scripts/dist-macos.sh`'s, which are the
+# two halves of the same decision and have to agree.
 ENV BINARIES="to7-desktop"
 
 WORKDIR /src
