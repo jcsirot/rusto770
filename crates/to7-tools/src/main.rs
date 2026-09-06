@@ -962,8 +962,10 @@ fn report_the_beam(machine: &to7_core::Machine, theirs: &[u8]) {
 /// pages, and agreement says the two machines are looking at the same screen.
 fn report_the_mc6846(machine: &to7_core::Machine, theirs: &[u8]) {
     // `peek`, not `read`: MAME's debugger dumps with side effects disabled,
-    // and reading this chip's counter can acknowledge its timer.
-    let ours: Vec<u8> = (0..8).map(|reg| machine.mc6846().peek(reg)).collect();
+    // and reading this chip's counter can acknowledge its timer. Through the
+    // machine rather than the chip, so that the port's input pins — the light
+    // pen's button — are the ones the machine is driving.
+    let ours: Vec<u8> = (0..8u16).map(|reg| machine.peek(0xE7C0 + reg)).collect();
     if ours == theirs {
         println!("the MC6846's eight registers agree, the port among them");
         return;
