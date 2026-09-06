@@ -359,6 +359,43 @@ Coming: sound (`cpal`), and the cassette.
 The `m6809` crate is `no_std` by design: the `std` feature only serves the test
 utilities. That keeps the door open to WebAssembly.
 
+## Building a release
+
+```sh
+docker buildx build --output type=local,dest=dist .
+```
+
+That produces `dist/linux-x86_64/`, `dist/linux-aarch64/` and
+`dist/windows-x86_64/`, each holding `to7-desktop`. The last stage of the
+`Dockerfile` is a `scratch` image containing nothing but the binaries, so the
+build writes them straight onto the host and there is no container to run.
+
+The builder itself is pinned to `linux/amd64`, not to the host: without that
+the stage named `linux-amd64` would quietly emit an arm64 binary on an Apple
+Silicon machine. Everything is a cross-build from one fixed builder, so the
+same three artifacts come out anywhere — at the cost of emulation on an arm64
+host.
+
+Windows is built for the **GNU ABI** rather than MSVC. mingw-w64 is a Debian
+package and needs nothing downloaded from Microsoft at build time, which is
+what keeps the image reproducible and free of a click-through licence; the ABI
+difference matters to someone linking C++ against us and to nobody running an
+emulator. The runtime is linked in statically, so the `.exe` travels alone.
+
+**macOS is not in the image and cannot be.** Cross-compiling for macOS needs
+Apple's SDK, which is not redistributable and whose licence ties it to Apple
+hardware; on top of that `pixels` reaches the GPU through Metal, whose
+frameworks live in that same SDK. An image claiming to build for macOS would
+either ship something it has no right to ship or produce a binary that has
+never seen a Metal header. So the two macOS targets are built natively on a
+macOS runner instead, and `.github/workflows/release.yml` is where all four
+platforms are assembled into one set of archives — on a `v*` tag, into a
+release.
+
+Only `to7-desktop` is shipped. `to7-tools` is instrumentation for this
+repository's own measurements, and `asm6809` is a library with no binary
+target at all.
+
 ## Architecture decisions
 
 **The CPU talks to the world only through the `Bus` trait.** It is generic over

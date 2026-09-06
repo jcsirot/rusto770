@@ -1,0 +1,149 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The shipped binaries, and this list must match the Dockerfile's `BINARIES`.
+  # One entry today: `to7-tools` is internal instrumentation, and `asm6809` is
+  # a library with no binary target.
+  BINARIES: to7-desktop
+
+jobs:
+  # Linux x86_64, Linux aarch64 and Windows x86_64, all three out of the same
+  # image, so what CI ships is byte-for-byte what `docker buildx build` gives
+  # anyone on their own machine.
+  container:
+    name: Linux and Windows (Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # `artifacts` is a `scratch` stage, so this writes the binaries into
+      # `dist/<platform>/` and nothing else.
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: artifacts
+          outputs: type=local,dest=dist
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-container
+          path: dist/
+          if-no-files-found: error
+
+  # The two macOS targets, built natively. They are not in the image and
+  # cannot be: cross-compiling for macOS needs Apple's SDK, which is not
+  # redistributable and whose licence ties it to Apple hardware. `macos-14` is
+  # an arm64 runner, and the x86_64 half is a cross-build against the SDK that
+  # is already there, which Apple's toolchain supports out of the box.
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the channel; this only adds the cross target.
+      - name: Install the pinned toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: macos-${{ matrix.target }}-
+
+      - name: Build
+        run: |
+          set -eux
+          mkdir -p "dist/macos-${{ matrix.arch }}"
+          for bin in $BINARIES; do
+            cargo build --release --locked --target ${{ matrix.target }} --bin "$bin"
+            cp "target/${{ matrix.target }}/release/$bin" "dist/macos-${{ matrix.arch }}/"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-macos-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  # One archive per platform, and — on a tag — a release holding all four.
+  package:
+    name: Package
+    needs: [container, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          merge-multiple: true
+          path: dist
+
+      # The tag without its `v`, or the short SHA for a manual run, so a
+      # dispatch build produces named archives rather than `refs/heads/main`.
+      - name: Name the build
+        id: name
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Archive
+        run: |
+          set -eux
+          version='${{ steps.name.outputs.version }}'
+          mkdir -p archives
+          for dir in dist/*/; do
+            platform=$(basename "$dir")
+            chmod +x "$dir"* || true
+            case "$platform" in
+              windows-*) (cd "$dir" && zip -qr - .) > "archives/rusto770-$version-$platform.zip" ;;
+              *)         tar -czf "archives/rusto770-$version-$platform.tar.gz" -C "$dir" . ;;
+            esac
+          done
+          (cd archives && sha256sum ./* > SHA256SUMS)
+          ls -l archives
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archives
+          path: archives/
+          if-no-files-found: error
+
+      - name: Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: archives/*
+          fail_on_unmatched_files: true

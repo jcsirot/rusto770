@@ -1,0 +1,11 @@
+# The build context is the manifests and `crates/`, and nothing else. Two of
+# these entries are not size optimisations: `roms/` holds ROMs that are not
+# redistributable and must never enter an image layer, and `target/` would
+# otherwise carry a host-built (macOS, or the wrong libc) artifact directory
+# into a Linux container.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates
+crates/**/target

@@ -1,4 +1,7 @@
 /target
+# Release output: `docker buildx build --output type=local,dest=dist` and
+# `scripts/dist-macos.sh` both write here.
+/dist/
 **/*.rs.bk
 
 # Thomson ROMs are not redistributable: drop them here by hand.
