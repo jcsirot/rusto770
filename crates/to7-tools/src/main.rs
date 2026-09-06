@@ -47,7 +47,7 @@ use clap::{Parser, Subcommand};
 use to7_files::romset;
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
 use to7_tools::config::{Configuration, Fingerprint};
-use to7_tools::{batch, boot, corpus, coverage, harvest, probe, video};
+use to7_tools::{batch, boot, corpus, coverage, harvest, pen, probe, video};
 
 #[derive(Debug, Parser)]
 #[command(about = "The MAME-derived corpus, the boot comparison, and the screen")]
@@ -249,6 +249,13 @@ enum Command {
         #[arg(long)]
         probe: Option<String>,
     },
+    /// Points the light pen at the running machine and reports what the
+    /// monitor did about it.
+    ///
+    /// No MAME and no comparison: an observation of our own machine, which is
+    /// the only way to find out what a ROM nobody here wrote does when a pen
+    /// is pointed at it.
+    Pen(PenOptions),
     /// Runs the stand-in machine against MAME's boot trace and reports how
     /// many instructions agree.
     Boot {
@@ -359,6 +366,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             dumps_dir,
             probe,
         } => run_probes(&romset, &dumps_dir, probe.as_deref()),
+        Command::Pen(options) => point_the_pen(&options),
         Command::Boot {
             trace,
             romset,
@@ -655,6 +663,75 @@ fn run_boot(
 }
 
 /// Writes the video capture's script and its runner.
+/// Everything the `pen` command takes.
+///
+/// A struct rather than a variant's fields so that the dispatch stays one
+/// line: what the pen does is a sequence, and a sequence needs more knobs than
+/// a `match` arm can carry legibly.
+#[derive(Debug, clap::Args)]
+struct PenOptions {
+    #[arg(long, default_value = "roms/to770.zip")]
+    romset: PathBuf,
+    /// The cartridge image to put in the slot. The menu entry the pen is for
+    /// only appears with something in it.
+    #[arg(long, default_value = "roms/basic.m7")]
+    cartridge: Option<PathBuf>,
+    /// How far to boot before aiming the pen, in cycles on MAME's counter.
+    #[arg(long, default_value_t = 2_048_011)]
+    boot: u64,
+    /// Where to aim it, as `X,Y` in pixels of the picture. Leave it out to aim
+    /// at nothing, which is a pen off the screen.
+    ///
+    /// The menu's second entry has its box at `4,107`.
+    #[arg(long, value_name = "X,Y", value_parser = parse_point)]
+    at: Option<(u16, u16)>,
+    /// Hold the pen's button down: the tip in contact.
+    #[arg(long)]
+    contact: bool,
+    /// How long to run with the pen pointing, in cycles.
+    #[arg(long, default_value_t = 800_000)]
+    after: u64,
+    /// Move the pen here afterwards and keep running.
+    ///
+    /// The menu's second entry is chosen by pointing at its box; what is
+    /// behind it is the monitor's calibration routine, which draws a target at
+    /// `158,100` and wants the pen on it. One aim cannot show both.
+    #[arg(long, value_name = "X,Y", value_parser = parse_point)]
+    then: Option<(u16, u16)>,
+    /// How long to run after that move.
+    #[arg(long, default_value_t = 800_000)]
+    then_after: u64,
+    /// Where the rendered screen goes.
+    #[arg(long, default_value = "work/pen.png")]
+    png: PathBuf,
+}
+
+/// A point of the picture on a command line, as `X,Y` in decimal.
+///
+/// Refused rather than clamped if it is not on the picture: aiming a light pen
+/// at the border is a thing you can do, and `to7-core` calls it aiming at
+/// nothing — but writing `--at 400,300` and getting the bottom-right corner
+/// would be the tool guessing.
+fn parse_point(text: &str) -> Result<(u16, u16), String> {
+    let (x, y) = text
+        .split_once(',')
+        .ok_or_else(|| format!("`{text}` is not an `X,Y`"))?;
+    let parse = |part: &str, what: &str| -> Result<u16, String> {
+        part.trim()
+            .parse::<u16>()
+            .map_err(|e| format!("`{part}` is not a {what}: {e}"))
+    };
+    let (x, y) = (parse(x, "column")?, parse(y, "line")?);
+    if to7_core::frame::Point::new(x, y).is_none() {
+        return Err(format!(
+            "({x}, {y}) is not on the picture, which is {} by {}",
+            to7_core::WIDTH,
+            to7_core::HEIGHT
+        ));
+    }
+    Ok((x, y))
+}
+
 /// An address on a command line, hexadecimal with or without `0x`.
 fn parse_address(text: &str) -> Result<u16, String> {
     let digits = text.trim_start_matches("0x").trim_start_matches('$');
@@ -1094,5 +1171,42 @@ fn run_probes(
     if disagreed {
         return Err("a probe disagreed with MAME".into());
     }
+    Ok(())
+}
+
+/// Points the pen at a running machine and says what came of it.
+fn point_the_pen(options: &PenOptions) -> Result<(), Box<dyn std::error::Error>> {
+    let roms = romset::load(&options.romset)?;
+    let config = Configuration::from_cartridge(options.cartridge.as_deref())?;
+
+    // `parse_point` has already refused anything off the picture, so a `None`
+    // is a pen deliberately aimed at nothing. The second move is dropped
+    // entirely when there is no `--then`, so leaving it off means one move
+    // rather than a move to nowhere.
+    let point = |at: Option<(u16, u16)>| at.and_then(|(x, y)| to7_core::frame::Point::new(x, y));
+    let mut moves = vec![pen::Move {
+        at: point(options.at),
+        contact: options.contact,
+        cycles: options.after,
+    }];
+    if options.then.is_some() && options.then_after > 0 {
+        moves.push(pen::Move {
+            at: point(options.then),
+            contact: options.contact,
+            cycles: options.then_after,
+        });
+    }
+
+    let pointed = pen::point(&roms, config.cartridge(), options.boot, &moves);
+    print!("{}", pen::report(&pointed, &moves));
+
+    if let Some(dir) = options.png.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(
+        &options.png,
+        to7_files::screenshot::png(&pointed.machine.frame()),
+    )?;
+    println!("wrote {}", options.png.display());
     Ok(())
 }
