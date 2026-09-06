@@ -1,0 +1,618 @@
+//! The window and the event pump, and nothing else.
+//!
+//! Everything with an opinion in it — the scaling, the pacing, the key
+//! mapping — is in the library beside this file, where it is tested without a
+//! display. What is left here is the part that cannot be: create a window,
+//! hand it a buffer, and turn the event loop's callbacks into calls on the
+//! machine.
+//!
+//! Read `README.md` in this directory for how to run it.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use clap::Parser;
+use pixels::{Pixels, SurfaceTexture};
+use to7_core::{Machine, System};
+use to7_desktop::keymap::{self, Host, Modifier, Named};
+use to7_desktop::pace::{self, Pace};
+use to7_desktop::scale;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+use winit::window::{Fullscreen, Window, WindowId};
+
+/// A TO7/70, in a window.
+#[derive(Debug, Parser)]
+#[command(version, about)]
+struct Options {
+    /// The MAME romset zip holding the monitor and the MC6846's ROM.
+    ///
+    /// The ROMs are not redistributable and are not in this repository. See
+    /// this crate's `README.md`.
+    romset: PathBuf,
+
+    /// A `.m7` cartridge image to put in the slot.
+    #[arg(long, value_name = "IMAGE")]
+    cartridge: Option<PathBuf>,
+
+    /// The starting scale factor. The window is resizable and refits itself
+    /// whatever this is.
+    #[arg(long, default_value_t = DEFAULT_SCALE, value_parser = clap::value_parser!(u32).range(1..=16))]
+    scale: u32,
+}
+
+/// How big the window starts.
+///
+/// 4x is 1280 x 800: big enough to read on a normal display without filling
+/// it, and small enough to leave room for the window it sits in. 3x is
+/// noticeably cramped; 5x is most of a laptop screen.
+const DEFAULT_SCALE: u32 = 4;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let options = Options::parse();
+
+    let roms = to7_files::romset::load(&options.romset)?;
+    let cartridge = options
+        .cartridge
+        .as_deref()
+        .map(to7_files::Image::load)
+        .transpose()?;
+
+    let event_loop = EventLoop::new()?;
+    // `Poll` rather than `Wait`: the machine has somewhere to be every 19.968
+    // ms whether or not anything happened, so the loop asks to be called back
+    // and `about_to_wait` decides how long to give the host in between.
+    event_loop.set_control_flow(ControlFlow::Poll);
+    event_loop.run_app(&mut Emulator::new(roms, cartridge, options.scale))?;
+    Ok(())
+}
+
+/// A machine with the ROMs and whatever is in the slot.
+///
+/// One function because the reset key needs to do exactly what the start-up
+/// did; two copies of this is how a reset comes to differ from a cold start.
+fn build(roms: &to7_files::Roms, cartridge: Option<&to7_files::Image>) -> Machine {
+    Machine::with_cartridge(
+        &roms.monitor,
+        &roms.mc6846,
+        cartridge.map(to7_files::Image::cartridge),
+    )
+}
+
+/// The keys the frontend keeps for itself.
+///
+/// None of them is a Thomson key — `keymap`'s `no_reserved_key_is_in_the_table`
+/// is what keeps that true — so nothing here can also type a character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    /// Build the machine again from the same ROMs and the same cartridge.
+    ///
+    /// On `Escape`, because that is where the TO7/70's own RESET button is:
+    /// large, and at the top left. See [`keymap::RESERVED`].
+    Reset,
+    /// Borderless fullscreen, on and off.
+    Fullscreen,
+    /// Write the frame as the same PNG the tools produce.
+    Screenshot,
+}
+
+/// What a bare host key does, if it is one of ours.
+///
+/// Only the reset is here, because only the reset costs the machine a key.
+/// Takes a [`Host`] rather than a `winit` key so that it and
+/// [`keymap::RESERVED`] can be checked against each other — see
+/// `every_reserved_key_does_something`. A key reserved from the machine and
+/// then not given a command would simply do nothing, which is the sort of
+/// mistake that survives a long time.
+const fn command(host: Host) -> Option<Command> {
+    match host {
+        Host::Named(Named::Escape) => Some(Command::Reset),
+        _ => None,
+    }
+}
+
+/// The modifier that turns a key into one of the frontend's own.
+///
+/// The command key on a Mac, the Windows key elsewhere. The TO7/70 has no
+/// counterpart to it — its modifiers are shift and `CONTROL` — so nothing is
+/// taken away from the machine by claiming it, which is why only the reset
+/// needs a key of its own.
+///
+/// It replaces the function keys, which were the obvious choice and were
+/// wrong: macOS binds F11 to Show Desktop and F12 to Notification Centre
+/// before an application ever sees them, and F1 to F4 to brightness and
+/// Mission Control. A shortcut the window system eats is a shortcut that does
+/// not exist.
+const COMMAND_MODIFIER: ModifiersState = ModifiersState::SUPER;
+
+/// What a key held with [`COMMAND_MODIFIER`] does.
+///
+/// Matched on where the key **is** rather than on what it produces. A
+/// character is a meaning and belongs to the layout; a shortcut is a place on
+/// the keyboard, and holding a modifier changes what a key produces on most
+/// layouts anyway — on a French Mac the letter under `S` stops being `s` the
+/// moment a modifier is down.
+const fn shortcut(code: KeyCode) -> Option<Command> {
+    match code {
+        KeyCode::KeyF => Some(Command::Fullscreen),
+        KeyCode::KeyS => Some(Command::Screenshot),
+        _ => None,
+    }
+}
+
+/// `winit`'s idea of a key, as the table's.
+///
+/// The library does not depend on `winit` — the mapping is testable without a
+/// window system, and this is the seam that keeps it that way. It is a
+/// translation and nothing more: every decision about what a key *means* is in
+/// `keymap`.
+fn host(key: &Key) -> Option<Host> {
+    match key {
+        // A `Character` can be more than one `char` — a dead key resolving to
+        // a combining sequence, for instance. The Thomson has no such key, so
+        // anything longer than one is not one of ours.
+        Key::Character(text) => {
+            let mut characters = text.chars();
+            match (characters.next(), characters.next()) {
+                (Some(character), None) => Some(Host::Char(character)),
+                _ => None,
+            }
+        }
+        Key::Named(named) => named_host(*named),
+        _ => None,
+    }
+}
+
+/// The named half of the translation, one line per name.
+const fn named_host(named: NamedKey) -> Option<Host> {
+    let named = match named {
+        NamedKey::Enter => Named::Enter,
+        NamedKey::Space => Named::Space,
+        NamedKey::Backspace => Named::Backspace,
+        NamedKey::Escape => Named::Escape,
+        NamedKey::Tab => Named::Tab,
+        NamedKey::F3 => Named::F3,
+        NamedKey::Shift => Named::Shift,
+        NamedKey::Control => Named::Control,
+        NamedKey::Home => Named::Home,
+        NamedKey::ArrowUp => Named::ArrowUp,
+        NamedKey::ArrowDown => Named::ArrowDown,
+        NamedKey::ArrowLeft => Named::ArrowLeft,
+        NamedKey::ArrowRight => Named::ArrowRight,
+        NamedKey::F1 => Named::F1,
+        NamedKey::F2 => Named::F2,
+        _ => return None,
+    };
+    Some(Host::Named(named))
+}
+
+/// The machine, the window it is shown in, and where the loop has got to.
+struct Emulator {
+    system: System<Machine>,
+    /// Kept so the reset key can build the machine again. Nothing else reads
+    /// them once it has started.
+    roms: to7_files::Roms,
+    cartridge: Option<to7_files::Image>,
+    /// Set once the event loop has come up. `winit` will not create a window
+    /// before that, and on some platforms may tear one down and ask again.
+    window: Option<Arc<Window>>,
+    /// Where the picture goes. Its buffer is the window's own size, in
+    /// physical pixels: `scale.rs` does the scaling, and `pixels` carries the
+    /// result to the GPU. See this crate's `Cargo.toml` for why it is not the
+    /// other way round.
+    pixels: Option<Pixels<'static>>,
+    /// The starting scale factor, for the window's initial size only. After
+    /// that the window's own size decides, through `scale::fit`.
+    scale: u32,
+    /// When frame 0 was due. Every deadline is measured from here — see
+    /// `pace`.
+    start: Instant,
+    /// What the host's modifier keys are doing. Only [`COMMAND_MODIFIER`] is
+    /// read; shift reaches the machine through the key table, not through
+    /// this.
+    modifiers: ModifiersState,
+    /// The surface size the buffer was last sized for. Resizing it is not
+    /// free, and a window that has not changed size does not need it.
+    surface: (u32, u32),
+    /// The frame the loop is about to run.
+    frame: u64,
+    /// How many frames have been given up to a host that fell behind. Counted
+    /// rather than ignored: a frontend that silently drops frames is one
+    /// nobody can tell is running slowly.
+    dropped: u64,
+    /// Set once the CPU has trapped. The machine stops; the window stays up
+    /// showing the last frame, so whatever is on the screen can still be read.
+    stopped: bool,
+}
+
+impl std::fmt::Debug for Emulator {
+    /// By hand because neither `Pixels` nor `Window` derives it, and the
+    /// workspace warns on a missing one.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Emulator")
+            .field("frame", &self.frame)
+            .field("dropped", &self.dropped)
+            .field("stopped", &self.stopped)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Emulator {
+    fn new(roms: to7_files::Roms, cartridge: Option<to7_files::Image>, scale: u32) -> Self {
+        Self {
+            system: System::new(build(&roms, cartridge.as_ref())),
+            roms,
+            cartridge,
+            window: None,
+            pixels: None,
+            scale,
+            start: Instant::now(),
+            modifiers: ModifiersState::empty(),
+            surface: (0, 0),
+            frame: 0,
+            dropped: 0,
+            stopped: false,
+        }
+    }
+
+    /// Runs one frame's worth of cycles, then draws what came out.
+    ///
+    /// The cycle budget is the machine's own frame, and the loop overshoots it
+    /// by at most one instruction: a step cannot be interrupted part-way, and
+    /// truncating one would be a lie about what the CPU did. The overshoot is
+    /// not carried forward, because the pacing measures wall time rather than
+    /// cycles — an instruction's worth of slack is far below the resolution
+    /// anything here can hold anyway.
+    fn run_frame(&mut self) {
+        if !self.stopped {
+            let mut spent = 0u32;
+            while spent < pace::CYCLES_PER_FRAME {
+                match self.system.step() {
+                    Ok(step) => spent += u32::from(step.cycles),
+                    Err(trap) => {
+                        eprintln!("the CPU trapped at ${:04X}: {trap:?}", self.system.cpu().pc);
+                        eprintln!("the machine has stopped; the window stays up.");
+                        self.stopped = true;
+                        break;
+                    }
+                }
+            }
+        }
+        self.frame += 1;
+        self.draw();
+    }
+
+    /// A host key going down or coming up.
+    ///
+    /// Repeats are dropped: the host sends them because a text field wants
+    /// them, and a key that is already down cannot be pressed again in a
+    /// matrix. Passing them on would release the key between repeats and give
+    /// the monitor's scan a key that flickers.
+    fn key(&mut self, host: Host, event: &KeyEvent) {
+        if event.repeat {
+            return;
+        }
+        let Some(mapping) = keymap::lookup(host) else {
+            return;
+        };
+        let held = mapping.shift == Modifier::Held;
+
+        if event.state == ElementState::Pressed {
+            // The shift the *character* needs, asserted before the key that
+            // carries it. The host's own shift never reaches the machine
+            // except through its own entry: on an AZERTY keyboard `1` is made
+            // with shift and the Thomson's `1` is not, so passing the host's
+            // shift through would type something else. See `keymap`.
+            self.system.bus_mut().set_key(to7_core::Key::Shift, held);
+            self.system.bus_mut().set_key(mapping.key, true);
+        } else {
+            self.system.bus_mut().set_key(mapping.key, false);
+            if held {
+                self.system.bus_mut().set_key(to7_core::Key::Shift, false);
+            }
+        }
+    }
+
+    /// Lets go of everything.
+    ///
+    /// The host stops sending key events when the window loses the focus, so a
+    /// key held across a window switch would otherwise still be down when it
+    /// comes back — and the monitor would be scanning a key nobody is
+    /// pressing.
+    fn release_everything(&mut self) {
+        for entry in to7_core::keyboard::KEYS {
+            self.system.bus_mut().set_key(entry.key, false);
+        }
+    }
+
+    /// Builds the machine again, from the same ROMs and the same cartridge.
+    ///
+    /// A cold start rather than the TO7/70's own RESET button: what that
+    /// button does to RAM has not been measured, and a frontend is not where
+    /// that question gets answered. What this does is exactly what starting
+    /// the program does, which is a thing with no doubt in it.
+    fn reset(&mut self) {
+        self.system = System::new(build(&self.roms, self.cartridge.as_ref()));
+    }
+
+    /// Writes the frame as a PNG beside wherever the program was run.
+    ///
+    /// The same file the tools produce, from the same encoder: that is what
+    /// turns "I saw something odd" into something the comparison machinery can
+    /// pick up, and it is why the encoder is in `to7-files` rather than in
+    /// either caller.
+    fn screenshot(&self) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+
+        let mut path = PathBuf::from(format!("to7-{stamp}.png"));
+        // A second screenshot inside the same second must not overwrite the
+        // first.
+        for suffix in 2..100 {
+            if !path.exists() {
+                break;
+            }
+            path = PathBuf::from(format!("to7-{stamp}-{suffix}.png"));
+        }
+
+        let png = to7_files::screenshot::png(&self.system.bus().frame());
+        match std::fs::write(&path, png) {
+            Ok(()) => eprintln!("wrote {}", path.display()),
+            Err(e) => eprintln!("{}: {e}", path.display()),
+        }
+    }
+
+    /// Borderless fullscreen, on and off. Borderless rather than exclusive:
+    /// nothing here wants to change the display's mode.
+    fn toggle_fullscreen(&self) {
+        if let Some(window) = self.window.as_ref() {
+            let full = window.fullscreen().is_none();
+            window.set_fullscreen(full.then(|| Fullscreen::Borderless(None)));
+        }
+    }
+
+    /// Puts the machine's current frame on the window.
+    fn draw(&mut self) {
+        let (Some(window), Some(pixels)) = (self.window.as_ref(), self.pixels.as_mut()) else {
+            return;
+        };
+        // Physical, which is the whole point: on a Retina display a
+        // 1280-logical-pixel window has 2560 physical ones, and a factor taken
+        // from the logical size would be half what it should be.
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            // A minimised window is zero by zero on some platforms.
+            return;
+        }
+
+        if (size.width, size.height) != self.surface {
+            if pixels.resize_surface(size.width, size.height).is_err()
+                || pixels.resize_buffer(size.width, size.height).is_err()
+            {
+                return;
+            }
+            self.surface = (size.width, size.height);
+        }
+
+        scale::present(
+            &self.system.bus().frame(),
+            size.width,
+            size.height,
+            pixels.frame_mut(),
+        );
+        if let Err(e) = pixels.render() {
+            eprintln!("the frame could not be drawn: {e}");
+        }
+    }
+}
+
+impl ApplicationHandler for Emulator {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+
+        // The requested size is *logical*, so the window is the same physical
+        // size on a Retina display as on any other — which is what somebody
+        // asking for "4x" means by it. The factor the picture is actually
+        // drawn at is computed from the physical surface, in `draw`.
+        let size = LogicalSize::new(
+            to7_core::WIDTH as u32 * self.scale,
+            to7_core::HEIGHT as u32 * self.scale,
+        );
+        let attributes = Window::default_attributes()
+            .with_title("TO7/70")
+            .with_inner_size(size);
+
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => Arc::new(window),
+            Err(e) => {
+                eprintln!("no window: {e}");
+                event_loop.exit();
+                return;
+            }
+        };
+
+        let physical = window.inner_size();
+        let surface = SurfaceTexture::new(physical.width, physical.height, window.clone());
+        match Pixels::new(physical.width.max(1), physical.height.max(1), surface) {
+            Ok(pixels) => {
+                self.surface = (physical.width, physical.height);
+                self.pixels = Some(pixels);
+            }
+            Err(e) => {
+                eprintln!("no surface to draw on: {e}");
+                event_loop.exit();
+                return;
+            }
+        }
+        self.window = Some(window);
+
+        // The clock starts when there is something to show, not when the
+        // process did: whatever the window system took to come up is not the
+        // machine's to make up for.
+        self.start = Instant::now();
+        self.frame = 0;
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            // The picture is redrawn every frame anyway; drawing again here is
+            // what keeps it right while the window is being resized, when the
+            // platform may hold the loop and deliver nothing else.
+            WindowEvent::RedrawRequested | WindowEvent::Resized(_) => self.draw(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = modifiers.state();
+                // Nothing reaches the machine while the command modifier is
+                // down, so anything held when it goes down would stay held.
+                if self.modifiers.contains(COMMAND_MODIFIER) {
+                    self.release_everything();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if self.modifiers.contains(COMMAND_MODIFIER) =>
+            {
+                // A shortcut, or nothing. The machine hears none of it: the
+                // TO7/70 has no key like this modifier, so a character typed
+                // with it down was not meant for the machine.
+                if event.state == ElementState::Pressed && !event.repeat {
+                    if let PhysicalKey::Code(code) = event.physical_key {
+                        match shortcut(code) {
+                            Some(Command::Fullscreen) => self.toggle_fullscreen(),
+                            Some(Command::Screenshot) => self.screenshot(),
+                            Some(Command::Reset) | None => {}
+                        }
+                    }
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let Some(host) = host(&event.logical_key) else {
+                    return;
+                };
+                match command(host) {
+                    // On the way down only: a command that fired again on the
+                    // way up would reset twice and screenshot twice.
+                    Some(command) if event.state == ElementState::Pressed && !event.repeat => {
+                        match command {
+                            Command::Reset => self.reset(),
+                            Command::Fullscreen => self.toggle_fullscreen(),
+                            Command::Screenshot => self.screenshot(),
+                        }
+                    }
+                    Some(_) => {}
+                    None => self.key(host, &event),
+                }
+            }
+            WindowEvent::Focused(false) => self.release_everything(),
+            _ => {}
+        }
+    }
+
+    /// The pacing, and the only place the loop decides to wait.
+    ///
+    /// `winit` calls this whenever it has run out of events. The arithmetic is
+    /// in `pace`; what is here is the split between handing time back to the
+    /// host and holding on to it.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        match pace::pace(self.start.elapsed(), self.frame) {
+            Pace::Run => self.run_frame(),
+            Pace::Behind { resume, dropped } => {
+                self.frame = resume;
+                self.dropped += dropped;
+            }
+            Pace::Wait(remaining) => {
+                let (sleep, _) = pace::split(remaining);
+                if sleep.is_zero() {
+                    // Inside the spin margin. Waiting on the OS to wake us
+                    // within two milliseconds is what it is bad at, so the
+                    // rest is spun out here, where it lands where the
+                    // arithmetic says.
+                    let due = pace::due(self.frame);
+                    while self.start.elapsed() < due {
+                        std::hint::spin_loop();
+                    }
+                    self.run_frame();
+                } else {
+                    // Everything above the margin goes back to the host. Being
+                    // woken late here is fine and expected: the branch above
+                    // is what makes the deadline.
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + sleep));
+                    return;
+                }
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::Poll);
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.dropped > 0 {
+            eprintln!(
+                "{} of {} frames were dropped to keep up with the clock.",
+                self.dropped,
+                self.frame + self.dropped
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every key held back from the machine actually does something.
+    ///
+    /// The two lists live apart on purpose — `keymap` owns what the machine
+    /// may not have, this file owns what the frontend does instead — and a key
+    /// on the first list missing from the second would simply be dead. Nothing
+    /// about a dead key announces itself.
+    #[test]
+    fn every_reserved_key_does_something() {
+        for reserved in keymap::RESERVED {
+            assert!(
+                command(Host::Named(reserved)).is_some(),
+                "{reserved:?} is held back from the machine and does nothing"
+            );
+        }
+    }
+
+    /// Every command has a key. Adding a `Command` and forgetting to bind it
+    /// leaves a feature that exists in the type and nowhere else.
+    #[test]
+    fn every_command_is_reachable() {
+        let bare: Vec<Command> = keymap::RESERVED
+            .into_iter()
+            .filter_map(|named| command(Host::Named(named)))
+            .collect();
+        let combos: Vec<Command> = [KeyCode::KeyF, KeyCode::KeyS]
+            .into_iter()
+            .filter_map(shortcut)
+            .collect();
+
+        for wanted in [Command::Reset, Command::Fullscreen, Command::Screenshot] {
+            assert!(
+                bare.contains(&wanted) || combos.contains(&wanted),
+                "{wanted:?} cannot be reached from any key"
+            );
+        }
+    }
+
+    /// And nothing else is a command: a key that both typed a character and
+    /// ran a command would do both.
+    #[test]
+    fn no_machine_key_is_also_a_command() {
+        for mapping in keymap::MAPPINGS {
+            assert_eq!(
+                command(mapping.host),
+                None,
+                "{:?} is both a machine key and a command",
+                mapping.host
+            );
+        }
+    }
+}

@@ -24,8 +24,9 @@
 
 use std::path::{Path, PathBuf};
 
+use to7_files::romset;
 use to7_tools::config::{Configuration, Fingerprint};
-use to7_tools::{boot, romset, video};
+use to7_tools::{boot, video};
 
 /// How far our machine may run looking for the anchor before giving up.
 const ANCHOR_SEARCH_LIMIT: u64 = 20_000_000;
@@ -227,6 +228,6 @@ fn the_frame_comes_out_of_the_machine_that_was_compared() {
         "the startup screen is not one flat colour"
     );
 
-    let png = video::png(&frame);
+    let png = to7_files::screenshot::png(&frame);
     assert_eq!(&png[1..4], b"PNG", "and it encodes");
 }

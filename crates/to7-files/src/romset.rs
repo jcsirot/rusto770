@@ -1,10 +1,5 @@
 //! Reading the two TO7/70 ROMs out of a MAME romset zip.
 //!
-//! The file I/O lives here rather than in `to7-core`, which takes its ROMs as
-//! bytes: the Thomson ROMs are not redistributable and are not in this
-//! repository, so a machine that could only be built from a file could not be
-//! tested at all.
-//!
 //! The entry names are MAME's, unchanged, so the archive can be used exactly
 //! as it comes.
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/asm6809", "crates/m6809", "crates/to7-core", "crates/to7-tools"]
+members = ["crates/asm6809", "crates/m6809", "crates/to7-core", "crates/to7-desktop", "crates/to7-files", "crates/to7-tools"]
 
 [workspace.package]
 version = "0.1.0"

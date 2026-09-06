@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 611 tests today, all must pass
+cargo test --all                              # 646 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -123,12 +123,21 @@ read back.
 `to7-core` depends on `m6809` and nothing else. It is the machine, and it will
 be linked into a frontend one day: it stays as light as the CPU crate.
 
+`to7-files` is where the file handling lives, and it exists because two callers
+now need it: the boot comparator reads its ROMs out of a MAME romset zip, and
+so does the frontend, along with the same `.m7` images and the same PNG. It
+depends on `to7-core` — the sizes and the legality checks are the machine's —
+plus `zip` with `flate2` behind it, because a romset's entries are deflated and
+hand-writing an inflate here would be absurd, and `png`. `zip` is pinned to 7.x
+because `rust-toolchain.toml` pins 1.85 and `zip` 8 wants 1.88.
+
+**The reader must not be duplicated and must not move into `to7-core`**, whose
+purity — `m6809` and nothing else — has survived every milestone. Reading files
+is neither the machine's job nor a tool's speciality.
+
 `to7-tools` is a tool crate, not `no_std`, and nothing ships it, so it takes
-dependencies freely: `serde`, `serde_json`, `clap`, `png`, and `zip` with
-`flate2` behind it — the boot comparator reads its ROMs out of a MAME romset
-zip, whose entries are deflated, and hand-writing an inflate here would be
-absurd. `zip` is pinned to 7.x because `rust-toolchain.toml` pins 1.85 and
-`zip` 8 wants 1.88.
+dependencies freely: `serde`, `serde_json`, `clap`, and `to7-files` for
+everything that touches a path.
 
 `png` is there for the same reason as `zip`, and it replaced sixty lines that
 did the job. **An emulator is complicated enough on its own**: a file format

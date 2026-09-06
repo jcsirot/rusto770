@@ -76,7 +76,7 @@ use to7_core::{Clocked, Machine, System};
 
 use crate::boot::{Gtime, MAME_RESET_CHARGE};
 use crate::layout::RAM;
-use crate::romset::Roms;
+use to7_files::romset::Roms;
 
 /// What a probe's buffer holds before the program writes to it.
 ///

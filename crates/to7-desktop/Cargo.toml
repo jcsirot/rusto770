@@ -1,0 +1,44 @@
+[package]
+name = "to7-desktop"
+description = "A window, a keyboard and the machine running at its own speed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# The machine. Everything this crate knows about a TO7/70 comes from here, and
+# nothing about a TO7/70 is decided here: a frontend is a window and an event
+# pump, and a quirk papered over in one is invisible to every instrument this
+# project has built.
+to7-core = { path = "../to7-core" }
+# The ROMs and the cartridge, out of the same reader the tools use, and the
+# same PNG on the way back out. Not duplicated here and not moved into the
+# machine: see `to7-files`.
+to7-files = { path = "../to7-files" }
+# The window and its events. 0.30 rather than the 0.31 betas: a frontend is
+# the one place where a beta's churn buys nothing.
+winit = "0.30"
+# Pixels onto the window. This started on `softbuffer`, which is the smaller
+# dependency and was the right first choice — a CPU-side buffer blitted across
+# is what this actually is. It was measured and it does not hold: its `present`
+# costs about 12.5 ns per pixel on macOS, linear in the window's area, so a
+# 2560 x 1600 Retina surface takes 52 ms and caps the default window at 20 Hz
+# against a 19.968 ms frame. `pixels` hands the buffer to the GPU instead.
+#
+# What it is *not* used for is scaling. The frame is drawn at the window's own
+# size by `scale.rs`, which is ours and has tests; `pixels` carries the result
+# across and nothing more.
+pixels = "0.15"
+# The romset and the cartridge come from the command line, and nothing else
+# does: no menus, no file dialog.
+clap = { version = "4", features = ["derive"] }
+
+[[bin]]
+name = "to7-desktop"
+path = "src/main.rs"
+
+[lints]
+workspace = true
