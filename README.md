@@ -238,8 +238,81 @@ costs about 12.5 ns a pixel on macOS, so a Retina 4x window is 52 ms against a
 buffer to the GPU instead; the scaling stays ours, and tested. Drops went from
 699 in 1430 to 110 in 1020, all of them in the first two seconds.
 
-Still absent, and deliberately: sound, the light pen, the extension I/O, and
-the cassette.
+**And the machine the TO7 is remembered for has its pen.** A light pen does not
+measure a position, it measures an *instant*: the beam sweeps past the point it
+is aimed at, the pen sees the flash, and the machine reads its beam counter.
+That is what the counter at `$E7E4-$E7E7` is for, and it is why the clock had
+to come first.
+
+It is also the first thing on this machine that happens at a particular cycle
+**inside** a tick — the beam crosses the aimed-at point at cycle N, and a
+catch-up tick steps over N in one lump. So the pen asks which pulse cycles the
+tick *crossed*, using the same mechanism `INIT` already had rather than a
+second one.
+
+Three things about it were looked up in MAME's source rather than assumed, and
+all three came back different from the obvious guess.
+
+**There is no latch.** `gatearray_r` does not report where the beam was when
+the pen fired; it recomputes where the pen is *pointing*, at the moment of the
+read. The three terms collapse to `count = (y + step - 1) * 320 + x + 17`, so
+the pen reads pixel-exact horizontally where the beam counter reads to the
+nearest eight. The 17 is `TO7_LIGHTPEN_DECAL`, which `thomson.cpp` calls a
+horizontal shift "stored in `$60D2`" — a calibration constant the monitor knows
+about, not an emulator's fudge.
+
+**The system PIA's port A is not involved.** `to7_sys_porta_in` returns the
+pen's position instead of the keyboard, and it is the **TO7**, not the TO7/70:
+`to770` wires the keyboard and only the keyboard, and its `CB2` is the video
+overlay. Here the position is read through the gate array and nowhere else.
+Transcribing that path would have built a thing the machine does not have.
+
+**`set_lightpen_steps(3)` means four pulses, not three.** The timer re-arms
+while `step < 3`, so steps 0 to 3 all fire, one scan line apart — and because
+the step number is the vertical offset the reading is computed with, **the four
+interrupts of one frame report four different lines.** A real photodetector
+responds over more than one line, and that is how it is modelled.
+
+### The geometry, swept
+
+`Position::at` maps a cycle to a place; the pen needs the other direction, and
+`Point::cycle` is it. The round trip is checked over **every cycle of a frame**,
+all 19 968, and it says something worth knowing. It is the identity inside the
+picture — 8 000 cycles — and it is *not* outside it, by exactly 24: a line is 64
+cycles and only 40 carry pixels, so `count` runs past the end of its line and
+collides with the start of the next. Line 0 column 40 and line 1 column 0 are
+both 320. That aliasing is pinned by the test rather than disclaimed in a
+comment, because an off-by-one here is what would put the pen a character cell
+to the left and nothing else would notice.
+
+### What was compared, and what was not
+
+**Nothing about the pen was compared against MAME.** No probe was run and no
+byte-for-byte comparison exists: the mechanism above is transcribed from MAME's
+source, cited where it is used, and checked for self-consistency — 256 000
+aim-and-step combinations whose reading inverts back to the point aimed at, with
+the 2 100 that report zero counted by cause. That is a weaker claim than the
+keyboard's or the beam's, and it is made deliberately.
+
+What *is* stronger than self-consistency is that the machine's own ROMs agree.
+Point the pen at the menu's second entry — the one with a light pen drawn
+beside it, waiting since the cartridge landed — and the monitor clears the
+screen and draws a calibration target at the middle of it:
+
+![the monitor's light pen calibration target](docs/to770-lightpen-target.png)
+
+Point at the target and it returns to the menu, having written **17** at
+`$60D2` — the same `TO7_LIGHTPEN_DECAL`, arrived at from the other side, by
+code nobody here wrote. It moves one for one with the aim, which also confirms
+the pixel-exact horizontal reading. `to7-tools pen` does that run and
+`tests/lightpen_menu.rs` keeps it.
+
+BASIC agrees too. `INPEN X,Y` with the pen on (248, 120) prints `248 120`, and
+it prints `-1 -1` on the picture's first line and its last column — which are
+**exactly** the two blind spots the sweep counts, derived from MAME's source
+and never told to BASIC.
+
+Still absent, and deliberately: sound, the extension I/O, and the cassette.
 
 | Component | Status |
 |---|---|
@@ -261,11 +334,12 @@ the cassette.
 | Video RAM vs MAME | ✅ 16 384 of 16 384 bytes, both pages, at cycle 2 048 011 — and again with BASIC 1.0 in the slot at 2 048 009 |
 | Video output | ✅ 320 x 200 frame, computed on demand; PNG in the tool |
 | Video timing | ✅ 19 968 cycles a frame, both `INIT` edges, `CA1` and the `FIRQ` behind it |
-| Video gate array | ✅ `$E7E4-$E7E7`: beam position, matching MAME's at three cycles; light pen not plugged in |
+| Video gate array | ✅ `$E7E4-$E7E7`: beam position, matching MAME's at three cycles; bit 0 switches the counter to the pen |
 | Probe facility | ✅ our own programs run on both emulators and compared byte for byte; the `INIT` edges, and the keyboard matrix |
 | Keyboard | ✅ the 8 x 8 matrix; four keys measured against MAME, the rest transcribed and marked so |
-| Cassette, sound, light pen | ⬜ |
-| Frontend | ✅ `to7-desktop`: window, keyboard, reset, fullscreen, screenshot; no sound, no cassette |
+| Light pen | ✅ four pulses a frame on `CB1` → `FIRQ`, the counter it takes over, the button on the MC6846's port; **transcribed from MAME, not compared against it** |
+| Cassette and sound | ⬜ |
+| Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, reset, fullscreen, screenshot; no sound, no cassette |
 
 ## Layout
 
