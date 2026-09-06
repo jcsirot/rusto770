@@ -52,6 +52,29 @@
 //! reads like a bug and may well be one, but MAME is the oracle here and both
 //! halves are reproduced as they are. If a trace ever disagrees, this is the
 //! paragraph to come back to.
+//!
+//! # From time to place, and back again
+//!
+//! [`Position::at`] answers "where is the beam at cycle *c*", which is what
+//! the gate array reports. The light pen asks the other question — "at what
+//! cycle does the beam reach the point this thing is aimed at" — and that is
+//! [`Point::cycle`].
+//!
+//! **The two are not inverses everywhere, and the reason is in the geometry
+//! rather than in the code.** A line is [`CYCLES_PER_LINE`] cycles long and
+//! only [`VISIBLE_CYCLES_PER_LINE`] of them carry pixels, so the beam spends
+//! the remaining 24 outside the picture while `count` keeps counting eight
+//! pixels a cycle. `count` therefore runs past the end of its line and
+//! collides with the start of the next: line 0 column 40 and line 1 column 0
+//! are both 320. A `count` on its own cannot say which of the two it came
+//! from, so [`Position::point`] reads it the only way it can — as a pixel of
+//! the picture — and a cycle from the invisible tail of a line comes back 24
+//! cycles later than it went in, on the line below.
+//!
+//! That is not a defect to correct. It is what the counter does, it is what
+//! the round-trip test measures over a whole frame, and it is why a light pen
+//! aimed at the picture is exact while the same arithmetic applied to the
+//! blanking interval is not.
 
 /// Cycles in one scanline, at the 1 MHz the `to770` gives its CPU.
 pub const CYCLES_PER_LINE: u32 = 64;
@@ -70,6 +93,19 @@ pub const ACTIVE_HEIGHT: u32 = 200;
 
 /// Pixels across one line of picture. `THOM_ACTIVE_WIDTH`.
 pub const ACTIVE_WIDTH: u32 = 320;
+
+/// How many pixels the beam covers in one cycle: eight.
+///
+/// `v.count = v.line * 320 + (gpl & 63) * 8` in `get_vsignal` — the eight is
+/// there, and it is the whole reason the pen's horizontal resolution is a
+/// character cell rather than a pixel.
+pub const PIXELS_PER_CYCLE: u32 = 8;
+
+/// How many of a line's cycles carry picture: 320 / 8 = 40.
+///
+/// The other 24 are blanking, and they are what makes [`Position::at`] and
+/// [`Point::cycle`] inverses only inside the picture. See the module docs.
+pub const VISIBLE_CYCLES_PER_LINE: u32 = ACTIVE_WIDTH / PIXELS_PER_CYCLE;
 
 /// Where in the frame `CA1` goes low: `64 * THOM_BORDER_HEIGHT + 7`.
 ///
@@ -132,6 +168,47 @@ pub struct Position {
 }
 
 impl Position {
+    /// Where the beam is at `cycle` cycles into the frame.
+    ///
+    /// `get_vsignal`, transcribed: the position is measured from
+    /// [`INIT_FALLS`] rather than from the frame's start, wrapping into the
+    /// previous frame's tail for the border above it.
+    ///
+    /// A free function of the cycle rather than a method on [`Timing`],
+    /// because that is what it is: two machines at the same cycle have the
+    /// same beam, and [`Timing::position`] is this called with the clock's
+    /// own cycle.
+    #[must_use]
+    pub const fn at(cycle: u32) -> Self {
+        // MAME's `gpl`: microseconds since the top border ended, and one
+        // microsecond is one cycle here.
+        let gpl = (cycle + CYCLES_PER_FRAME - INIT_FALLS) % CYCLES_PER_FRAME;
+        let column = gpl % CYCLES_PER_LINE;
+        let line = gpl / CYCLES_PER_LINE;
+        Self {
+            count: line * ACTIVE_WIDTH + column * PIXELS_PER_CYCLE,
+            inil: column <= 40,
+            init: gpl < CYCLES_PER_LINE * ACTIVE_HEIGHT - 24,
+            lt3: gpl & 8 != 0,
+        }
+    }
+
+    /// Which pixel of the picture [`Position::count`] names, if any.
+    ///
+    /// Reading the counter back as a pixel is the only thing that can be done
+    /// with it — 320 to the line is the whole of its structure — and it is
+    /// therefore **not** an inverse of [`Position::at`] outside the picture.
+    /// A count taken from a line's blanking tail decodes as a pixel of the
+    /// line below, and a count from the border decodes as nothing at all.
+    /// The module docs say why, and the round-trip test measures it.
+    #[must_use]
+    pub const fn point(&self) -> Option<Point> {
+        Point::new(
+            (self.count % ACTIVE_WIDTH) as u16,
+            (self.count / ACTIVE_WIDTH) as u16,
+        )
+    }
+
     /// One of the gate array's four registers, `offset` being the address's
     /// low two bits — `$E7E4` to `$E7E7`.
     ///
@@ -146,6 +223,61 @@ impl Position {
             2 => ((self.lt3 as u8) << 7) | ((self.inil as u8) << 6),
             _ => (self.init as u8) << 7,
         }
+    }
+}
+
+/// A pixel of the picture, and the instant the beam is there.
+///
+/// The picture only: a `Point` cannot hold a coordinate outside it, which is
+/// what [`Point::new`] returning `None` is for. A light pen aimed at the
+/// border or off the screen entirely is not a `Point` with odd numbers in it
+/// — it is no `Point` at all, and the thing holding one says so with an
+/// `Option`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Point {
+    x: u16,
+    y: u16,
+}
+
+impl Point {
+    /// A pixel of the picture, or `None` if that is not where it is.
+    #[must_use]
+    pub const fn new(x: u16, y: u16) -> Option<Self> {
+        if (x as u32) < ACTIVE_WIDTH && (y as u32) < ACTIVE_HEIGHT {
+            Some(Self { x, y })
+        } else {
+            None
+        }
+    }
+
+    /// Pixels from the left of the picture, below [`ACTIVE_WIDTH`].
+    #[must_use]
+    pub const fn x(&self) -> u16 {
+        self.x
+    }
+
+    /// Lines from the top of the picture, below [`ACTIVE_HEIGHT`].
+    #[must_use]
+    pub const fn y(&self) -> u16 {
+        self.y
+    }
+
+    /// Where in the frame the beam covers this pixel, in cycles from the
+    /// frame's origin.
+    ///
+    /// The inverse of [`Position::at`], and the whole geometry of the light
+    /// pen. It is exact in one direction and quantised in the other: the beam
+    /// covers [`PIXELS_PER_CYCLE`] pixels in one cycle, so every eight
+    /// horizontally adjacent points share a cycle, and a round trip through
+    /// [`Position::at`] comes back at the left edge of that group of eight.
+    ///
+    /// Nothing here can wrap into another frame's worth of cycles: a point of
+    /// the picture is inside the active area by construction, and the active
+    /// area is one contiguous run of [`INIT_FALLS`] onwards.
+    #[must_use]
+    pub const fn cycle(&self) -> u32 {
+        let gpl = self.y as u32 * CYCLES_PER_LINE + self.x as u32 / PIXELS_PER_CYCLE;
+        (gpl + INIT_FALLS) % CYCLES_PER_FRAME
     }
 }
 
@@ -235,24 +367,12 @@ impl Timing {
         !(self.cycle >= INIT_FALLS && self.cycle < INIT_RISES)
     }
 
-    /// Everything the gate array can be asked about the beam.
+    /// Everything the gate array can be asked about the beam, right now.
     ///
-    /// `get_vsignal`, transcribed: the position is measured from
-    /// [`INIT_FALLS`] rather than from the frame's start, wrapping into the
-    /// previous frame's tail for the border above it.
+    /// The arithmetic is [`Position::at`]'s; this only supplies the cycle.
     #[must_use]
     pub const fn position(&self) -> Position {
-        // MAME's `gpl`: microseconds since the top border ended, and one
-        // microsecond is one cycle here.
-        let gpl = (self.cycle + CYCLES_PER_FRAME - INIT_FALLS) % CYCLES_PER_FRAME;
-        let column = gpl % CYCLES_PER_LINE;
-        let line = gpl / CYCLES_PER_LINE;
-        Position {
-            count: line * ACTIVE_WIDTH + column * 8,
-            inil: column <= 40,
-            init: gpl < CYCLES_PER_LINE * ACTIVE_HEIGHT - 24,
-            lt3: gpl & 8 != 0,
-        }
+        Position::at(self.cycle)
     }
 }
 
@@ -260,7 +380,12 @@ impl Timing {
 ///
 /// Half-open at the start and closed at the end — an advance that lands
 /// exactly on the edge has crossed it — and it wraps, because a frame does.
-const fn crossed(before: u32, after: u32, edge: u32) -> bool {
+///
+/// Visible to the crate because the light pen crosses edges of its own and
+/// must do it the same way: a tick advances the beam in one lump, so anything
+/// that happens at a cycle *inside* the tick has to be noticed as an edge that
+/// was passed rather than as a state evaluated at the end.
+pub(crate) const fn crossed(before: u32, after: u32, edge: u32) -> bool {
     let span = (after + CYCLES_PER_FRAME - before) % CYCLES_PER_FRAME;
     let distance = (edge + CYCLES_PER_FRAME - before) % CYCLES_PER_FRAME;
     distance != 0 && distance <= span
@@ -427,6 +552,133 @@ mod tests {
             );
             t.advance(1);
         }
+    }
+
+    /// The round trip, over every cycle of a whole frame.
+    ///
+    /// `cycle -> Position -> Point -> cycle` is the identity **inside the
+    /// picture**, which is the claim the light pen rests on: aim it at a
+    /// pixel, work out when the beam gets there, read the counter then, and
+    /// the pixel comes back. Twenty thousand cases and no sampling, because
+    /// an off-by-one in this geometry is what would put the pen a character
+    /// cell to the left and nothing else would notice.
+    ///
+    /// Outside the picture the trip is **not** the identity, and the exact
+    /// amount by which it is not is pinned here rather than left as a
+    /// disclaimer: a cycle from a line's 24 blanking cycles comes back 24
+    /// cycles later, as a pixel of the line below. See the module docs.
+    #[test]
+    fn the_round_trip_is_exact_inside_the_picture_and_pins_its_aliasing_outside() {
+        let mut inside = 0;
+        let mut aliased = 0;
+        let mut nowhere = 0;
+
+        for cycle in 0..CYCLES_PER_FRAME {
+            let gpl = (cycle + CYCLES_PER_FRAME - INIT_FALLS) % CYCLES_PER_FRAME;
+            let (line, column) = (gpl / CYCLES_PER_LINE, gpl % CYCLES_PER_LINE);
+            // The definition, not a second copy of the arithmetic: the beam
+            // is on a pixel exactly when it is on one of the picture's lines
+            // and in the part of that line that carries pixels.
+            let visible = line < ACTIVE_HEIGHT && column < VISIBLE_CYCLES_PER_LINE;
+
+            match Position::at(cycle).point() {
+                Some(point) if visible => {
+                    assert_eq!(
+                        point.cycle(),
+                        cycle,
+                        "the round trip is not the identity at cycle {cycle}"
+                    );
+                    assert_eq!(u32::from(point.x()), column * PIXELS_PER_CYCLE);
+                    assert_eq!(u32::from(point.y()), line);
+                    inside += 1;
+                }
+                Some(point) => {
+                    // The blanking tail of a line that has a line below it.
+                    assert!(column >= VISIBLE_CYCLES_PER_LINE);
+                    assert_eq!(u32::from(point.y()), line + 1, "at cycle {cycle}");
+                    assert_eq!(
+                        point.cycle(),
+                        cycle + CYCLES_PER_LINE - VISIBLE_CYCLES_PER_LINE,
+                        "the aliasing is 24 cycles, at cycle {cycle}"
+                    );
+                    aliased += 1;
+                }
+                None => {
+                    assert!(
+                        !visible,
+                        "cycle {cycle} is on a pixel and decoded as nothing"
+                    );
+                    nowhere += 1;
+                }
+            }
+        }
+
+        assert_eq!(
+            inside,
+            ACTIVE_HEIGHT * VISIBLE_CYCLES_PER_LINE,
+            "8000 cycles carry pixels"
+        );
+        assert_eq!(
+            aliased,
+            (ACTIVE_HEIGHT - 1) * (CYCLES_PER_LINE - VISIBLE_CYCLES_PER_LINE),
+            "every picture line but the last has 24 that alias onto the next"
+        );
+        assert_eq!(
+            inside + aliased + nowhere,
+            CYCLES_PER_FRAME,
+            "and every cycle of the frame was accounted for"
+        );
+    }
+
+    /// The other direction, over every pixel of the picture: a point has a
+    /// cycle, and the beam at that cycle is on that point — to within the
+    /// eight pixels a cycle covers.
+    ///
+    /// That quantisation is the light pen's horizontal resolution, and it is
+    /// the hardware's rather than ours: `count` counts eight to the cycle.
+    #[test]
+    fn every_pixel_has_a_cycle_and_comes_back_as_its_group_of_eight() {
+        for y in 0..ACTIVE_HEIGHT as u16 {
+            for x in 0..ACTIVE_WIDTH as u16 {
+                let point = Point::new(x, y).expect("a pixel of the picture");
+                let position = Position::at(point.cycle());
+                assert_eq!(
+                    position.count,
+                    u32::from(y) * ACTIVE_WIDTH + u32::from(x & !7),
+                    "the counter at ({x}, {y})"
+                );
+                assert_eq!(
+                    position.point(),
+                    Point::new(x & !7, y),
+                    "({x}, {y}) comes back at the left edge of its cell"
+                );
+                assert!(position.init, "and the beam is in the active area");
+                assert!(position.inil, "and inside the line's active window");
+            }
+        }
+    }
+
+    /// A `Point` is a pixel of the picture and nothing else, so that "off the
+    /// screen" cannot be smuggled in as a coordinate.
+    #[test]
+    fn a_point_refuses_everything_outside_the_picture() {
+        assert!(Point::new(0, 0).is_some());
+        assert!(Point::new(319, 199).is_some());
+        assert!(Point::new(320, 199).is_none(), "one pixel too far right");
+        assert!(Point::new(319, 200).is_none(), "one line too far down");
+        assert!(Point::new(u16::MAX, u16::MAX).is_none());
+    }
+
+    /// The top-left of the picture is the falling edge, which is where the
+    /// whole geometry is anchored.
+    #[test]
+    fn the_first_pixel_is_the_falling_edge_and_the_last_is_where_it_should_be() {
+        assert_eq!(Point::new(0, 0).unwrap().cycle(), INIT_FALLS);
+        assert_eq!(
+            Point::new(319, 199).unwrap().cycle(),
+            INIT_FALLS + 199 * CYCLES_PER_LINE + 39,
+            "the last pixel of the last line, in the 40th of its cycles"
+        );
     }
 
     /// A tick longer than a frame is not something an instruction can do, but

@@ -57,7 +57,7 @@ pub mod video;
 
 pub use cartridge::{Cartridge, CartridgeError};
 pub use clock::{Clocked, System};
-pub use frame::Timing;
+pub use frame::{Point, Timing};
 pub use keyboard::{Key, Keyboard};
 pub use machine::{MC6846_ROM_LEN, MONITOR_LEN, Machine};
 pub use mc6846::Mc6846;
