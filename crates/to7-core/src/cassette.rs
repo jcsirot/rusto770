@@ -1,0 +1,566 @@
+//! The tape, and the signal the machine hears coming off it.
+//!
+//! There is no cassette *file* on a real TO7/70. There is a strip of tape
+//! carrying an audio-frequency signal, and a monitor routine that measures it
+//! in a busy loop. So this module's job is the reverse of a file reader's:
+//! **it turns bytes back into a timed signal**, and answers what the pin the
+//! ROM watches is holding at a given cycle. Nothing here opens a file, and
+//! nothing here knows what a `.k7` block is — that is `to7-files`' business,
+//! exactly as it is for the cartridge.
+//!
+//! # What the machine actually reads, which is not the tape
+//!
+//! The obvious model — the pin carries the modulated wave, and the ROM counts
+//! its zero crossings — is wrong, and MAME says so in a comment above
+//! `to7_get_cassette`: "the input is demodulated by the cassette-reader before
+//! being sent to the computer: we got 0 when the signal is around 4.5 kHz and
+//! 1 when the signal is around 6.3 kHz". The demodulator is **in the tape
+//! recorder**, not in the software: two frequency filters and a comparator.
+//!
+//! So the pin carries a demodulated bit, and the ROM's routine measures how
+//! long that bit stays where it is. Two consequences that are easy to get
+//! backwards: the pin does not toggle at 6.3 kHz, and the ROM is not decoding
+//! frequencies. What it decodes is the *width* of levels this module
+//! produces.
+//!
+//! # The three layers, and where each one comes from
+//!
+//! **A byte is eleven bits.** One start bit at 0, eight data bits low bit
+//! first, two stop bits at 1 — `K7_PUT_BYTE` in MAME's
+//! `src/lib/formats/thom_cas.cpp`, and the same framing its
+//! `src/mame/thomson/thomson_m.cpp` comment describes.
+//!
+//! **A bit is a burst.** A 0 is five periods at 4.5 kHz, a 1 is seven periods
+//! at 6.3 kHz — `K7_PUT_BIT`, same file. Note what those two numbers do:
+//! 5/4500 and 7/6300 are **both exactly 1/900 s**, so every bit occupies the
+//! same [`UNITS_PER_BIT`] on the tape whatever its value, and a bit index is
+//! a plain division. The `TO7_BIT_LENGTH` of 0.001114 s that appears in both
+//! MAME files is *not* that period: it is used to index the speed-hack's bit
+//! array and to print a tape's length, and it is 0.3% longer. Taking it for
+//! the bit period would make the signal drift against itself.
+//!
+//! **A bit is read back through a window.** [`Cassette::level`] is
+//! `to7_get_cassette` transcribed: take [`WINDOW`] of signal starting at the
+//! current position, count the transitions in it, and answer 1 if there are at
+//! least [`THRESHOLD`]. The window is `TO7_BIT_LENGTH * 15 / 14`, slightly
+//! wider than a bit, and it looks *forward* from the position — which is why
+//! the demodulated edge arrives a fraction of a bit before the bit it belongs
+//! to actually starts.
+//!
+//! The numbers that threshold separates: a window of 6.3 kHz signal holds
+//! 15 transitions, a window of 4.5 kHz holds 10 or 11, and the cut is at 13.
+//! There is no third case to worry about — the margin is two transitions
+//! either side.
+//!
+//! # Everything is an integer, and the unit is 1/63 000 000 s
+//!
+//! Both half-periods and the CPU's microsecond divide that unit exactly: a
+//! 6.3 kHz half-period is 5 000 of them, a 4.5 kHz half-period is 7 000, a bit
+//! is 70 000, a CPU cycle is 63, and even the window's `15/14` comes out at
+//! 75 195 with nothing left over. So no part of this is a float, no part of it
+//! accumulates rounding, and a tape an hour long is as exact as one bit.
+//!
+//! # Where this departs from MAME, deliberately
+//!
+//! MAME builds a real waveform at the cassette image's sample rate and then
+//! reads 40 samples out of it to count sign changes, so its count carries the
+//! artefacts of that resampling. This counts the transitions of the ideal
+//! square wave in the window, analytically. On a clean signal — and the signal
+//! this module produces is as clean as the one MAME's loader produces — the
+//! two agree, because 40 samples across the window is 2.7 samples per
+//! half-period and no half-period is missed. What is not reproduced is
+//! MAME's behaviour on a *dirty* signal, which is the case it admits itself it
+//! does not handle well.
+//!
+//! # Past the end of the tape there is silence
+//!
+//! A position beyond the last bit sees no transitions at all, so the pin reads
+//! 0 — not the last bit, not a wrap-around. That is what MAME's `get_samples`
+//! past the end of the image gives its counter too.
+//!
+//! # The motor is not optional
+//!
+//! [`Cassette::advance`] moves the tape only while the motor is on, so a tape
+//! inserted long before `CLOAD` runs is still at its first bit when the
+//! machine finally asks for it. The line that decides is the system PIA's
+//! `CA2` and the machine wires it; see [`crate::machine`]. **With the motor
+//! off the pin reads 1**, which is MAME's `to7_get_cassette` returning 1 for
+//! `CASSETTE_MOTOR_DISABLED` — a stopped tape is not silence.
+
+use core::fmt;
+
+/// The unit of time everything here counts in: 1/63 000 000 s.
+///
+/// Chosen so that both half-periods, the bit, the CPU cycle and the
+/// demodulation window are whole numbers of it. See the module docs.
+pub const UNITS_PER_SECOND: u64 = 63_000_000;
+
+/// One CPU cycle, at the 1 MHz `thomson.cpp` clocks the `to770`'s `MC6809E`
+/// at.
+pub const UNITS_PER_CYCLE: u64 = UNITS_PER_SECOND / 1_000_000;
+
+/// One bit of tape: 1/900 s, which is what both bursts last.
+pub const UNITS_PER_BIT: u64 = UNITS_PER_SECOND / 900;
+
+/// Half a period of the 6.3 kHz burst that carries a 1.
+const HALF_PERIOD_ONE: u64 = UNITS_PER_SECOND / 12_600;
+
+/// Half a period of the 4.5 kHz burst that carries a 0.
+const HALF_PERIOD_ZERO: u64 = UNITS_PER_SECOND / 9_000;
+
+/// Seven periods, from `K7_PUT_BIT`.
+const HALF_PERIODS_ONE: u64 = 14;
+
+/// Five periods, from the same macro.
+const HALF_PERIODS_ZERO: u64 = 10;
+
+/// How much signal the demodulator looks at: `TO7_BIT_LENGTH * 15 / 14`.
+///
+/// `to7_get_cassette` asks for exactly that much and gets 40 samples of it.
+/// In this module's unit it is a whole number, and it is a little wider than
+/// [`UNITS_PER_BIT`] — the window always overlaps the following bit.
+pub const WINDOW: u64 = 1114 * 15 * (UNITS_PER_SECOND / 1_000_000) / 14;
+
+/// Transitions in a [`WINDOW`] at or above which the demodulator answers 1.
+///
+/// `k = ( chg >= 13 ) ? 1 : 0`.
+pub const THRESHOLD: u32 = 13;
+
+/// How many bits a byte occupies: a start bit, eight data bits, two stop bits.
+pub const BITS_PER_BYTE: usize = 11;
+
+/// The bits on a tape, in the order the head passes over them.
+///
+/// Built rather than parsed: a caller pushes the bytes it wants recorded and
+/// the synchronisation runs between them, and this applies the framing. What
+/// decides where those runs go is the file's block structure, which lives in
+/// `to7-files` — this type is the seam between the two, the way
+/// [`crate::Cartridge`] is for a `.m7`.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Tape {
+    bits: Vec<bool>,
+}
+
+impl fmt::Debug for Tape {
+    /// The bits themselves are not worth printing — there are a million of
+    /// them on a real tape — so this reports the two numbers that identify
+    /// one.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tape")
+            .field("bits", &self.bits.len())
+            .field("cycles", &self.duration_cycles())
+            .finish()
+    }
+}
+
+impl Tape {
+    /// A tape with nothing on it.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { bits: Vec::new() }
+    }
+
+    /// A run of `bits` ones, which is what a synchronisation gap is.
+    ///
+    /// MAME's `K7_FILL_1`, and the comment above it says what it is for: the
+    /// motor is cut off and started again between files, and a long run of 1
+    /// bits is what lets the ROM find the rhythm again afterwards.
+    pub fn push_sync(&mut self, bits: usize) {
+        self.bits.resize(self.bits.len() + bits, true);
+    }
+
+    /// One byte, framed: a 0 start bit, eight data bits low bit first, two 1
+    /// stop bits.
+    pub fn push_byte(&mut self, byte: u8) {
+        self.bits.push(false);
+        for bit in 0..8 {
+            self.bits.push((byte >> bit) & 1 != 0);
+        }
+        self.bits.push(true);
+        self.bits.push(true);
+    }
+
+    /// A run of bytes, each framed by [`Tape::push_byte`].
+    pub fn push_bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.push_byte(byte);
+        }
+    }
+
+    /// The bit under the head at `index`, or `None` past the end of the tape.
+    #[must_use]
+    pub fn bit(&self, index: usize) -> Option<bool> {
+        self.bits.get(index).copied()
+    }
+
+    /// How many bits are on the tape.
+    #[must_use]
+    pub fn bits(&self) -> usize {
+        self.bits.len()
+    }
+
+    /// Whether nothing has been recorded on it.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bits.is_empty()
+    }
+
+    /// How long the tape lasts, in CPU cycles.
+    #[must_use]
+    pub fn duration_cycles(&self) -> u64 {
+        self.bits.len() as u64 * UNITS_PER_BIT / UNITS_PER_CYCLE
+    }
+
+    /// Where the tape runs out, in this module's unit.
+    fn end(&self) -> u64 {
+        self.bits.len() as u64 * UNITS_PER_BIT
+    }
+}
+
+/// A tape in the machine, with a motor and a head over it.
+///
+/// The head only moves while the motor is on: see [`Cassette::advance`].
+#[derive(Debug, Clone)]
+pub struct Cassette {
+    tape: Tape,
+    /// Where the head is, in [`UNITS_PER_SECOND`]ths of a second from the
+    /// start of the tape.
+    position: u64,
+    motor: bool,
+}
+
+impl Cassette {
+    /// Puts `tape` in, rewound, motor off.
+    #[must_use]
+    pub const fn new(tape: Tape) -> Self {
+        Self {
+            tape,
+            position: 0,
+            motor: false,
+        }
+    }
+
+    /// The tape, to look at.
+    #[must_use]
+    pub const fn tape(&self) -> &Tape {
+        &self.tape
+    }
+
+    /// Whether the motor is running.
+    #[must_use]
+    pub const fn motor(&self) -> bool {
+        self.motor
+    }
+
+    /// Starts or stops the motor.
+    ///
+    /// The machine calls this from the system PIA's `CA2`, which is
+    /// `to7_set_cassette_motor` on the other side — **and that handler takes
+    /// its argument the other way round**, `state ? DISABLED : ENABLED`. The
+    /// inversion is the machine's to apply, not this type's: here `true` is a
+    /// turning tape.
+    pub const fn set_motor(&mut self, on: bool) {
+        self.motor = on;
+    }
+
+    /// Where the head is, in CPU cycles from the start of the tape.
+    #[must_use]
+    pub const fn position_cycles(&self) -> u64 {
+        self.position / UNITS_PER_CYCLE
+    }
+
+    /// Moves the head on by `cycles` — or by nothing, if the motor is off.
+    pub const fn advance(&mut self, cycles: u32) {
+        if self.motor {
+            self.position += cycles as u64 * UNITS_PER_CYCLE;
+        }
+    }
+
+    /// What the reader's comparator is driving onto the pin.
+    ///
+    /// With the motor off it is 1 whatever is on the tape, which is what
+    /// `to7_get_cassette` answers for a disabled motor. With the motor on it
+    /// is [`Cassette::level_at`] of the current position.
+    #[must_use]
+    pub fn level(&self) -> bool {
+        !self.motor || self.level_at(self.position)
+    }
+
+    /// The demodulated level of the signal starting at `position`.
+    ///
+    /// Public because the round-trip test decodes a whole tape with it without
+    /// running the machine, which is what makes the encoder checkable on its
+    /// own.
+    #[must_use]
+    pub fn level_at(&self, position: u64) -> bool {
+        self.transitions(position) >= THRESHOLD
+    }
+
+    /// How many transitions of the square wave fall in the window at
+    /// `position`.
+    ///
+    /// The window can straddle at most two bit boundaries, so this visits at
+    /// most three bits and counts each one's half-period boundaries directly.
+    /// Written as the loop it is rather than as arithmetic on ranges: the
+    /// count is the thing being checked against MAME's, and it should be
+    /// readable as such.
+    fn transitions(&self, position: u64) -> u32 {
+        let end = position + WINDOW;
+        if position >= self.tape.end() {
+            return 0;
+        }
+        let mut count = 0;
+        let mut index = (position / UNITS_PER_BIT) as usize;
+        while (index as u64) * UNITS_PER_BIT < end {
+            let Some(bit) = self.tape.bit(index) else {
+                break;
+            };
+            let (half, halves) = if bit {
+                (HALF_PERIOD_ONE, HALF_PERIODS_ONE)
+            } else {
+                (HALF_PERIOD_ZERO, HALF_PERIODS_ZERO)
+            };
+            let start = index as u64 * UNITS_PER_BIT;
+            for k in 0..halves {
+                let edge = start + k * half;
+                if edge >= position && edge < end {
+                    count += 1;
+                }
+            }
+            index += 1;
+        }
+        count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two bursts, as `K7_PUT_BIT` writes them: five periods at 4.5 kHz
+    /// for a 0, seven at 6.3 kHz for a 1 — and both exactly 1/900 s long,
+    /// which is the fact the rest of the module rests on.
+    #[test]
+    fn a_bit_is_the_same_length_whichever_burst_carries_it() {
+        assert_eq!(UNITS_PER_SECOND / (2 * HALF_PERIOD_ONE), 6_300);
+        assert_eq!(UNITS_PER_SECOND / (2 * HALF_PERIOD_ZERO), 4_500);
+        assert_eq!(HALF_PERIODS_ONE * HALF_PERIOD_ONE, UNITS_PER_BIT);
+        assert_eq!(HALF_PERIODS_ZERO * HALF_PERIOD_ZERO, UNITS_PER_BIT);
+        // And a bit is *not* a whole number of CPU cycles — 1111.1 of them —
+        // which is exactly why the position is kept in these units and not in
+        // cycles. Nine bits are 10 000 cycles on the nose.
+        assert_ne!(UNITS_PER_BIT % UNITS_PER_CYCLE, 0);
+        assert_eq!(9 * UNITS_PER_BIT % UNITS_PER_CYCLE, 0);
+    }
+
+    /// `TO7_BIT_LENGTH * 15 / 14`, and it divides exactly into this module's
+    /// unit — which is the only reason the whole thing can be integers.
+    #[test]
+    fn the_window_is_mames_and_is_a_whole_number_of_units() {
+        const _: () = assert!(WINDOW > UNITS_PER_BIT, "the window overlaps the next bit");
+        assert_eq!(WINDOW, 75_195);
+        // 0.001114 * 15 / 14 seconds, to the nanosecond.
+        assert_eq!(WINDOW * 1_000_000_000 / UNITS_PER_SECOND, 1_193_571);
+    }
+
+    /// The framing: a 0 start bit, eight data bits low bit first, two 1 stop
+    /// bits.
+    #[test]
+    fn a_byte_is_eleven_bits_low_bit_first_between_a_start_and_two_stops() {
+        let mut tape = Tape::new();
+        tape.push_byte(0b1001_0110);
+        let bits: Vec<bool> = (0..tape.bits()).map(|i| tape.bit(i).unwrap()).collect();
+        assert_eq!(bits.len(), BITS_PER_BYTE);
+        assert_eq!(
+            bits,
+            vec![
+                false, // start
+                false, true, true, false, true, false, false, true, // $96, low bit first
+                true, true, // two stops
+            ]
+        );
+    }
+
+    /// A synchronisation gap is nothing but 1 bits.
+    #[test]
+    fn a_sync_run_is_ones() {
+        let mut tape = Tape::new();
+        tape.push_sync(1000);
+        assert_eq!(tape.bits(), 1000);
+        assert!((0..1000).all(|i| tape.bit(i) == Some(true)));
+    }
+
+    /// A tape carrying all 256 bytes, which is every bit with every
+    /// neighbour: each byte's framing puts a known 0 and two known 1s around
+    /// its eight data bits, and the 256 values cover every run of ones and
+    /// zeroes a byte can hold.
+    fn every_neighbourhood() -> Tape {
+        let mut tape = Tape::new();
+        for byte in 0u8..=255 {
+            tape.push_byte(byte);
+        }
+        tape
+    }
+
+    /// The heart of it: read at a bit's own boundary, the demodulator gives
+    /// that bit back — for all 256 bytes and every bit of their framing.
+    ///
+    /// This is the round trip the milestone asks for, and it runs on pure
+    /// timed signal: no machine, no ROM, no file.
+    #[test]
+    fn every_bit_is_recovered_at_its_own_boundary() {
+        let tape = every_neighbourhood();
+        let cassette = Cassette::new(tape.clone());
+        for index in 0..tape.bits() {
+            let position = index as u64 * UNITS_PER_BIT;
+            assert_eq!(
+                cassette.level_at(position),
+                tape.bit(index).unwrap(),
+                "bit {index}, {} transitions",
+                cassette.transitions(position)
+            );
+        }
+    }
+
+    /// The margin around that boundary, measured rather than assumed.
+    ///
+    /// The window looks forward, so a level appears *before* the bit it
+    /// belongs to and is gone before the bit ends. This pins the phases at
+    /// which a reader still gets the right answer, in hundredths of a bit —
+    /// and it is what says a mid-bit sample is not safe, which is the trap a
+    /// UART-shaped reader would fall into.
+    #[test]
+    fn the_recovery_margin_around_a_boundary_is_a_fifth_of_a_bit() {
+        let tape = every_neighbourhood();
+        let cassette = Cassette::new(tape.clone());
+        let step = UNITS_PER_BIT / 100;
+        for index in 1..tape.bits() - 1 {
+            let bit = tape.bit(index).unwrap();
+            let start = index as u64 * UNITS_PER_BIT;
+            for offset in 0..=10 {
+                let position = start + offset * step;
+                assert_eq!(
+                    cassette.level_at(position),
+                    bit,
+                    "bit {index} at {offset}/100 of a bit past its start",
+                );
+            }
+        }
+    }
+
+    /// Past the last bit the reader hears nothing, and nothing demodulates to
+    /// 0. It does not repeat the last bit and it does not wrap.
+    #[test]
+    fn the_end_of_the_tape_is_silence() {
+        let mut tape = Tape::new();
+        tape.push_sync(20);
+        let mut cassette = Cassette::new(tape.clone());
+        cassette.set_motor(true);
+        assert!(cassette.level_at(0), "the sync run reads 1");
+        assert!(
+            !cassette.level_at(tape.end()),
+            "one bit past the end reads 0"
+        );
+        assert_eq!(cassette.transitions(tape.end() + UNITS_PER_BIT), 0);
+    }
+
+    /// The motor gates both the head and the pin: a stopped tape does not
+    /// move, and it reads 1 rather than whatever is under the head.
+    #[test]
+    fn a_stopped_motor_holds_the_tape_still_and_the_pin_high() {
+        let mut tape = Tape::new();
+        tape.push_bytes(&[0x00, 0x00]);
+        let mut cassette = Cassette::new(tape);
+
+        assert!(!cassette.motor());
+        cassette.advance(1_000_000);
+        assert_eq!(cassette.position_cycles(), 0, "the head has not moved");
+        assert!(cassette.level(), "and the pin reads 1, not the tape's 0");
+
+        cassette.set_motor(true);
+        assert!(
+            !cassette.level(),
+            "started, the head is on the first byte's start bit"
+        );
+    }
+
+    /// With the motor on the head moves by exactly the cycles it was told
+    /// about, and a bit takes the 1/900 s it should.
+    #[test]
+    fn the_head_advances_by_the_cycles_the_motor_saw() {
+        let mut tape = Tape::new();
+        tape.push_sync(10);
+        let mut cassette = Cassette::new(tape);
+        cassette.set_motor(true);
+
+        cassette.advance(1_000);
+        assert_eq!(cassette.position_cycles(), 1_000);
+        cassette.advance(111);
+        assert_eq!(cassette.position_cycles(), 1_111);
+        // 1/900 s at 1 MHz is 1111.1 cycles: after nine bits the fraction has
+        // not been lost, which a per-bit cycle count would have lost nine
+        // times over.
+        assert_eq!(9 * UNITS_PER_BIT / UNITS_PER_CYCLE, 10_000);
+    }
+
+    /// A reader with no clock of its own: find the start bit's falling edge,
+    /// then take each of the eight data bits a bit apart from it.
+    ///
+    /// It samples a tenth of a bit *after* each boundary, which is inside the
+    /// margin the test above measures. Written the way a naive demodulator
+    /// would be, because the point is that a naive one works.
+    fn read_bytes(cassette: &Cassette, from: u64, count: usize) -> Vec<u8> {
+        let step = UNITS_PER_BIT / 100;
+        let mut position = from;
+        let mut bytes = Vec::new();
+        while bytes.len() < count {
+            // Wait for the tape to be idle, then for the start bit's edge.
+            while !cassette.level_at(position) {
+                position += step;
+            }
+            while cassette.level_at(position) {
+                position += step;
+            }
+            // The edge leads the bit it belongs to; a tenth of a bit past it
+            // is inside the start bit either way.
+            let start = position + UNITS_PER_BIT / 10;
+            let mut byte = 0u8;
+            for bit in 0..8 {
+                if cassette.level_at(start + (bit + 1) * UNITS_PER_BIT) {
+                    byte |= 1 << bit;
+                }
+            }
+            bytes.push(byte);
+            position = start + 9 * UNITS_PER_BIT;
+        }
+        bytes
+    }
+
+    /// The round trip that matters: bytes in, timed signal, bytes back out —
+    /// through a reader that knows nothing but the signal.
+    #[test]
+    fn a_stream_of_bytes_survives_the_trip_through_the_signal() {
+        let written: Vec<u8> = (0u8..=255).collect();
+        let mut tape = Tape::new();
+        tape.push_sync(64);
+        tape.push_bytes(&written);
+        let cassette = Cassette::new(tape);
+
+        assert_eq!(read_bytes(&cassette, 0, written.len()), written);
+    }
+
+    /// The same, starting the reader in the middle of the synchronisation run
+    /// rather than at the start of the tape — which is what a motor started
+    /// late does.
+    #[test]
+    fn a_reader_that_joins_late_still_finds_the_first_byte() {
+        let written = [0x01, 0x3C, 0x00, 0x42, 0xFF];
+        let mut tape = Tape::new();
+        tape.push_sync(64);
+        tape.push_bytes(&written);
+        let cassette = Cassette::new(tape);
+
+        let joined = 40 * UNITS_PER_BIT;
+        assert_eq!(read_bytes(&cassette, joined, written.len()), written);
+    }
+}

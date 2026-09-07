@@ -48,6 +48,7 @@
 //! guessing at it.
 
 pub mod cartridge;
+pub mod cassette;
 pub mod clock;
 pub mod frame;
 pub mod keyboard;
@@ -59,6 +60,7 @@ pub mod regions;
 pub mod video;
 
 pub use cartridge::{Cartridge, CartridgeError};
+pub use cassette::{Cassette, Tape};
 pub use clock::{Clocked, System};
 pub use frame::{Point, Timing};
 pub use keyboard::{Key, Keyboard};
