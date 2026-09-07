@@ -476,6 +476,7 @@ impl ApplicationHandler for Emulator {
         );
         let attributes = Window::default_attributes()
             .with_title("rusto770 – TO7/70 Emulator")
+            .with_cursor(winit::window::CursorIcon::Crosshair)
             .with_inner_size(size);
 
         let window = match event_loop.create_window(attributes) {
