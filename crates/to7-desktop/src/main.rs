@@ -475,7 +475,7 @@ impl ApplicationHandler for Emulator {
             to7_core::HEIGHT as u32 * self.scale,
         );
         let attributes = Window::default_attributes()
-            .with_title("TO7/70")
+            .with_title("rusto770 – TO7/70 Emulator")
             .with_inner_size(size);
 
         let window = match event_loop.create_window(attributes) {
