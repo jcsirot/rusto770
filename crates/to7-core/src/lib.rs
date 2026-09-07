@@ -26,13 +26,16 @@
 //! describe; the cartridge slot, banks and all, see [`cartridge`]; and **a
 //! clock**; and the keyboard matrix, which the machine reads and
 //! [`Machine::set_key`] writes; and **the light pen**, which
-//! [`Machine::set_light_pen`] aims and [`lightpen`] explains. No sound, no
-//! cassette.
+//! [`Machine::set_light_pen`] aims and [`lightpen`] explains; and **the
+//! cassette reader**, which [`Machine::insert_cassette`] loads and
+//! [`cassette`] explains — the tape, its motor and the demodulated bit the
+//! monitor's routine measures. No sound.
 //!
 //! # The clock, and the one `step`
 //!
-//! Three things now move with time: the beam, the 50 Hz signal it puts on the
-//! system PIA's `CA1`, and the MC6846's timer. They advance by catch-up at
+//! Four things now move with time: the beam, the 50 Hz signal it puts on the
+//! system PIA's `CA1`, the MC6846's timer, and the tape — that one only while
+//! its motor line says so. They advance by catch-up at
 //! instruction boundaries, and the thing that advances them is [`System`],
 //! which owns the CPU as well as the machine so that neither can run without
 //! the other. See [`clock`] for the model and what it approximates, and

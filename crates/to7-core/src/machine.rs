@@ -47,7 +47,7 @@
 //!
 //! # What is deliberately missing
 //!
-//! No sound, no cassette and no extension I/O. Reads of
+//! No sound and no extension I/O. Reads of
 //! what is not built return zero and writes are dropped. That is not an
 //! oversight to fix quietly: the boot comparator stops at the first
 //! divergence, so an unimplemented peripheral the monitor depends on
@@ -58,8 +58,11 @@
 //! gate array's beam counters at `$E7E4-$E7E7`, the 50 Hz signal on the
 //! system PIA's `CA1`, and the light pen — its pulse on `CB1`, the counter it
 //! takes over through bit 0 of `$E7E4`, and its button on bit 1 of the
-//! MC6846's port. All of them arrive through [`Machine::tick`], which is the
-//! only thing on this machine that moves without the CPU asking.
+//! MC6846's port. And **the cassette**: its motor on the system PIA's `CA2`
+//! and its demodulated bit on bit 7 of that same MC6846 port, which was the
+//! last hardcoded zero in this machine's MC6846 port pins. All of them arrive
+//! through [`Machine::tick`], which is the only thing on this machine that
+//! moves without the CPU asking.
 //!
 //! `$E7E4-$E7E7` is now the one block in the map that takes a **write**: bit 0
 //! of the first register arms the pen. See [`crate::lightpen`].
@@ -67,6 +70,7 @@
 use m6809::Bus;
 
 use crate::cartridge::Cartridge;
+use crate::cassette::{Cassette, Tape};
 use crate::clock::Clocked;
 use crate::frame::{CYCLES_PER_FRAME, Point, Timing};
 use crate::keyboard::{Key, Keyboard};
@@ -143,9 +147,17 @@ const SYS_PORT_B_INPUT: u8 = 0x00;
 /// The MC6846 port bit the light pen's button drives.
 ///
 /// `to7_timer_port_in`: `lightpen = (m_io_lightpen_button->read() & 1) ? 2 : 0`.
-/// Bit 7 of the same port is the cassette input, which is not built — it stays
-/// clear, and that is a gap rather than a measurement.
 const PEN_BUTTON: u8 = 0x02;
+
+/// The MC6846 port bit the cassette reader drives.
+///
+/// The other half of the same `to7_timer_port_in`:
+/// `cass = to7_get_cassette() ? 0x80 : 0`. It carries the **demodulated** bit,
+/// not the tape's waveform — see [`crate::cassette`], which is where all of
+/// that lives. With nothing in the reader it is clear, which is
+/// `to7_get_cassette` returning 0 for a cassette that does not exist; with a
+/// tape in and the motor off it is set.
+const CASSETTE_INPUT: u8 = 0x80;
 
 /// What the game PIA reads with nothing plugged in.
 ///
@@ -200,6 +212,10 @@ pub struct Machine {
     ///
     /// Chosen by the system PIA's `DDRB`; see [`Machine::follow_the_bank_select`].
     ram_bank: usize,
+    /// What is in the cassette reader, if anything. A frontend puts one there
+    /// with [`Machine::insert_cassette`]; the motor line and the head are the
+    /// machine's, through [`Machine::tick`].
+    cassette: Option<Cassette>,
 }
 
 impl core::fmt::Debug for Machine {
@@ -215,6 +231,7 @@ impl core::fmt::Debug for Machine {
             .field("cartridge", &self.cartridge)
             .field("cart_bank", &self.cart_bank)
             .field("ram_bank", &self.ram_bank)
+            .field("cassette", &self.cassette)
             .finish_non_exhaustive()
     }
 }
@@ -253,6 +270,7 @@ impl Machine {
             cartridge,
             cart_bank: 0,
             ram_bank: 0,
+            cassette: None,
         };
         machine.follow_the_port();
         machine
@@ -328,16 +346,47 @@ impl Machine {
         &self.light_pen
     }
 
+    /// Puts a tape in the reader, rewound to its first bit.
+    ///
+    /// Same division of labour as [`Machine::set_key`] and
+    /// [`Machine::set_light_pen`]: a frontend reads the file and builds the
+    /// [`Tape`] — that is `to7-files`' `k7` module — and everything after
+    /// that, the motor, the head and the demodulator, is the machine's.
+    ///
+    /// It can be done at any time, unlike the cartridge, because that is what
+    /// a cassette *is*: the tape is put in and the program is asked for
+    /// afterwards. The head does not move until the motor starts, so a tape
+    /// inserted at reset is still at its first bit whenever `CLOAD` gets
+    /// round to it.
+    pub fn insert_cassette(&mut self, tape: Tape) {
+        self.cassette = Some(Cassette::new(tape));
+    }
+
+    /// Takes the tape back out. The pin then reads 0, an empty reader.
+    pub fn eject_cassette(&mut self) {
+        self.cassette = None;
+    }
+
+    /// What is in the reader, for a test or a frontend that wants to ask.
+    #[must_use]
+    pub const fn cassette(&self) -> Option<&Cassette> {
+        self.cassette.as_ref()
+    }
+
     /// What the outside world drives on the MC6846's port pins.
     ///
-    /// One bit on this machine: the light pen's button. The cassette input on
-    /// bit 7 is not built.
-    const fn mc6846_pins(&self) -> u8 {
+    /// Two bits on this machine, and they are the two `to7_timer_port_in`
+    /// returns: the light pen's button, and the cassette reader's demodulated
+    /// output. The monitor's `DDR = $7D` marks both of them inputs.
+    fn mc6846_pins(&self) -> u8 {
+        let mut pins = 0;
         if self.light_pen.contact() {
-            PEN_BUTTON
-        } else {
-            0
+            pins |= PEN_BUTTON;
         }
+        if self.cassette.as_ref().is_some_and(Cassette::level) {
+            pins |= CASSETTE_INPUT;
+        }
+        pins
     }
 
     /// What the gate array answers about the beam — or about the pen, if the
@@ -593,9 +642,9 @@ impl Bus for Machine {
 }
 
 impl Clocked for Machine {
-    /// Advances the beam and the timer by an instruction's cycles.
+    /// Advances the beam, the timer and the tape by an instruction's cycles.
     ///
-    /// Two peripherals move, and the beam drives a third thing: `CA1` is
+    /// Three peripherals move, and the beam drives a fourth thing: `CA1` is
     /// sampled after the advance and handed to the system PIA, which is where
     /// the 50 Hz `FIRQ` comes from. The PIA's `CA1` is edge-triggered, so
     /// passing the level every tick is enough — [`Pia::set_ca1`] sets its flag
@@ -627,6 +676,17 @@ impl Clocked for Machine {
         }
 
         self.mc6846.tick(cycles);
+
+        // The motor is a level and not an edge, so it is read here rather
+        // than driven from the write that changed it: `CA2` says where the
+        // line *is*, every tick, and nothing has to remember to announce a
+        // change. The inversion is `to7_set_cassette_motor`'s —
+        // `state ? DISABLED : ENABLED` — and this is the one place it is
+        // applied.
+        if let Some(cassette) = &mut self.cassette {
+            cassette.set_motor(!self.sys_pia.ca2_line());
+            cassette.advance(cycles);
+        }
     }
 }
 

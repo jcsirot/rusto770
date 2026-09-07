@@ -55,6 +55,19 @@ mod ctl {
     pub const C2_RISING: u8 = 0x10;
     /// Set: C2 is an output and cannot raise an interrupt at all.
     pub const C2_OUTPUT: u8 = 0x20;
+    /// The same bit as [`C2_IRQ_ENABLE`], read the other way round: **while
+    /// C2 is an output in set/reset mode, this bit is the level it drives.**
+    ///
+    /// The datasheet gives bits 3 and 4 two meanings each, chosen by bit 5,
+    /// and MAME's `6821pia.cpp` spells both out — `irq2_enabled` and `c2_set`
+    /// are the same `BIT(c, 3)`, `c2_low_to_high` and `c2_set_mode` the same
+    /// `BIT(c, 4)`. Naming them twice is what keeps a reader from having to
+    /// hold that in their head.
+    pub const C2_LEVEL: u8 = C2_IRQ_ENABLE;
+    /// The same bit as [`C2_RISING`]: while C2 is an output, set selects
+    /// set/reset mode — the pin follows [`C2_LEVEL`] — and clear selects the
+    /// strobe mode, where the pin idles high and pulses on an access.
+    pub const C2_SET_RESET: u8 = C2_RISING;
     /// The C2 interrupt flag. Read-only.
     pub const IRQ2_FLAG: u8 = 0x40;
     /// The C1 interrupt flag. Read-only.
@@ -169,6 +182,31 @@ impl Half {
     /// what MAME's `b_output` does and what the keyboard row select relies on.
     const fn output(&self) -> u8 {
         self.out & self.ddr
+    }
+
+    /// The level on the C2 *pin*, whichever way it is configured.
+    ///
+    /// This is MAME's `ca2_output_z`, `m_out_ca2 | c2_input(m_ctl_a)`: a C2
+    /// left as an input is pulled up and reads high, and only an output can
+    /// pull it low. That matters here rather than being a detail, because
+    /// the machine's cassette motor hangs off this pin and a PIA out of reset
+    /// has its control register at zero — an input, so **high, so the motor
+    /// is off**, which is the state MAME's machine configuration starts its
+    /// cassette in.
+    ///
+    /// The strobe mode is idle-high and is not modelled further. Its pulse is
+    /// one E cycle long and is triggered by a read of the data register, so a
+    /// motor wired to a strobed C2 would not run at all; nothing on this
+    /// machine uses it that way, and a program that did would show up as a
+    /// motor that never starts rather than as a silent wrong answer.
+    const fn c2_line(&self) -> bool {
+        if self.ctl & ctl::C2_OUTPUT == 0 {
+            true
+        } else if self.ctl & ctl::C2_SET_RESET != 0 {
+            self.ctl & ctl::C2_LEVEL != 0
+        } else {
+            true
+        }
     }
 }
 
@@ -317,6 +355,23 @@ impl Pia {
     #[must_use]
     pub const fn output_b(&self) -> u8 {
         self.b.output()
+    }
+
+    /// The level on the `CA2` pin.
+    ///
+    /// On the TO7/70's system PIA this is the cassette motor —
+    /// `to7_set_cassette_motor`, and note the inversion it applies: **high is
+    /// a stopped motor.** Applying it is [`crate::machine`]'s job, not this
+    /// chip's.
+    #[must_use]
+    pub const fn ca2_line(&self) -> bool {
+        self.a.c2_line()
+    }
+
+    /// The level on the `CB2` pin. Nothing on this machine reads it yet.
+    #[must_use]
+    pub const fn cb2_line(&self) -> bool {
+        self.b.c2_line()
     }
 
     /// Port B's direction register, which on this machine is not only a
@@ -513,5 +568,44 @@ mod tests {
         assert!(pia.irq(), "reading port B acknowledged nothing on port A");
         pia.read(Reg::DataA, NO_PINS);
         assert!(!pia.irq());
+    }
+
+    /// The C2 pin out of reset, and under each of its three configurations.
+    ///
+    /// The control register is zero at power-on, which makes C2 an input, and
+    /// an input C2 is pulled up. On this machine that is the cassette motor
+    /// line, and high is a motor that is not running: a PIA that answered 0
+    /// here would start the tape before any program asked for it.
+    #[test]
+    fn the_c2_pin_is_pulled_up_as_an_input_and_follows_the_control_register_as_an_output() {
+        let mut pia = Pia::new();
+        assert!(pia.ca2_line(), "an input, pulled up");
+
+        // An output in set/reset mode drives whatever bit 3 says.
+        pia.write(Reg::ControlA, ctl::C2_OUTPUT | ctl::C2_SET_RESET);
+        assert!(!pia.ca2_line());
+        pia.write(
+            Reg::ControlA,
+            ctl::C2_OUTPUT | ctl::C2_SET_RESET | ctl::C2_LEVEL,
+        );
+        assert!(pia.ca2_line());
+
+        // The strobe mode idles high.
+        pia.write(Reg::ControlA, ctl::C2_OUTPUT);
+        assert!(pia.ca2_line());
+
+        // Back to an input, and back to the pull-up — even though the level
+        // bit is still set from before.
+        pia.write(Reg::ControlA, ctl::C2_LEVEL);
+        assert!(pia.ca2_line());
+    }
+
+    /// The two halves again: driving `CA2` says nothing about `CB2`.
+    #[test]
+    fn the_two_c2_pins_are_independent() {
+        let mut pia = Pia::new();
+        pia.write(Reg::ControlA, ctl::C2_OUTPUT | ctl::C2_SET_RESET);
+        assert!(!pia.ca2_line());
+        assert!(pia.cb2_line(), "port B is untouched, and still an input");
     }
 }
