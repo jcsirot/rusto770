@@ -336,6 +336,56 @@ Some lines of a longer program, as `SAVE` wrote them:
                 PRINT  "  S  O  U  S  -  P  R  O  G  R  A  M  M  E  "  :  RETURN
 ```
 
+### Listing a program
+
+`LIST` (the loop at `$121B`) prints each line as its number in decimal, one
+space, and the line's text as the routine at `$2941` decodes it into a
+255-character buffer at `$6445`:
+
+| bytes | printed as |
+|---|---|
+| `$00` | end of the line |
+| `$01`–`$7F` | the character itself |
+| `:` followed by `$8F` or `$8D` | nothing: `ELSE` and `'` are stored behind a colon, and the colon is not shown |
+| `$80`–`$FE` | the statement keyword at index *byte* − `$80` |
+| `$FF` then `$80`–`$FF` | the function keyword at index *second byte* − `$80` |
+
+Keywords are printed exactly as the table spells them, with no space added
+before or after. The keyword tables are found through a list of table
+descriptors that BASIC copies from `$38A9` to `$6200` at start-up — one count
+byte, a pointer to the words, and a pointer to the handlers, per table:
+
+| descriptor | count | words | handlers |
+|---|---|---|---|
+| statements | 86 | `$0092` | `$026B` |
+| functions | 39 | `$01CF` | `$0020` |
+
+An index beyond a table's count moves on to the next descriptor ten bytes
+further; BASIC 1.0 on its own leaves those empty, and a token that reaches
+one prints as `!`. Text beyond 255 characters in a line is cut.
+
+### Protected programs
+
+`SAVE"NAME",P` writes the header byte **`$FE`** instead of `$FF`, and the
+program scrambled byte by byte. Two counters run alongside the bytes, *c₁*
+from 11 down to 1 and *c₂* from 13 down to 1, each starting again when it
+reaches zero; with *K₁* and *K₂* two key tables in the cartridge, read at
+`$19C3 + c₁` and `$2709 + c₂`:
+
+| | transformation of each byte *b* |
+|---|---|
+| `SAVE"NAME",P` | ((*b* − *c₁*) ⊕ *K₁*\[*c₁*\] ⊕ *K₂*\[*c₂*\]) + *c₂* |
+| `LOAD` | ((*b* − *c₂*) ⊕ *K₂*\[*c₂*\] ⊕ *K₁*\[*c₁*\]) + *c₁* |
+
+with subtraction and addition modulo 256. `LOAD` restores the program and
+sets a flag that makes `LIST` and `SAVE` refuse it.
+
+### Loading
+
+`LOAD` reads the header byte, then the length, and uses the length only to
+check that the program fits in memory; the program itself is read until the
+end of the file.
+
 ### Parser rules
 
 `to7-files::k7::parse` accepts a file only if all of these hold:
