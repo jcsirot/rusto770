@@ -16,6 +16,10 @@
 
 # Claude Code Prompts
 prompts/
+# MAME writes its per-machine settings where it is started from, which for the
+# probe and capture scripts is the repository root.
+/cfg/
+
 # The corpus pipeline's scratch: debugscripts, MAME traces, generated assembly.
 # The corpus JSON under /corpus is committed; nothing in here is.
 /work/
