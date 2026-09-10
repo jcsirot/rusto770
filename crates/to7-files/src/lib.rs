@@ -23,14 +23,23 @@
 //! message and nothing more, so that a file rejected here would be rejected
 //! by the machine too.
 //!
+//! [`k7`] is the newest of them and the one with the most opinions: a `.k7`
+//! is a stream of blocks with a checksum, and the rule that checksum follows
+//! is not in MAME at all — it was read out of BASIC 1.0's own block reader,
+//! which is the program that refuses a bad one. Same division as everywhere
+//! here: the file format is this crate's, the signal it becomes is
+//! `to7-core`'s.
+//!
 //! [`screenshot`] goes the other way, and belongs with the rest for the same
 //! reason: a frame written by the tools and a frame written by the frontend
 //! must be the same file, or the door between the interactive world and the
 //! measured one does not open.
 
 pub mod cartridge;
+pub mod k7;
 pub mod romset;
 pub mod screenshot;
 
 pub use cartridge::Image;
+pub use k7::K7;
 pub use romset::Roms;
