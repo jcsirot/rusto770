@@ -130,3 +130,16 @@ fn each_recording_lists_as_its_source() {
         assert_eq!(listing, source, "{name}");
     }
 }
+
+/// Each `.bas`, stored the way typing it would store it, is the program its
+/// recording carries: the same bytes, links and all.
+#[test]
+fn each_source_tokenises_into_its_recording() {
+    for name in ["hello", "essai"] {
+        let source =
+            std::fs::read_to_string(fixture(&format!("{name}.bas"))).expect("the source reads");
+        let stored = to7_files::basic::tokenise(&source).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let recorded = stream(&load(&format!("{name}.k7")))[3..].to_vec();
+        assert_eq!(stored, recorded, "{name}");
+    }
+}
