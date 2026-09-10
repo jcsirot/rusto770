@@ -25,13 +25,29 @@ It is a cartridge, not part of the romset, and it is just as copyrighted: it
 goes here beside the zip and is ignored by git like everything else in this
 directory.
 
+**A `.k7` cassette image** — a tape dump, and copyrighted like everything else
+here if it holds real software. Put yours anywhere; nothing looks for one by
+name. It is what `--cassette` takes:
+
+```sh
+cargo run -p to7-desktop -- roms/to770.zip --cartridge roms/basic.m7 \
+    --cassette ~/tapes/something.k7
+```
+
+Then `LOAD` at BASIC's prompt — **not** `CLOAD`, which BASIC 1.0 does not
+have. `docs/cassette.md` explains the format and what the machine does with
+it. The tapes the tests use are **synthetic**, built from the block format in
+the test itself, so there is nothing to install for them.
+
 ## What looks for it
 
 `cargo run -p to7-tools -- boot` and `crates/to7-tools/tests/boot_score.rs`,
-which compare our machine's boot against a MAME trace, and
-`crates/to7-tools/tests/video_ram.rs`, which compares its video RAM. Each
-**skips** when the romset, the trace or the cartridge image is absent, naming
-what is missing; none of them fails or passes silently.
+which compare our machine's boot against a MAME trace;
+`crates/to7-tools/tests/video_ram.rs`, which compares its video RAM; and
+`crates/to7-tools/tests/cassette_load.rs`, which needs both the romset and
+`basic.m7` — it boots into BASIC and has it read a tape. Each **skips** when
+the romset, the trace or the cartridge image is absent, naming what is
+missing; none of them fails or passes silently.
 
 The cartridge is what `--cartridge roms/basic.m7` names, on every subcommand
 that runs a machine:

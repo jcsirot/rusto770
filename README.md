@@ -312,7 +312,53 @@ it prints `-1 -1` on the picture's first line and its last column — which are
 **exactly** the two blind spots the sweep counts, derived from MAME's source
 and never told to BASIC.
 
-Still absent, and deliberately: sound, the extension I/O, and the cassette.
+**And there is a tape in the reader.** A `.k7` file is not a recording — it is
+the stream of bytes the BIOS routine would return — so loading one means the
+opposite of parsing: the bytes go back into the **timed signal** a real tape
+carried, and the ROM's own demodulation routine reads it off the pin, bit by
+bit, exactly as it would from a magnetophone. Nothing here short-circuits that
+routine, and a "fast load" that injected the bytes would be skipping the part
+of the machine this milestone is about.
+
+The part that is easy to get backwards: **the pin does not carry the tone.**
+The demodulator is in the tape recorder, not in the software — two filters and
+a comparator — so bit 7 of the MC6846's port carries a level, and what the ROM
+measures is how long that level lasts. And the motor line matters as much as
+the signal: `CA2` low is a *running* motor, and a `CA2` nobody has configured
+is pulled up, which is a stopped one. Get that backwards and a tape inserted at
+start-up has run for minutes before anything asks for it.
+
+`docs/cassette.md` is the whole of it: the format, the encoding, the
+demodulation, the motor, and where each piece lives.
+
+**The mechanism is measured against MAME**, with a 6809 program that starts the
+motor, waits out the synchronisation run at the head of the tape and then
+samples the pin 256 times, eight to a bit — on both machines, from the first
+edge, so that both runs are in phase with the *tape* rather than with each
+other's clocks. **All 256 samples agree away from a transition.** Twelve
+differ, every one within two samples — a quarter of a bit — of where MAME puts
+an edge. The wide runs agree outright: 89 samples high, 8 low, 89 high, on both
+machines, which is an `$FF` filler byte and a block's `$01` read twice by two
+independent demodulators.
+
+**And BASIC reads a tape we built.** Boot with the cartridge, insert a
+synthetic `.k7`, type `LOAD`, and the monitor's routine demodulates it, BASIC's
+block reader finds the marker, accepts the checksum, and the payload arrives
+byte for byte in its buffer.
+
+![LOAD reading a tape we built](docs/to770-cassette-load.png)
+
+Two things about that picture are worth naming. The command is **`LOAD`, not
+`CLOAD`** — BASIC 1.0 does not have the word, whatever other Microsoft BASICs
+call it; its keyword table holds `LOAD`, `SAVE`, `SKIPF` and `MOTOR`. And the
+checksum rule is **not MAME's**, because MAME never checks one on a TO7: it was
+read out of BASIC's own block reader at `$3AA7`, which starts its sum at type
+plus size and demands the byte on tape equal it. The same disassembly gave up
+one more requirement, found by watching the machine hang on a tape that broke
+it: a block needs **five consecutive `$FF` bytes** in front of it or the reader
+never synchronises.
+
+Still absent, and deliberately: sound, the extension I/O, and writing to tape.
 
 | Component | Status |
 |---|---|
@@ -338,8 +384,9 @@ Still absent, and deliberately: sound, the extension I/O, and the cassette.
 | Probe facility | ✅ our own programs run on both emulators and compared byte for byte; the `INIT` edges, and the keyboard matrix |
 | Keyboard | ✅ the 8 x 8 matrix; four keys measured against MAME, the rest transcribed and marked so |
 | Light pen | ✅ four pulses a frame on `CB1` → `FIRQ`, the counter it takes over, the button on the MC6846's port; **transcribed from MAME, not compared against it** |
-| Cassette and sound | ⬜ |
-| Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, reset, fullscreen, screenshot; no sound, no cassette |
+| Cassette | ✅ `.k7` in, the signal rebuilt and demodulated as MAME does, the motor on `CA2`; **256 of 256 samples agree with MAME away from a transition**, and BASIC's `LOAD` reads a tape we built. Read-only: no `SAVE` to tape |
+| Sound | ⬜ |
+| Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, `--cassette`, reset, fullscreen, screenshot; no sound |
 
 ## Layout
 
@@ -349,13 +396,13 @@ crates/
   asm6809/    a small 6809 assembler, so tests can be read
   to7-core/   the machine around the CPU: memory map and peripherals
   to7-desktop/ the window, the event pump and the machine at its own speed
-  to7-files/  romsets and cartridge images in, screenshots out
+  to7-files/  romsets, cartridge and cassette images in, screenshots out
   to7-tools/  the corpus pipeline, the boot trace comparator and the probes
 corpus/       the harvested cases, one file per mnemonic
 scripts/      the macOS half of a release build, run where the SDK is
 ```
 
-Coming: sound (`cpal`), and the cassette.
+Coming: sound (`cpal`), and writing to tape.
 
 The `m6809` crate is `no_std` by design: the `std` feature only serves the test
 utilities. That keeps the door open to WebAssembly.
@@ -540,6 +587,10 @@ the stack. It is the only thing standing between us and a symmetric bug.
 - [Building a 6809 test corpus from MAME](docs/corpus-from-mame.md) — why the
   corpus is harvested rather than predicted, how a case is shaped, what the
   memory map costs, and the four things that went wrong on the way.
+- [The cassette](docs/cassette.md) — how a `.k7` becomes a signal and how the
+  machine hears it: the two frequencies, the demodulation window, the motor
+  line and its two inversions, the block format, the checksum rule read out of
+  BASIC's own reader, and what was compared against MAME.
 
 ## References
 
