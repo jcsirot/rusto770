@@ -119,8 +119,6 @@ pub enum BasicError {
     UnknownHeader { found: u8 },
     /// The file is shorter than its three-byte header.
     NoHeader,
-    /// The header's length is not the length of what follows it.
-    LengthMismatch { declared: usize, found: usize },
     /// The program stops in the middle of a line, or before the zero link
     /// that ends it. `line` is the last line number read, if any.
     Truncated { line: Option<u16> },
@@ -145,10 +143,6 @@ impl fmt::Display for BasicError {
                 "header byte ${found:02X}, expected ${HEADER:02X} (or ${PROTECTED_HEADER:02X}, protected)"
             ),
             Self::NoHeader => write!(f, "shorter than the three-byte header"),
-            Self::LengthMismatch { declared, found } => write!(
-                f,
-                "the header says {declared} bytes of program and {found} follow"
-            ),
             Self::Truncated { line: None } => write!(f, "the program stops before its first line"),
             Self::Truncated { line: Some(n) } => {
                 write!(f, "the program stops in or after line {n}")
@@ -159,14 +153,33 @@ impl fmt::Display for BasicError {
 
 impl std::error::Error for BasicError {}
 
+/// The tokenised program a file carries, and the length its header gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stored<'a> {
+    /// Everything after the header: `LOAD` reads to the end of the file.
+    pub program: &'a [u8],
+    /// The length the header gives. `LOAD` uses it only to check that the
+    /// program fits in memory, and files are known where it is wrong; a
+    /// difference from `program.len()` is worth a warning, not a refusal.
+    pub declared_length: usize,
+}
+
+impl Stored<'_> {
+    /// Whether the header's length is the length of the program.
+    #[must_use]
+    pub fn length_agrees(&self) -> bool {
+        self.declared_length == self.program.len()
+    }
+}
+
 /// The tokenised program a file carries: the file checked to be a BASIC
 /// program saved tokenised, its header checked, and the header removed.
 ///
 /// # Errors
 ///
-/// [`BasicError`]: not a BASIC program, not tokenised, protected, or a
-/// header that does not agree with what follows it.
-pub fn program(file: &File) -> Result<&[u8], BasicError> {
+/// [`BasicError`]: not a BASIC program, not tokenised, protected, or no
+/// header.
+pub fn program(file: &File) -> Result<Stored<'_>, BasicError> {
     if file.program.file_type != BASIC_FILE {
         return Err(BasicError::NotBasic {
             file_type: file.program.file_type,
@@ -185,14 +198,10 @@ pub fn program(file: &File) -> Result<&[u8], BasicError> {
         PROTECTED_HEADER => return Err(BasicError::Protected),
         found => return Err(BasicError::UnknownHeader { found }),
     }
-    let declared = usize::from(u16::from_be_bytes([*high, *low]));
-    if declared != rest.len() {
-        return Err(BasicError::LengthMismatch {
-            declared,
-            found: rest.len(),
-        });
-    }
-    Ok(rest)
+    Ok(Stored {
+        program: rest,
+        declared_length: usize::from(u16::from_be_bytes([*high, *low])),
+    })
 }
 
 /// The text of a tokenised program: one line per stored line, its number, a
@@ -268,7 +277,7 @@ fn keyword(table: &[&str], token: u8, out: &mut String) {
 ///
 /// Whatever [`program`] or [`detokenise`] finds wrong with it.
 pub fn listing(file: &File) -> Result<String, BasicError> {
-    detokenise(program(file)?)
+    detokenise(program(file)?.program)
 }
 
 #[cfg(test)]
@@ -472,29 +481,33 @@ mod tests {
                 mode,
             },
             data,
+            damaged: Vec::new(),
+            ended: true,
         }
     }
 
-    /// The header comes off, and its length has to agree with what follows.
+    /// The header comes off; its length is kept, and a length that does not
+    /// agree with what follows is not an error — `LOAD` reads to the end of
+    /// the file, and uses the length only to check memory.
     #[test]
-    fn the_header_is_checked_and_removed() {
+    fn the_header_comes_off_and_its_length_is_only_checked() {
         let program = stored(&[(10, &[statement("END")])]);
         let mut data = vec![HEADER];
         data.extend((program.len() as u16).to_be_bytes());
         data.extend(&program);
-        assert_eq!(
-            super::program(&file(0, 0, data.clone())),
-            Ok(program.as_slice())
-        );
+        let whole = file(0, 0, data.clone());
+        let stored_program = super::program(&whole).unwrap();
+        assert_eq!(stored_program.program, program.as_slice());
+        assert!(stored_program.length_agrees());
 
-        data.push(0x00);
-        assert_eq!(
-            super::program(&file(0, 0, data)),
-            Err(BasicError::LengthMismatch {
-                declared: program.len(),
-                found: program.len() + 1
-            })
-        );
+        // A header that claims more than there is: the program is read all
+        // the same, and lists.
+        data[1] = 0x02;
+        let claiming = file(0, 0, data);
+        let stored_program = super::program(&claiming).unwrap();
+        assert!(!stored_program.length_agrees());
+        assert_eq!(stored_program.declared_length, 0x0200 + program.len());
+        assert_eq!(detokenise(stored_program.program).unwrap(), "10 END\n");
     }
 
     /// What is not a tokenised BASIC program is refused, each for its own

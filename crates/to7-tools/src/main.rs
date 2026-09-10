@@ -1134,6 +1134,20 @@ fn probe_script(out_dir: &Path, name: Option<&str>) -> Result<(), Box<dyn std::e
 /// be listed and another that can is a success, with the first reported.
 fn k7_to_bas_files(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
     let k7 = to7_files::k7::load(input)?;
+    if k7.leading > 0 {
+        println!(
+            "{}: {} byte(s) before the leader, skipped",
+            input.display(),
+            k7.leading
+        );
+    }
+    if k7.irregular_filler > 0 {
+        println!(
+            "{}: {} filler byte(s) other than $FF, taken for filler",
+            input.display(),
+            k7.irregular_filler
+        );
+    }
     let outcomes = k7_to_bas::plan(&k7, input, output);
     if outcomes.is_empty() {
         return Err(format!("{}: no program on the tape", input.display()).into());
@@ -1158,6 +1172,9 @@ fn k7_to_bas_files(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn st
                 written += 1;
             }
             Err(e) => println!("{}: skipped, {e}", outcome.name),
+        }
+        for warning in &outcome.warnings {
+            println!("  warning: {warning}");
         }
     }
     if written == 0 {

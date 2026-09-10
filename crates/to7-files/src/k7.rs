@@ -70,15 +70,33 @@
 //! `$00`. What the other values mean is not established here, and nothing
 //! in this module interprets them.
 //!
-//! # Where this is stricter than MAME, and where it is not
+//! # What is tolerated, and what is not
 //!
-//! MAME accepts nearly anything: a byte with five bits set counts as filler,
-//! a malformed block ends the block loop and the rest of the file is dumped
-//! to tape raw, and the checksum is never looked at. That suits an emulator
-//! whose job is to play a shelf of hand-hacked dumps. It does not suit a
-//! parser whose job is to say whether a file is what it claims to be, so:
-//! filler is `$FF` and nothing else, a block that does not parse is an error
-//! with a reason, and the checksum is checked.
+//! A `.k7` is a dump of a tape, and dumps of real tapes carry the tape's
+//! defects. What a real reader would ride over is tolerated, and counted:
+//!
+//! * **Bytes before the first filler byte or block** are skipped: a dump can
+//!   start part-way through whatever preceded the leader. [`K7::leading`]
+//!   says how many.
+//! * **A filler byte is any byte with at least five bits set** — MAME's rule.
+//!   A leader read with a bit wrong still reads as leader; the block marker
+//!   `$01` has one bit set and is never taken for filler. On the tape every
+//!   filler byte is a true `$FF` again, which is what BASIC's reader needs:
+//!   it waits for five consecutive ones. [`K7::irregular_filler`] counts the
+//!   filler bytes that were not `$FF` in the file.
+//! * **A checksum that does not match is not an error.** The block goes on
+//!   the tape exactly as the file has it, checksum byte included, and it is
+//!   the machine's own reader that decides — BASIC reports `?IO Error` for
+//!   it, as it would for the same tape on the real machine. [`Block::is_intact`]
+//!   says which blocks those are.
+//!
+//! * **A last program with no end block** is kept: a dump can stop part-way
+//!   through a program, and the programs before it are whole.
+//!   [`File::ended`] says which file that is.
+//!
+//! What cannot be read as blocks at all is still an error, naming its
+//! offset: a marker that is not `$01 $3C`, an unknown block type, a block
+//! cut short, and a file with no block.
 //!
 //! **Trailing bytes after the last end block are tolerated**, because
 //! cassette dumps really are careless about them — an image is the end of a
@@ -148,9 +166,11 @@ pub struct Block {
     pub kind: Kind,
     /// The data bytes, `size` of them. The checksum is not among them.
     pub data: Vec<u8>,
-    /// The checksum byte that followed them, which has been checked.
+    /// The checksum byte that followed them, as the file has it. See
+    /// [`Block::is_intact`].
     pub checksum: u8,
-    /// How many `$FF` filler bytes preceded this block in the file.
+    /// How many filler bytes preceded this block in the file. Each goes on
+    /// the tape as a `$FF`, whatever the file had.
     ///
     /// Kept because the tape needs them back: MAME's loader re-emits exactly
     /// the filler it skipped, so a tape built from a file is the tape the
@@ -161,6 +181,15 @@ pub struct Block {
 }
 
 impl Block {
+    /// Whether the checksum byte is the one the contents call for.
+    ///
+    /// A block that is not intact is still read and still goes on the tape:
+    /// see the module documentation.
+    #[must_use]
+    pub fn is_intact(&self) -> bool {
+        self.checksum == self.expected_checksum()
+    }
+
     /// The checksum the block's contents call for.
     ///
     /// BASIC's `$3AD0`: the sum starts at type plus size, and every data byte
@@ -251,6 +280,13 @@ pub struct File {
     pub program: Program,
     /// The data blocks' contents, joined in order.
     pub data: Vec<u8>,
+    /// The offsets of the file's blocks — start, data and end — whose
+    /// checksum does not match their contents. BASIC would refuse to load
+    /// the file; its data may hold errors.
+    pub damaged: Vec<usize>,
+    /// Whether the file's end block was read. Only the last file on a tape
+    /// can lack one, when the dump stops part-way through it.
+    pub ended: bool,
 }
 
 /// Everything a `.k7` file holds.
@@ -258,6 +294,11 @@ pub struct File {
 pub struct K7 {
     /// The blocks, in the order the tape carries them.
     pub blocks: Vec<Block>,
+    /// How many bytes came before the first filler byte or block, and were
+    /// skipped.
+    pub leading: usize,
+    /// How many filler bytes were not `$FF`, and were taken for filler.
+    pub irregular_filler: usize,
     /// How many bytes were left over after the last end block.
     pub trailing: usize,
 }
@@ -277,6 +318,12 @@ impl K7 {
             .collect()
     }
 
+    /// The blocks whose checksum does not match their contents.
+    #[must_use]
+    pub fn damaged(&self) -> Vec<&Block> {
+        self.blocks.iter().filter(|b| !b.is_intact()).collect()
+    }
+
     /// Each file on the tape: what its start block says, and the data of
     /// every data block up to its end block, joined back into the one stream
     /// the writer cut into blocks.
@@ -294,6 +341,8 @@ impl K7 {
                     open = Program::from_data(&block.data).map(|program| File {
                         program,
                         data: Vec::new(),
+                        damaged: Vec::new(),
+                        ended: false,
                     });
                 }
                 Kind::Data => {
@@ -301,7 +350,18 @@ impl K7 {
                         file.data.extend_from_slice(&block.data);
                     }
                 }
-                Kind::End => files.extend(open.take()),
+                Kind::End => {}
+            }
+            if let Some(file) = &mut open {
+                if !block.is_intact() {
+                    file.damaged.push(block.offset);
+                }
+            }
+            if block.kind == Kind::End {
+                if let Some(file) = &mut open {
+                    file.ended = true;
+                }
+                files.extend(open.take());
             }
         }
         files.extend(open);
@@ -353,15 +413,6 @@ pub enum K7Error {
         wanted: usize,
         found: usize,
     },
-    /// The checksum byte is not the one the block's contents call for.
-    BadChecksum {
-        offset: usize,
-        expected: u8,
-        found: u8,
-    },
-    /// The last block of the file is not an end block, so a reader would run
-    /// off the end of the tape still waiting for one.
-    NoEndBlock,
 }
 
 impl fmt::Display for K7Error {
@@ -385,15 +436,6 @@ impl fmt::Display for K7Error {
                 f,
                 "offset ${offset:04X}: the block wants {wanted} bytes and the file has {found} left"
             ),
-            Self::BadChecksum {
-                offset,
-                expected,
-                found,
-            } => write!(
-                f,
-                "offset ${offset:04X}: checksum ${found:02X}, expected ${expected:02X}"
-            ),
-            Self::NoEndBlock => write!(f, "the last block is not an end block ($FF)"),
         }
     }
 }
@@ -482,6 +524,16 @@ pub fn basic_program_blocks(program: &[u8]) -> Vec<Vec<u8>> {
     stream.chunks(MAX_BLOCK_DATA).map(<[u8]>::to_vec).collect()
 }
 
+/// Whether a byte between blocks is taken for filler: at least five of its
+/// bits set, the rule MAME's loader uses.
+///
+/// A leader read with one or two bits wrong is still leader. The block
+/// marker's `$01` has one bit set, so it is never mistaken for one.
+#[must_use]
+pub const fn is_filler(byte: u8) -> bool {
+    byte.count_ones() >= 5
+}
+
 /// Whether `bytes` opens with something that claims to be a block.
 ///
 /// Only used to decide where a file stops: after the last end block, bytes
@@ -501,11 +553,22 @@ fn starts_a_block(bytes: &[u8]) -> bool {
 /// will fail somewhere unpredictable instead of here.
 pub fn parse(bytes: &[u8]) -> Result<K7, K7Error> {
     let mut blocks: Vec<Block> = Vec::new();
-    let mut pos = 0;
+    // What comes before the first filler byte or block is not part of the
+    // tape.
+    let Some(leading) =
+        (0..bytes.len()).find(|&i| is_filler(bytes[i]) || starts_a_block(&bytes[i..]))
+    else {
+        return Err(K7Error::Empty);
+    };
+    let mut pos = leading;
+    let mut irregular_filler = 0;
 
     loop {
         let filler_start = pos;
-        while pos < bytes.len() && bytes[pos] == FILLER {
+        while pos < bytes.len() && is_filler(bytes[pos]) {
+            if bytes[pos] != FILLER {
+                irregular_filler += 1;
+            }
             pos += 1;
         }
         let filler = pos - filler_start;
@@ -554,32 +617,22 @@ pub fn parse(bytes: &[u8]) -> Result<K7, K7Error> {
         let checksum = bytes[pos + 4 + size];
         pos += wanted;
 
-        let block = Block {
+        blocks.push(Block {
             kind,
             data,
             checksum,
             filler,
             offset,
-        };
-        let expected = block.expected_checksum();
-        if expected != checksum {
-            return Err(K7Error::BadChecksum {
-                offset,
-                expected,
-                found: checksum,
-            });
-        }
-        blocks.push(block);
+        });
     }
 
     if blocks.is_empty() {
         return Err(K7Error::Empty);
     }
-    if blocks.last().map(|b| b.kind) != Some(Kind::End) {
-        return Err(K7Error::NoEndBlock);
-    }
     Ok(K7 {
         blocks,
+        leading,
+        irregular_filler,
         trailing: bytes.len() - pos,
     })
 }
@@ -695,19 +748,94 @@ mod tests {
         assert_eq!(*bytes.last().unwrap(), expected);
     }
 
+    /// A checksum that does not match is reported, not refused: the block is
+    /// read, and goes on the tape with the file's own checksum byte, for the
+    /// machine's reader to judge.
     #[test]
-    fn a_bad_checksum_is_refused_rather_than_accepted_quietly() {
+    fn a_bad_checksum_is_reported_and_kept_for_the_machine_to_judge() {
         let mut file = program("HELLO", &[0x10, 0x20]);
-        // The last byte of the file is the end block's checksum.
-        let last = file.len() - 1;
-        file[last] ^= 0xFF;
+        // The data block's checksum: the end block and its filler follow it.
+        let at = file.len() - 5 - 4 - 1;
+        file[at] ^= 0xFF;
 
-        match parse(&file) {
-            Err(K7Error::BadChecksum {
-                expected, found, ..
-            }) => assert_eq!(found, expected ^ 0xFF),
-            other => panic!("expected a checksum error, got {other:?}"),
+        let k7 = parse(&file).expect("a damaged block is not an error");
+        let damaged = k7.damaged();
+        assert_eq!(damaged.len(), 1);
+        assert_eq!(damaged[0].kind, Kind::Data);
+        assert_eq!(damaged[0].checksum, damaged[0].expected_checksum() ^ 0xFF);
+        assert_eq!(k7.files()[0].damaged, [damaged[0].offset]);
+
+        // On the tape the block carries the file's checksum byte, unchanged.
+        let bytes = tape_bytes(&k7.tape());
+        let block = damaged[0].bytes();
+        assert!(
+            bytes.windows(block.len()).any(|w| w == block.as_slice()),
+            "the damaged block goes on the tape as the file has it"
+        );
+    }
+
+    /// The bytes a tape carries, read back bit by bit: every framed byte in
+    /// order, the synchronisation runs left out.
+    fn tape_bytes(tape: &to7_core::Tape) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut i = 0;
+        while i < tape.bits() {
+            if tape.bit(i) == Some(false) {
+                let mut byte = 0u8;
+                for bit in 0..8 {
+                    if tape.bit(i + 1 + bit) == Some(true) {
+                        byte |= 1 << bit;
+                    }
+                }
+                bytes.push(byte);
+                i += to7_core::cassette::BITS_PER_BYTE;
+            } else {
+                i += 1;
+            }
         }
+        bytes
+    }
+
+    /// Bytes before the leader are skipped and counted; a filler byte with a
+    /// bit or two wrong is still filler, counted, and goes on the tape as a
+    /// true `$FF` — the defects of a real dump, where every run of leader
+    /// began with `$DC`.
+    #[test]
+    fn a_dumps_leading_junk_and_imperfect_filler_are_tolerated_and_counted() {
+        let blocks = [
+            block(Kind::Start, &named("HELLO", "BAS", 0, 0)),
+            block(Kind::Data, &[0x10, 0x20]),
+            block(Kind::End, &[]),
+        ];
+        let mut clean = Vec::new();
+        let mut dump = vec![0x12, 0x34];
+        for b in &blocks {
+            clean.extend([FILLER; 10]);
+            clean.extend(b);
+            dump.push(0xDC);
+            dump.extend([FILLER; 9]);
+            dump.extend(b);
+        }
+
+        let k7 = parse(&dump).expect("a dump's noise is not an error");
+        assert_eq!(k7.leading, 2);
+        assert_eq!(k7.irregular_filler, 3);
+        assert_eq!(k7.blocks.len(), 3);
+        assert!(k7.damaged().is_empty());
+
+        // On the tape, the dump is the clean file: the $DC are $FF again.
+        assert_eq!(k7.tape(), parse(&clean).unwrap().tape());
+    }
+
+    /// Five bits set is filler; four is not, and neither is the marker.
+    #[test]
+    fn filler_is_any_byte_with_five_bits_set() {
+        assert!(is_filler(0xFF));
+        assert!(is_filler(0xDC));
+        assert!(is_filler(0x1F));
+        assert!(!is_filler(0x0F));
+        assert!(!is_filler(MARKER[0]));
+        assert!(!is_filler(MARKER[1]));
     }
 
     #[test]
@@ -718,13 +846,23 @@ mod tests {
         assert!(matches!(parse(&file), Err(K7Error::Truncated { .. })));
     }
 
+    /// A dump that stops part-way through its last program is read: the
+    /// file is there, marked as not ended, and the programs before it whole.
     #[test]
-    fn a_file_that_never_ends_a_program_is_refused() {
-        let mut file = vec![FILLER; 8];
-        file.extend(block(Kind::Start, &named("HELLO", "BAS", 0, 0xFF)));
+    fn a_last_program_with_no_end_block_is_kept_and_marked() {
+        let mut file = program("FIRST", &[0x01]);
+        file.extend(vec![FILLER; 8]);
+        file.extend(block(Kind::Start, &named("CUT", "BAS", 0, 0)));
         file.extend(block(Kind::Data, &[0x42]));
 
-        assert_eq!(parse(&file), Err(K7Error::NoEndBlock));
+        let files = parse(&file)
+            .expect("a missing end block is not an error")
+            .files();
+        assert_eq!(files.len(), 2);
+        assert!(files[0].ended);
+        assert_eq!(files[1].program.name, "CUT");
+        assert!(!files[1].ended);
+        assert_eq!(files[1].data, [0x42]);
     }
 
     #[test]

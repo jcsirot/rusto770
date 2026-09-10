@@ -81,6 +81,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for program in k7.programs() {
             println!("cassette: {}.{}", program.name, program.extension);
         }
+        // A dump's defects are tolerated, and said: see `to7_files::k7`.
+        if k7.leading > 0 || k7.irregular_filler > 0 {
+            println!(
+                "cassette: {} byte(s) skipped before the leader, {} filler byte(s) other than $FF",
+                k7.leading, k7.irregular_filler
+            );
+        }
+        let damaged = k7.damaged();
+        if !damaged.is_empty() {
+            println!(
+                "cassette: {} block(s) with a checksum that does not match — BASIC will \
+                 report an I/O error when it reads them",
+                damaged.len()
+            );
+        }
     }
 
     let event_loop = EventLoop::new()?;

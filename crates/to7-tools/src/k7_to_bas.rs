@@ -16,6 +16,11 @@
 //! A program that cannot be listed — protected, saved as text, not BASIC —
 //! is reported with its reason and written nowhere. The others are listed
 //! all the same.
+//!
+//! A program that can be listed but comes from a damaged dump is listed with
+//! warnings: blocks whose checksum does not match, which BASIC would refuse
+//! to load and whose data may be wrong, and a header whose length disagrees
+//! with the program.
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +34,8 @@ pub struct Outcome {
     pub name: String,
     /// The file to write and its text, or why there is none.
     pub result: Result<(PathBuf, String), BasicError>,
+    /// What is doubtful about a program that was listed all the same.
+    pub warnings: Vec<String>,
 }
 
 /// What each program on `k7` becomes.
@@ -50,6 +57,7 @@ pub fn plan(k7: &K7, input: &Path, output: Option<&Path>) -> Vec<Outcome> {
         .iter()
         .map(|file| {
             let name = format!("{}.{}", file.program.name, file.program.extension);
+            let warnings = warnings(file);
             let result = basic::listing(file).map(|text| {
                 let path = if single {
                     output.map_or_else(|| input.with_extension("bas"), Path::to_path_buf)
@@ -58,9 +66,43 @@ pub fn plan(k7: &K7, input: &Path, output: Option<&Path>) -> Vec<Outcome> {
                 };
                 (path, text)
             });
-            Outcome { name, result }
+            Outcome {
+                name,
+                result,
+                warnings,
+            }
         })
         .collect()
+}
+
+/// What is doubtful about a file: damaged blocks, and a header length that
+/// disagrees with the program.
+fn warnings(file: &File) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if !file.damaged.is_empty() {
+        let at: Vec<String> = file.damaged.iter().map(|o| format!("${o:04X}")).collect();
+        warnings.push(format!(
+            "{} block(s) with a checksum that does not match, at {}: BASIC would refuse \
+             to load this program, and the listing may hold errors",
+            file.damaged.len(),
+            at.join(", ")
+        ));
+    }
+    if !file.ended {
+        warnings.push(
+            "the tape stops before the program's end block: the dump is cut short".to_string(),
+        );
+    }
+    if let Ok(stored) = basic::program(file) {
+        if !stored.length_agrees() {
+            warnings.push(format!(
+                "the header gives {} bytes of program and {} follow",
+                stored.declared_length,
+                stored.program.len()
+            ));
+        }
+    }
+    warnings
 }
 
 /// A file name for a program, out of the name on the tape: letters, digits,
@@ -177,6 +219,27 @@ mod tests {
             outcomes[1].result.as_ref().unwrap().0,
             Path::new("OPEN.bas")
         );
+    }
+
+    /// A damaged block does not stop a listing, and says so.
+    #[test]
+    fn a_program_with_a_damaged_block_is_listed_with_a_warning() {
+        let k7 = tape(&[("HELLO", false)]);
+        let mut image = Vec::new();
+        for block in &k7.blocks {
+            image.extend([k7::FILLER; 10]);
+            let mut bytes = block.bytes();
+            if block.kind == Kind::Data {
+                *bytes.last_mut().unwrap() ^= 0x01;
+            }
+            image.extend(bytes);
+        }
+        let damaged = k7::parse(&image).expect("a damaged block is not an error");
+
+        let outcome = &plan(&damaged, Path::new("tape.k7"), None)[0];
+        assert!(outcome.result.is_ok());
+        assert_eq!(outcome.warnings.len(), 1);
+        assert!(outcome.warnings[0].contains("checksum"));
     }
 
     #[test]

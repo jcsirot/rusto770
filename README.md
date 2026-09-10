@@ -353,6 +353,11 @@ programs on a `.k7` into `.bas` files, by the rules of BASIC 1.0's own `LIST`
 routine; the two recorded programs list back into the text they were typed
 from, byte for byte. Protected and ASCII-saved programs are refused.
 
+Dumps of real tapes are read with their defects: bytes before the leader are
+skipped, a leader byte with a bit or two wrong is still leader, and a block
+whose checksum does not match goes on the tape as it is, for BASIC to report
+as an I/O error — as it does, at the same line, on a damaged dump in MAME.
+
 ![LOAD reading a tape we built](docs/to770-cassette-load.png)
 
 Two things about that picture are worth naming. The command is **`LOAD`, not

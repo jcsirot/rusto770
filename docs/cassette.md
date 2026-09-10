@@ -388,16 +388,26 @@ end of the file.
 
 ### Parser rules
 
-`to7-files::k7::parse` accepts a file only if all of these hold:
+`to7-files::k7::parse` reads a file as a sequence of blocks separated by
+filler.
 
-* filler bytes are exactly `$FF`;
-* every block starts with `$01 $3C`, has a known type, and is complete;
-* every checksum matches;
-* the last block is an end block.
+| in the file | handling | reported as |
+|---|---|---|
+| bytes before the first filler byte or block | skipped | `K7::leading` |
+| a filler byte other than `$FF` with at least five bits set | taken for filler; written to the tape as `$FF` | `K7::irregular_filler` |
+| a block whose checksum does not match | kept, and written to the tape with the file's checksum byte; BASIC reports an I/O error when it reads it | `Block::is_intact`, `K7::damaged`, `File::damaged` |
+| a last program with no end block | kept | `File::ended` |
+| bytes after the last end block that do not form a block | ignored | `K7::trailing` |
 
-Anything else is refused with an error naming the offset. Bytes after the
-last end block that do not form a block are ignored and counted
-(`K7::trailing`).
+A byte with five or more bits set is taken for filler; the block marker's
+`$01` has one bit set and is never taken for filler.
+
+The file is refused, with an error naming the offset, when:
+
+* a block does not start with `$01 $3C`;
+* a block has a type other than `$00`, `$01` or `$FF`;
+* the file ends inside a block;
+* the file holds no block.
 
 The parser does not enforce the five-byte filler minimum. A block with fewer
 filler bytes in front of it parses, and the filler count is kept as it is in
@@ -500,11 +510,21 @@ A program is refused, with the reason printed, when:
 | mode is not `$00` | not a tokenised program |
 | header byte is `$FE` | protected program |
 | header byte is neither `$FF` nor `$FE` | unknown header |
-| header length ≠ bytes that follow | length mismatch |
 | a line or the final zero link is missing | truncated program |
 
 The other programs on the tape are still written. The command fails only if
 no program could be written.
+
+A program that is written can come with warnings:
+
+| condition | warning |
+|---|---|
+| a block of the program has a checksum that does not match | BASIC would refuse to load the program; the listing may hold errors |
+| the program has no end block | the dump stops part-way through it |
+| the header's length differs from the length of the program | both lengths; `LOAD` uses the header's length only to check memory, and reads the program to the end of the file |
+
+Before the programs, the tool reports the bytes skipped before the leader and
+the filler bytes other than `$FF`.
 
 The keyword tables used for decoding are part of the tool
 (`to7_files::basic::STATEMENTS` and `FUNCTIONS`); the tool does not read the
