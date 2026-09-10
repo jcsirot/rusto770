@@ -124,6 +124,7 @@ pub mod config;
 pub mod corpus;
 pub mod coverage;
 pub mod harvest;
+pub mod k7_to_bas;
 pub mod layout;
 pub mod pen;
 pub mod probe;
