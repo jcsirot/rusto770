@@ -336,6 +336,57 @@ Some lines of a longer program, as `SAVE` wrote them:
                 PRINT  "  S  O  U  S  -  P  R  O  G  R  A  M  M  E  "  :  RETURN
 ```
 
+### Entering a line
+
+When a line starting with a digit is typed, BASIC (the input loop at `$0403`)
+reads the line number, drops **one** space after it if there is one, and
+tokenises the rest with the routine at `$29A7`.
+
+| rule | effect |
+|---|---|
+| line number | decimal digits, at most 63 999; larger is an error |
+| after the number | exactly one space is dropped; a second one is kept in the text |
+| a number alone | deletes that line |
+| a number that exists | replaces that line |
+| order | lines are inserted in line-number order, whatever order they are typed in |
+| links | recomputed for the whole program after every change: each points just past its line's `$00` |
+
+### Tokenising a line
+
+The routine at `$29A7` reads the text left to right and writes the stored
+form:
+
+| input | stored as |
+|---|---|
+| space | a space |
+| `"` | the quote, then every character up to and including the closing quote (or the end of the line), unchanged |
+| `?` | `$AB`, the token of `PRINT` |
+| `'` | `:` `$8D`, then the rest of the line unchanged |
+| digits `0`–`9`, `:` and `;` | themselves |
+| any other character | the first keyword, in table order, that the text starting here spells; otherwise the character itself |
+
+Keyword matching:
+
+* The statement table is searched first, then the function table. The
+  **first** keyword in table order that matches wins, not the longest: a
+  keyword is compared character by character and matches when all of its
+  characters do.
+* Letters are compared in upper case: `print` is `PRINT`.
+* A statement keyword is stored as its token; a function keyword as `$FF`
+  and its token. `ELSE` is stored as `:` `$8F`.
+* After `REM`, the rest of the line is stored unchanged.
+* After `DATA`, characters are stored unchanged up to the next `:` outside
+  quotes.
+
+Variable names:
+
+* A letter that does not start a keyword starts a name. The letters and
+  digits that follow are stored as they are, without looking for keywords,
+  up to the first other character. `AFOR` is the name `AFOR`; `FORMAT` is
+  `FOR` followed by the name `MAT`.
+* Letters of a name are stored in upper case. Letters inside quotes, after
+  `REM` or `'`, and after `DATA` keep their case.
+
 ### Listing a program
 
 `LIST` (the loop at `$121B`) prints each line as its number in decimal, one
