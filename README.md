@@ -587,10 +587,9 @@ the stack. It is the only thing standing between us and a symmetric bug.
 - [Building a 6809 test corpus from MAME](docs/corpus-from-mame.md) — why the
   corpus is harvested rather than predicted, how a case is shaped, what the
   memory map costs, and the four things that went wrong on the way.
-- [The cassette](docs/cassette.md) — how a `.k7` becomes a signal and how the
-  machine hears it: the two frequencies, the demodulation window, the motor
-  line and its two inversions, the block format, the checksum rule read out of
-  BASIC's own reader, and what was compared against MAME.
+- [The cassette](docs/cassette.md) — technical reference: the signal
+  encoding, the demodulated input pin, the motor line, the `.k7` block format
+  and checksum, and the ROM routines that read a tape.
 
 ## References
 

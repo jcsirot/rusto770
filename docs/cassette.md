@@ -1,311 +1,308 @@
 # The cassette
 
-How a `.k7` file becomes a signal, how the machine hears it, and where each
-piece of that lives. Read this before changing anything under
-`to7-core/src/cassette.rs` or `to7-files/src/k7.rs`.
+A technical reference for the TO7/70 cassette interface as this emulator
+implements it: the signal on the tape, the lines it uses on the machine, the
+`.k7` file format, and the routines in ROM that read it.
 
-## There is no file on a real machine
+## Overview
 
-A TO7/70 has no disk, no counter and no directory. It has a tape recorder
-with a jack in the back, and a strip of magnetic tape carrying an
-audio-frequency signal — the same kind of signal a person whistling would
-make. The monitor ROM reads it by *measuring pulse widths in a busy loop*.
+The TO7/70 stores programs on audio cassette. The tape carries a
+frequency-modulated tone; the tape recorder demodulates it into a single
+logic level and presents that level to the computer on one input pin. The
+monitor ROM reads it by timing the pin in a software loop. There is no
+hardware UART, no counter and no directory on the tape.
 
-So "load a `.k7`" is not "hand the ROM some bytes". It is: take the decoded
-bytes, turn them back into the timed signal a real tape would have carried,
-and put that signal on the pin the ROM is watching, cycle by cycle. The ROM
-routine then runs for real. Nothing in this emulator short-circuits it, and
-nothing should: the demodulation routine is part of the machine being
-emulated.
-
-## The chain, end to end
+A `.k7` file holds the *decoded* content of a tape — the bytes the ROM's
+routine returns. To load one, the emulator re-encodes those bytes into the
+timed signal a real tape would carry and presents it on the input pin, cycle
+by cycle. The ROM's own routines then read it unmodified.
 
 ```
- a .k7 file            to7-files::k7          to7-core::cassette         to7-core::machine
+ .k7 file              to7-files::k7          to7-core::cassette         to7-core::machine
 ┌──────────────┐      ┌───────────────┐      ┌──────────────────┐      ┌───────────────────┐
-│ $FF $FF ...  │      │ blocks:       │      │ Tape: 4561 bits  │      │ MC6846 port bit 7 │
+│ $FF $FF ...  │      │ blocks:       │      │ Tape (bits)      │      │ MC6846 port bit 7 │
 │ $01 $3C type │ ───▶ │  start (name) │ ───▶ │ Cassette:        │ ───▶ │ system PIA CA2    │
-│ size data crc│      │  data         │      │  head, motor,    │      │  = the motor      │
+│ size data sum│      │  data         │      │  head, motor,    │      │  (motor)          │
 │ $FF $FF ...  │      │  end          │      │  demodulator     │      │                   │
 └──────────────┘      └───────────────┘      └──────────────────┘      └───────────────────┘
-   parsing only          no signal,             no files,                 the wiring, and
-   no timing             no timing              no blocks                 nothing else
+   file bytes            parsing,               timing,                   wiring
+                         no timing              no file format
 ```
 
-Each arrow is a crate boundary, and each boundary is the same one the
-cartridge already had: **`to7-core` opens no files**, and **`to7-files` knows
-nothing about time**. A frontend reads the file, hands the machine a `Tape`,
-and stops there — `to7-desktop --cassette` is nine lines and knows nothing
-about a pulse.
+`to7-files` parses the file and builds a `Tape`; `to7-core` turns the tape
+into a signal and wires it to the machine. `to7-core` opens no files and
+knows nothing of blocks; `to7-files` knows nothing of time.
 
-## The signal
+## Signal encoding
 
-Three layers, all of them from MAME's `src/lib/formats/thom_cas.cpp` and
-`src/mame/thomson/thomson_m.cpp`.
+### Bytes
 
-**A byte is eleven bits.** One start bit at 0, eight data bits *low bit
-first*, two stop bits at 1 — `K7_PUT_BYTE`. The same framing as a UART
-character, and for the same reason: the reader has to find the start of a
-byte in a stream with no clock.
+Each byte is framed as eleven bits:
 
-**A bit is a burst of tone.** A 0 is five periods at 4.5 kHz; a 1 is seven
-periods at 6.3 kHz — `K7_PUT_BIT`. Note what those numbers do:
+| bit | value |
+|---|---|
+| start | 0 |
+| data 0–7 | the byte, least significant bit first |
+| stop × 2 | 1, 1 |
 
-```
-5 / 4500 Hz = 1/900 s        7 / 6300 Hz = 1/900 s
-```
+### Bits
 
-Both bursts last **exactly the same 1/900 s**, so every bit occupies the same
-length of tape whatever its value, and "which bit is under the head" is a
-plain division. The `TO7_BIT_LENGTH` of 0.001114 s that appears in both MAME
-files is *not* that period — it is 0.3% longer and is used only to index
-MAME's speed-hack array and to print a tape's running time. Taking it for the
-bit period would make the signal drift against itself.
+Each bit is a burst of square wave:
 
-**The pin does not carry that wave.** This is the part that is easy to get
-backwards. The demodulator is in the *tape recorder*, not in the software —
-MAME says so in a comment above `to7_get_cassette`: "the input is demodulated
-by the cassette-reader before being sent to the computer: we got 0 when the
-signal is around 4.5 kHz and 1 when the signal is around 6.3 kHz". Two
-frequency filters and a comparator. So bit 7 of the MC6846's port carries a
-**level**, not a tone, and what the ROM measures is how long that level
-lasts.
+| bit | frequency | periods | duration |
+|---|---|---|---|
+| 0 | 4 500 Hz | 5 | 1/900 s |
+| 1 | 6 300 Hz | 7 | 1/900 s |
 
-`to7_get_cassette` demodulates by counting: take `TO7_BIT_LENGTH * 15/14` of
-signal — a window slightly wider than a bit — count the transitions in it,
-and answer 1 if there are at least 13. A window of 6.3 kHz holds 15
-transitions and a window of 4.5 kHz holds 10 or 11, so the threshold has two
-transitions of margin either side. `Cassette::level_at` is that, transcribed.
+Both bursts last exactly 1/900 s (≈ 1.111 ms), so every bit occupies the same
+length of tape regardless of its value — a nominal 900 baud. Each period
+starts at the low level and ends at the high level, so there is a transition
+at every half-period, including at each bit boundary.
 
-### Everything is an integer
+### Synchronisation runs
 
-Every duration in `cassette.rs` is counted in units of **1/63 000 000 s**,
-because that unit is divided exactly by all of them:
+A run of 1 bits with no framing — no start bits — carries no bytes and lets
+the reader settle. When a tape is rebuilt from a `.k7` file, 1 000 one-bits
+(≈ 1.11 s) are placed before and after every start block and every end block,
+the points at which the motor may be stopped and restarted between files.
 
-| what | seconds | units |
+## The input pin
+
+### Demodulation
+
+The recorder's filters and comparator turn the tone into a logic level: high
+for 6.3 kHz, low for 4.5 kHz. The emulator models this as a transition count
+over a sliding window:
+
+* the window starts at the current head position and extends forward
+  0.001114 × 15/14 s ≈ 1.194 ms, slightly more than one bit;
+* the transitions of the square wave inside the window are counted;
+* the pin reads **1** if there are at least 13, **0** otherwise.
+
+A window of 6.3 kHz tone holds 15 transitions; a window of 4.5 kHz holds 10
+or 11. The threshold leaves a margin of two transitions either side.
+
+Because the window looks forward and spans more than a bit, a demodulated
+level changes slightly before the bit it belongs to starts. The lead is not
+the same on both edges: high levels come out slightly longer than a bit and
+low levels slightly shorter. Sampling a bit at or just after its own boundary
+recovers it reliably; sampling at the middle of a bit does not.
+
+With the head beyond the last bit, the window contains no transitions and the
+pin reads 0.
+
+### Pin states
+
+The level appears on **bit 7 of the MC6846's peripheral data register,
+`$E7C3`**. The monitor configures the port with `DDR = $7D`, which leaves
+bit 7 an input. Bit 1 of the same register is the light pen's button.
+
+| reader state | bit 7 |
+|---|---|
+| no cassette | 0 |
+| cassette in, motor stopped | 1 |
+| cassette in, motor running | the demodulated level at the head |
+
+### Time base
+
+All durations in `to7-core::cassette` are integers in units of
+1/63 000 000 s, a unit that divides every quantity involved exactly:
+
+| quantity | seconds | units |
 |---|---|---|
-| a 6.3 kHz half-period | 1/12 600 | 5 000 |
-| a 4.5 kHz half-period | 1/9 000 | 7 000 |
+| half-period at 6.3 kHz | 1/12 600 | 5 000 |
+| half-period at 4.5 kHz | 1/9 000 | 7 000 |
 | one bit | 1/900 | 70 000 |
-| one CPU cycle | 1/1 000 000 | 63 |
-| the demodulation window | 0.001114 × 15/14 | 75 195 |
+| one CPU cycle (1 MHz) | 1/1 000 000 | 63 |
+| demodulation window | 0.001114 × 15/14 | 75 195 |
 
-No floats, no accumulated rounding, and a tape an hour long is as exact as
-one bit. Note the one that does *not* divide: a bit is **1111.1 CPU cycles**,
-not a whole number, which is exactly why the head's position is kept in these
-units rather than in cycles.
-
-### The edges are lopsided, and that is correct
-
-The window looks *forward* from the head. So the demodulated level goes high
-before the high bit it belongs to starts, and comes down before the low one
-does — the two edges do not move by the same amount, and the effect is that
-high runs come back a couple of samples long and low runs a couple short.
-MAME's are lopsided the same way. Sampling a bit at its own boundary is
-reliable; sampling at its **middle is not**, which is the trap a UART-shaped
-reader falls into. `cassette.rs`' tests measure that margin rather than
-assuming it.
+A bit is 1 111.1 CPU cycles — not a whole number — so the head position is
+held in these units, never in cycles.
 
 ## The motor
 
-The tape must not move when the motor is off. A `.k7` inserted at start-up
-would otherwise have run for minutes by the time a program asked for it, and
-every test that depended on timing would be measuring nothing.
+The motor is driven by the **system PIA's `CA2`** line (`CRA` at `$E7CA`).
 
-The line is the system PIA's `CA2` — `ca2_handler().set(FUNC(
-thomson_state::to7_set_cassette_motor))` in `thomson.cpp` — and **two
-inversions decide everything**:
-
-1. `to7_set_cassette_motor` is `state ? DISABLED : ENABLED`, so a **low**
-   `CA2` is a *running* motor.
-2. A `CA2` left as an input is pulled up — MAME's `ca2_output_z` is
-   `m_out_ca2 | c2_input` — so a PIA out of reset holds the line high and the
-   tape still. That is the state MAME's machine configuration starts its
-   cassette in.
-
-`Machine::tick` reads the line every tick rather than being driven by the
-write that changed it: a motor is a level, and nothing has to remember to
-announce it.
-
-Three states the pin can be in, and all three are MAME's:
-
-| reader | pin |
+| `CA2` | motor |
 |---|---|
-| nothing in it | **0** (`to7_get_cassette` returns 0 when the cassette does not exist) |
-| tape in, motor off | **1** (a stopped tape is not silence) |
-| tape in, motor on | whatever the tape says |
+| low | running |
+| high | stopped |
 
-## The file
+`CA2` follows the control register only when it is configured as an output
+in set/reset mode (`CRA` bits 5 and 4 set); bit 3 is then the level driven.
+As an input — which it is after reset, `CRA = $00` — the line is pulled up,
+so the motor is stopped. In strobe mode it idles high.
 
-A `.k7` is not a recording. It is, in MAME's words, "the stream of bytes
-returned by the BIOS cassette routine" — the tape already demodulated and
-de-framed, which is why every Thomson emulator can trade them.
+| `CRA` | `CA2` | motor |
+|---|---|---|
+| `$00` (reset) | input, pulled up | stopped |
+| `$34` | output, low | running |
+| `$3C` | output, high | stopped |
 
-```
-$FF $FF $FF ... $01 $3C <type> <size> <size bytes of data> <checksum>
-```
+The head advances only while the motor runs. A tape inserted at any time is
+therefore still at its first bit when a program first starts the motor.
 
-| type | what |
-|---|---|
-| `$00` | start of a program: the data is its name |
-| `$01` | a chunk of the program |
-| `$FF` | end of a program |
+The machine samples `CA2` once per instruction, when it advances its
+peripherals: the motor is a level, not an event.
 
-The start block's data carries the only catalogue a tape has:
+## The `.k7` file format
 
-| data offset | what |
-|---|---|
-| 0-7 | the name, eight characters, space-padded |
-| 8-10 | the extension, three characters |
-| 11 | the type: `$00` BASIC, `$01` data, `$02` binary |
-| 12 | the mode: `$00` ASCII, `$FF` binary |
-
-There is no directory and no seek, so `LOAD"NAME"` and `SKIPF"NAME"` read
-block after block and compare each start block's name with the one asked
-for. That is why `k7::parse` returns blocks with their names rather than a
-flat byte stream: a flat stream would leave nothing to compare against.
-
-### The checksum, and where it came from
-
-**MAME never checks it on a TO7.** Its loader is deliberately laxist — it
-plays a shelf of hand-hacked dumps for a living — and the MO5 rule sitting
-next to it in the same file is a *different* rule. So this one was read out
-of the program that really does refuse a bad block: BASIC 1.0's block reader
-at `$3AA7`, disassembled from `basic.m7`.
+A `.k7` file is a sequence of blocks separated by filler bytes.
 
 ```
-3ABE: BSR  $3AEE      ; read a byte
-3AC0: CMPA #$3C       ; the second marker byte
-3AC4: BSR  $3AEE      ; the type
-3AC9: BSR  $3AEE      ; the size
-3ACE: TFR  A,B        ; B counts the data bytes
-3AD0: ADDA $62A9      ; the running sum starts at type + size
-3AD8: BSR  $3AEE      ; each data byte
-3ADC: ADDA ,S         ; added to the sum
-3AE3: BSR  $3AEE      ; the checksum byte
-3AE5: SUBA ,S         ; must equal the sum
-3AE7: BNE  $3B1A      ; or it is an I/O error
+$FF × n   $01 $3C   <type>   <size>   <size data bytes>   <checksum>
 ```
 
-**The checksum is the low byte of `type + size + every data byte`**, compared
-for equality — not a sum to zero, which is the MO5's rule and the tempting
-one to carry over.
+| field | size | value |
+|---|---|---|
+| filler | n ≥ 5 | `$FF` |
+| marker | 2 | `$01 $3C` |
+| type | 1 | `$00` start, `$01` data, `$FF` end |
+| size | 1 | number of data bytes, 0–255 |
+| data | size | payload |
+| checksum | 1 | see below |
 
-### Five fillers, not four
+A program on tape is one start block, any number of data blocks, and one end
+block. A tape may carry several programs one after another.
 
-The same routine, a little earlier:
+### Filler
+
+The block reader requires **at least five consecutive `$FF` bytes** before a
+marker. It counts them, restarting from zero at any other byte:
 
 ```
 3AAB: LDB  #$05       ; five
 3AAD: BSR  $3AEE      ; read a byte
 3AAF: COMA
-3AB0: BNE  $3AAB      ; not $FF? start counting again
+3AB0: BNE  $3AAB      ; not $FF: start counting again
 3AB2: DECB
-3AB3: BNE  $3AAD      ; five consecutive $FF bytes, or nothing happens
+3AB3: BNE  $3AAD
+3AB5: BSR  $3AEE      ; further $FF bytes are skipped
+3AB7: CMPA #$FF
+3AB9: BEQ  $3AB5
+3ABB: DECA            ; then $01 ...
+3ABC: BNE  $3AAB
+3ABE: BSR  $3AEE
+3AC0: CMPA #$3C       ; ... and $3C
 ```
 
-**A block needs at least five `$FF` bytes of filler in front of it.** A tape
-with four never synchronises and the machine waits in the ROM's byte reader
-for ever, staring at a block it will not look at. That was found here by
-watching it happen, and it is why the synthetic tapes in the tests use ten.
+A block with fewer than five filler bytes in front of it is never found.
 
-### Where this is stricter than MAME, and where it is not
+### Checksum
 
-MAME accepts nearly anything: a byte with five bits set counts as filler, a
-malformed block ends the block loop and the rest of the file is dumped to
-tape raw, and the checksum is never looked at. That suits an emulator whose
-job is to play what people have. It does not suit a parser whose job is to
-say whether a file is what it claims to be:
+The checksum byte equals the low byte of **type + size + the sum of the data
+bytes**. BASIC 1.0 computes it while reading and compares it for equality:
 
-* filler is `$FF` and nothing else;
-* a block that does not parse is an error naming its offset and its reason;
-* the checksum is checked.
+```
+3AC4: BSR  $3AEE      ; type
+3AC6: STA  $62A9
+3AC9: BSR  $3AEE      ; size
+3ACB: STA  $62AA
+3ACE: TFR  A,B        ; B counts the data bytes
+3AD0: ADDA $62A9      ; sum = size + type
+3AD3: STA  ,-S
+3AD8: BSR  $3AEE      ; each data byte ...
+3ADA: STA  ,X+        ; ... stored at $62B2 onwards
+3ADC: ADDA ,S         ; ... and added to the sum
+3AE3: BSR  $3AEE      ; the checksum byte
+3AE5: SUBA ,S         ; must equal the sum
+3AE7: BNE  $3B1A      ; otherwise: I/O error
+```
 
-And tolerant where dumps really are careless: bytes past the last end block
-are counted, not interpreted. An image is the end of a tape, and a tape has
-whatever was on it before.
+For example, a data block of size 3 holding `$01 $02 $03` has checksum
+`$01 + $03 + $01 + $02 + $03 = $0A`.
 
-## What was measured, and against what
+### Start block
 
-**The block parser** stands on its own: synthetic files with a known payload,
-and a bad checksum, a truncated block, a bad marker, an unknown type and a
-missing end block each refused with a message rather than half-accepted.
+The start block's data identifies the program. It is the only catalogue a
+tape has: `LOAD"NAME"` and `SKIPF"NAME"` read start blocks in order and
+compare names.
 
-**The signal** was round-tripped with no machine and no ROM at all: all 256
-byte values recorded, then read back through a reader that knows nothing but
-the pin's level — including one that joins mid-synchronisation, as a motor
-started late does.
+| offset | size | field |
+|---|---|---|
+| 0 | 8 | name, space-padded |
+| 8 | 3 | extension, space-padded |
+| 11 | 1 | file type: `$00` BASIC, `$01` data, `$02` binary |
+| 12 | 1 | mode: `$00` ASCII, `$FF` binary |
 
-**The mechanism was compared against MAME.** `cargo run -p to7-tools --
-probe-script --probe cassette-bits` writes a synthetic `.k7` and a debugger
-script; the runner it names plays that tape in MAME with `-cass`. A 6809
-program starts the motor, waits out the synchronisation run and samples the
-pin 256 times, eight to a bit — on both machines, from the first edge, so
-that both runs are in phase with the *tape* rather than with each other's
-clocks.
+### Parser rules
 
-**All 256 samples agree with MAME away from a transition.** Twelve differ,
-every one within two samples — a quarter of a bit — of where MAME puts an
-edge. The wide runs agree outright: 89 samples high, 8 low, 89 high, on both
-machines. That is the framing of an `$FF` filler byte followed by a block's
-`$01`, read twice by two independent demodulators.
+`to7-files::k7::parse` accepts a file only if all of these hold:
 
-The comparison is per sample rather than per byte, and its guard is drawn
-around **MAME's** transitions only — never around ours, because one of our
-samples flipped in the middle of a run makes two edges of its own, and a
-guard that counted them would excuse the very thing it is looking for.
+* filler bytes are exactly `$FF`;
+* every block starts with `$01 $3C`, has a known type, and is complete;
+* every checksum matches;
+* the last block is an end block.
 
-**And BASIC reads it.** `crates/to7-tools/tests/cassette_load.rs` boots with
-the BASIC cartridge, inserts a synthetic tape, types `LOAD` on the keyboard
-and waits: the monitor's routine demodulates the signal, BASIC's block reader
-finds the marker, accepts the checksum, and every byte of the payload arrives
-in its buffer at `$62B2`. The loader finishes and gives the prompt back.
+Anything else is refused with an error naming the offset. Bytes after the
+last end block that do not form a block are ignored and counted
+(`K7::trailing`).
 
-![LOAD reading a tape we built](to770-cassette-load.png)
+The parser does not enforce the five-byte filler minimum. A block with fewer
+filler bytes in front of it parses, and the filler count is kept as it is in
+the file (`Block::filler`), but BASIC's reader will not find that block on
+the rebuilt tape.
 
-## Two things the milestone's own wording got wrong
+## ROM routines
 
-**It is `LOAD`, not `CLOAD`.** `CLOAD` is what Microsoft BASIC calls it
-elsewhere; BASIC 1.0 on a TO7/70 does not have the word at all. Its keyword
-table holds `LOAD`, `SAVE`, `SKIPF` and `MOTOR`, and `CLOAD` at the prompt is
-a syntax error. There is a test that searches the cartridge for both.
+### Monitor: the byte-level BIOS
 
-**The MC6846's timer is not what *reads* the tape.** The milestone said it
-was. The monitor's byte reader at `$F15C` counts iterations of a delay loop
-between transitions of the pin — `INCB` while the level holds, and a
-`DECB`/`BNE` pause before each sample — and never looks at the counter.
+The monitor exposes the cassette through the entry point **`$E815`**, which
+jumps to `$F07C`. The operation code is passed in `$6029`; the routine uses
+`U = $E7C0` as a base pointer, so `$3,U` is the MC6846 port (`$E7C3`), `$5,U`
+and `$6,U` the timer (`$E7C5`, `$E7C6`), and `$A,U` the system PIA's `CRA`
+(`$E7CA`).
 
-The timer is not idle, though, which is probably where the claim came from.
-The same BIOS call at `$F07C` programs it when the cassette is opened: it
-saves `$E7C5` and `$E7C6`, writes `$004E` into the counter and `$92` into the
-control register, and the *write* path at `$F116` then waits on the timer's
-flag in the status register for every bit it sends. So the timer measures the
-tape being **written**, and a delay loop measures it being read. Writing is a
-later milestone; the setup is already there to be checked against when it
-arrives.
+| routine | address | how it works |
+|---|---|---|
+| motor | `$F0C7` | clears bit 3 of `CRA` to start the motor, sets it to stop it |
+| timer | `$F0E9` | before writing, saves the timer and programs it for output; afterwards, restores it |
+| read a byte | `$F15C` | waits for the start bit on bit 7 of `$E7C3`, then samples eight bits with a `DECB`/`BNE` delay loop between samples, shifting each into the byte with `RORA` (least significant bit first) |
+| write a byte | `$F116` | drives the timer's `CTO` output: reloads the counter with `$6E` (111 µs, a 4.5 kHz half-period) or `$4E` (79 µs, a 6.3 kHz half-period) and waits on the timer flag in the status register for each |
 
-## What is not built
+Reading is timed by software loops; the MC6846 timer is used only for
+writing.
 
-* **Writing.** No `CSAVE`/`SAVE` to tape: the MC6846's `CTO` pin computes the
-  cassette output correctly and still nothing reads it.
-* **`.wav`.** MAME can play raw audio of a real tape; this takes decoded
-  `.k7` only.
-* **The buzzer.** `CP2` on the MC6846 goes to a 1-bit speaker sharing this
-  wiring. It is not cassette and it is not built.
+### BASIC 1.0: blocks and files
 
-And one thing that will never be built: a "fast load" that injects decoded
-bytes into the ROM's variables and skips the demodulation. That is not this
-machine's behaviour, and the routine running for real is the whole point.
+BASIC implements the block layer on top of the BIOS. Its block reader starts
+at `$3AA7` and stores data at **`$62B2`**. The cassette keywords are:
 
-## Files
-
-| file | what |
+| keyword | purpose |
 |---|---|
-| `crates/to7-core/src/cassette.rs` | the tape, the encoding, the demodulator, the motor |
-| `crates/to7-core/src/machine.rs` | the wiring: `CA2`, the port's bit 7, the tick |
-| `crates/to7-core/src/pia.rs` | `ca2_line`, and the datasheet's second meaning for two control bits |
+| `LOAD` | load the next program; `LOAD"NAME"` searches for one by name |
+| `SAVE` | write a program to tape |
+| `SKIPF` | skip forward to a named program |
+| `MOTOR` | switch the motor on or off |
+
+A successful `LOAD` prints `Searching`, then `Found:` with the name and
+extension from the start block, and returns to the prompt when the end block
+is read.
+
+![LOAD reading a synthetic tape](to770-cassette-load.png)
+
+## Implementation status
+
+| feature | status |
+|---|---|
+| reading `.k7` files | implemented |
+| motor control through `CA2` | implemented |
+| writing to tape (`SAVE`) | not implemented; the MC6846 computes `CTO`, but nothing records it |
+| raw audio (`.wav`) tapes | not implemented |
+| the MC6846 `CP2` buzzer | not implemented |
+
+Loading never bypasses the ROM: the bytes reach memory only through the
+monitor's demodulation routine and BASIC's block reader.
+
+## Source files
+
+| file | contents |
+|---|---|
+| `crates/to7-core/src/cassette.rs` | `Tape`, `Cassette`: framing, encoding, demodulation, motor gating |
+| `crates/to7-core/src/machine.rs` | wiring: `CA2` to the motor, the level to bit 7 of `$E7C3`, advance on tick |
+| `crates/to7-core/src/pia.rs` | the level on `CA2`/`CB2` for each control register setting |
+| `crates/to7-files/src/k7.rs` | `.k7` parsing, errors, program names, and building the `Tape` |
+| `crates/to7-desktop/src/main.rs` | the `--cassette` option |
 | `crates/to7-core/tests/cassette.rs` | the wiring, driven through the register addresses |
-| `crates/to7-files/src/k7.rs` | the file format, its errors, and the tape it builds |
-| `crates/to7-tools/probes/cassette-bits.asm` | the probe MAME runs too |
-| `crates/to7-tools/tests/cassette_load.rs` | BASIC reading a tape we built |
-| `crates/to7-desktop/src/main.rs` | `--cassette`, which reads the file and hands it over |
+| `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading a synthetic tape |
+| `crates/to7-tools/probes/cassette-bits.asm` | a program that samples the input pin eight times per bit |
