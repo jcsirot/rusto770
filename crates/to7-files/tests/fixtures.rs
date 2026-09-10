@@ -114,3 +114,19 @@ fn each_program_ends_with_a_zero_link() {
         assert_eq!(stream[stream.len() - 3..], [0x00, 0x00, 0x00], "{name}");
     }
 }
+
+/// The listing of each recording is its `.bas`, exactly: every character,
+/// every space as typed, and the two typing mistakes.
+#[test]
+fn each_recording_lists_as_its_source() {
+    for name in ["hello", "essai"] {
+        let k7 = load(&format!("{name}.k7"));
+        let files = k7.files();
+        assert_eq!(files.len(), 1, "{name}");
+        let listing =
+            to7_files::basic::listing(&files[0]).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let source =
+            std::fs::read_to_string(fixture(&format!("{name}.bas"))).expect("the source reads");
+        assert_eq!(listing, source, "{name}");
+    }
+}

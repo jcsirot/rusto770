@@ -245,6 +245,14 @@ fn text(bytes: &[u8]) -> String {
         .to_string()
 }
 
+/// One file on a tape: its start block's description, and its data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub program: Program,
+    /// The data blocks' contents, joined in order.
+    pub data: Vec<u8>,
+}
+
 /// Everything a `.k7` file holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct K7 {
@@ -257,7 +265,7 @@ pub struct K7 {
 impl K7 {
     /// What each start block names, in tape order.
     ///
-    /// This is what a named `CLOAD` has to search: there is no directory on a
+    /// This is what a named `LOAD` has to search: there is no directory on a
     /// tape, so the names *are* the catalogue, and their order is the order
     /// the reader will meet them in.
     #[must_use]
@@ -267,6 +275,37 @@ impl K7 {
             .filter(|b| b.kind == Kind::Start)
             .filter_map(|b| Program::from_data(&b.data))
             .collect()
+    }
+
+    /// Each file on the tape: what its start block says, and the data of
+    /// every data block up to its end block, joined back into the one stream
+    /// the writer cut into blocks.
+    ///
+    /// A data block with no start block before it belongs to no file and is
+    /// left out; a file whose end block is missing keeps what was read of it.
+    #[must_use]
+    pub fn files(&self) -> Vec<File> {
+        let mut files = Vec::new();
+        let mut open: Option<File> = None;
+        for block in &self.blocks {
+            match block.kind {
+                Kind::Start => {
+                    files.extend(open.take());
+                    open = Program::from_data(&block.data).map(|program| File {
+                        program,
+                        data: Vec::new(),
+                    });
+                }
+                Kind::Data => {
+                    if let Some(file) = &mut open {
+                        file.data.extend_from_slice(&block.data);
+                    }
+                }
+                Kind::End => files.extend(open.take()),
+            }
+        }
+        files.extend(open);
+        files
     }
 
     /// The tape this file describes.
@@ -564,6 +603,26 @@ mod tests {
     use super::*;
 
     use super::{block_bytes as block, start_block_data as named};
+
+    /// Each file gathers its own data blocks, in order, and a tape with two
+    /// programs gives two files.
+    #[test]
+    fn each_file_gathers_its_own_data_blocks() {
+        let mut file = program("FIRST", &[0x01, 0x02]);
+        // A second data block for the first program, before its end block.
+        let end = file.len() - 5;
+        let mut extra = vec![FILLER; 4];
+        extra.extend(block(Kind::Data, &[0x03]));
+        file.splice(end..end, extra);
+        file.extend(program("SECOND", &[0x04]));
+
+        let files = parse(&file).expect("well-formed").files();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].program.name, "FIRST");
+        assert_eq!(files[0].data, [0x01, 0x02, 0x03]);
+        assert_eq!(files[1].program.name, "SECOND");
+        assert_eq!(files[1].data, [0x04]);
+    }
 
     /// A short program is one block: the header and the program.
     #[test]
