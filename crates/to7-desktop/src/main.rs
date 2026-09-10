@@ -39,6 +39,14 @@ struct Options {
     #[arg(long, value_name = "IMAGE")]
     cartridge: Option<PathBuf>,
 
+    /// A `.k7` cassette image to put in the reader, for BASIC's `LOAD`.
+    ///
+    /// The tape is rewound and the motor is off until a program asks for it,
+    /// so it can be given at start-up whatever the machine does afterwards.
+    /// Like the ROMs, a `.k7` of real software is not in this repository.
+    #[arg(long, value_name = "IMAGE")]
+    cassette: Option<PathBuf>,
+
     /// The starting scale factor. The window is resizable and refits itself
     /// whatever this is.
     #[arg(long, default_value_t = DEFAULT_SCALE, value_parser = clap::value_parser!(u32).range(1..=16))]
@@ -61,13 +69,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .map(to7_files::Image::load)
         .transpose()?;
+    let cassette = options
+        .cassette
+        .as_deref()
+        .map(to7_files::k7::load)
+        .transpose()?;
+    // A tape has no directory, so the names on it are the only way to know
+    // what to ask for: `CLOAD` takes the next program and `CLOAD"NAME"` hunts
+    // for one. Printing them costs a line and saves guessing.
+    if let Some(k7) = &cassette {
+        for program in k7.programs() {
+            println!("cassette: {}.{}", program.name, program.extension);
+        }
+    }
 
     let event_loop = EventLoop::new()?;
     // `Poll` rather than `Wait`: the machine has somewhere to be every 19.968
     // ms whether or not anything happened, so the loop asks to be called back
     // and `about_to_wait` decides how long to give the host in between.
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut Emulator::new(roms, cartridge, options.scale))?;
+    event_loop.run_app(&mut Emulator::new(roms, cartridge, cassette, options.scale))?;
     Ok(())
 }
 
@@ -75,12 +96,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// One function because the reset key needs to do exactly what the start-up
 /// did; two copies of this is how a reset comes to differ from a cold start.
-fn build(roms: &to7_files::Roms, cartridge: Option<&to7_files::Image>) -> Machine {
-    Machine::with_cartridge(
+fn build(
+    roms: &to7_files::Roms,
+    cartridge: Option<&to7_files::Image>,
+    cassette: Option<&to7_files::K7>,
+) -> Machine {
+    let mut machine = Machine::with_cartridge(
         &roms.monitor,
         &roms.mc6846,
         cartridge.map(to7_files::Image::cartridge),
-    )
+    );
+    // The signal is built here, once, from the parsed blocks; everything
+    // after that — the motor, the head, the demodulation — is the machine's.
+    // A frontend that knew what a pulse was would be a frontend deciding
+    // something about a TO7/70.
+    if let Some(k7) = cassette {
+        machine.insert_cassette(k7.tape());
+    }
+    machine
 }
 
 /// The keys the frontend keeps for itself.
@@ -197,6 +230,11 @@ struct Emulator {
     /// them once it has started.
     roms: to7_files::Roms,
     cartridge: Option<to7_files::Image>,
+    /// The tape, kept for the same reason and rewound by the same key: a
+    /// reset here is a cold start, and a cold start has the cassette at its
+    /// first bit. A real RESET button would leave the tape where it was, and
+    /// this frontend does not pretend to be one — see [`Emulator::reset`].
+    cassette: Option<to7_files::K7>,
     /// Set once the event loop has come up. `winit` will not create a window
     /// before that, and on some platforms may tear one down and ask again.
     window: Option<Arc<Window>>,
@@ -253,11 +291,17 @@ impl std::fmt::Debug for Emulator {
 }
 
 impl Emulator {
-    fn new(roms: to7_files::Roms, cartridge: Option<to7_files::Image>, scale: u32) -> Self {
+    fn new(
+        roms: to7_files::Roms,
+        cartridge: Option<to7_files::Image>,
+        cassette: Option<to7_files::K7>,
+        scale: u32,
+    ) -> Self {
         Self {
-            system: System::new(build(&roms, cartridge.as_ref())),
+            system: System::new(build(&roms, cartridge.as_ref(), cassette.as_ref())),
             roms,
             cartridge,
+            cassette,
             window: None,
             pixels: None,
             scale,
@@ -380,9 +424,15 @@ impl Emulator {
     /// A cold start rather than the TO7/70's own RESET button: what that
     /// button does to RAM has not been measured, and a frontend is not where
     /// that question gets answered. What this does is exactly what starting
-    /// the program does, which is a thing with no doubt in it.
+    /// the program does, which is a thing with no doubt in it — **including
+    /// rewinding the tape**, which a real reset would not do. Same reason:
+    /// this is the program starting over, not a button being modelled.
     fn reset(&mut self) {
-        self.system = System::new(build(&self.roms, self.cartridge.as_ref()));
+        self.system = System::new(build(
+            &self.roms,
+            self.cartridge.as_ref(),
+            self.cassette.as_ref(),
+        ));
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.
         self.aim_the_pen();

@@ -73,6 +73,7 @@ use std::path::Path;
 use m6809::{Bus, Cpu, StepKind, Trap};
 use to7_core::keyboard::{self, Key};
 use to7_core::{Clocked, Machine, System};
+use to7_files::k7;
 
 use crate::boot::{Gtime, MAME_RESET_CHARGE};
 use crate::layout::RAM;
@@ -136,6 +137,13 @@ pub struct Probe {
     /// Whether the run needs the real monitor ROM. Only the FIRQ probe does,
     /// for the indirection above.
     pub needs_monitor: bool,
+    /// Whether the run needs a cassette in the reader.
+    ///
+    /// The tape is [`cassette_image`]'s, on both sides: the runner passes the
+    /// file to MAME with `-cass` and [`run`] hands the same bytes to our
+    /// machine. A probe that measures a tape has to be given the same tape or
+    /// it measures nothing.
+    pub needs_cassette: bool,
 }
 
 /// Three bytes: a status register, then the beam counter's two halves.
@@ -145,6 +153,45 @@ pub struct Probe {
 /// for the polling probe, `CRA` for the interrupt one — and in both its bit 7
 /// is the thing being measured.
 pub const BEAM_BYTES_PER_SAMPLE: usize = 3;
+
+/// One byte: eight consecutive samples of the cassette pin, most significant
+/// first.
+///
+/// The unit of a cassette probe's buffer is a *byte* rather than a sample,
+/// because that is what the program can store: it packs eight readings into
+/// one and there is nothing smaller to compare.
+pub const CASSETTE_BYTES_PER_SAMPLE: usize = 1;
+
+/// How far from one of **MAME's** transitions a cassette sample may disagree
+/// and still count as agreement about where the edge fell rather than about
+/// what the tape says.
+///
+/// Two samples, which is 276 cycles — a quarter of a bit. Two demodulators
+/// looking at the same tape have to put every edge in the same place to
+/// within the resolution each of them has, and neither has much: ours counts
+/// the ideal square wave's transitions in the window analytically, MAME's
+/// counts sign changes in forty resampled points of a wave that was itself
+/// written onto a sample grid, and near the threshold both wobble. What is
+/// **not** tolerated is a level that disagrees anywhere else — a bit read as
+/// the wrong value, or an edge missing altogether.
+///
+/// The guard is drawn around MAME's edges and not around ours, and that is
+/// the whole difference between a tolerance and a blindfold: a single sample
+/// of ours flipped in the middle of a run creates two edges of its own, so a
+/// guard that counted them would excuse the very thing it is looking for.
+///
+/// This is a tolerance and not a declared divergence because it is not a
+/// fixed difference: see [`KNOWN_DIVERGENCES`], every entry of which says
+/// what ours is *minus* MAME's. An edge that may fall two samples either way
+/// is a resolution, and saying so is more honest than pretending to a delta.
+pub const CASSETTE_EDGE_GUARD: usize = 2;
+
+/// How many samples the cassette probe takes to a bit of tape.
+///
+/// Its loop is 138 cycles and a bit is 1111, so this is 8.05 and not 8 —
+/// which is deliberate: a period that divided the bit exactly would put every
+/// sample at the same phase and could sit on an edge for the whole run.
+pub const CASSETTE_SAMPLES_PER_BIT: f64 = 1111.0 / 138.0;
 
 /// Eight bytes: port A read once for each of the eight row selections, in
 /// selection order.
@@ -165,6 +212,8 @@ pub enum Shape {
     Beam,
     /// One eight-row keyboard scan.
     Scan,
+    /// Eight consecutive samples of the cassette pin, packed into one byte.
+    Cassette,
 }
 
 impl Shape {
@@ -174,6 +223,7 @@ impl Shape {
         match self {
             Self::Beam => BEAM_BYTES_PER_SAMPLE,
             Self::Scan => SCAN_BYTES_PER_SAMPLE,
+            Self::Cassette => CASSETTE_BYTES_PER_SAMPLE,
         }
     }
 }
@@ -196,6 +246,7 @@ pub const INIT_EDGES: Probe = Probe {
     ceiling: 200,
     max_cycles: 400_000,
     needs_monitor: false,
+    needs_cassette: false,
 };
 
 /// That the edge reaches the CPU: the wire, `CA1`, `IRQA1`, `FIRQ`, the
@@ -210,6 +261,7 @@ pub const FIRQ_EDGES: Probe = Probe {
     ceiling: 200,
     max_cycles: 400_000,
     needs_monitor: true,
+    needs_cassette: false,
 };
 
 /// The source every keyboard probe runs. They differ only in the key that is
@@ -243,6 +295,7 @@ const fn keyboard_probe(name: &'static str, about: &'static str, hold: Key) -> P
         // instruction, so the first scan is the one that catches it.
         max_cycles: 1_000_000,
         needs_monitor: false,
+        needs_cassette: false,
     }
 }
 
@@ -278,14 +331,39 @@ pub const KEYBOARD_SHIFT: Probe = keyboard_probe(
 /// program rather than one of its four runs.
 pub const KEYBOARD_SCAN: Probe = KEYBOARD_1;
 
+/// What the cassette reader puts on the pin, eight samples to a bit.
+///
+/// The one probe here that needs something plugged in. It starts the motor,
+/// waits out the synchronisation run at the head of the tape, and then
+/// records the demodulated level 256 times — so what it compares against MAME
+/// is not a value but a *shape*: how wide each level is, and where the edges
+/// between them fall.
+pub const CASSETTE_BITS: Probe = Probe {
+    name: "cassette-bits",
+    about: "starts the motor and samples the demodulated cassette pin eight times a bit",
+    source: include_str!("../probes/cassette-bits.asm"),
+    samples: 32,
+    shape: Shape::Cassette,
+    hold: None,
+    // The synchronisation run is a thousand bits — 1.11 s of tape, and
+    // therefore of machine time — before the first edge the program is
+    // waiting for. `gtime` runs about 2 560 cycles to the unit, so this is
+    // roughly twice what the run needs.
+    ceiling: 2_000,
+    max_cycles: 3_000_000,
+    needs_monitor: false,
+    needs_cassette: true,
+};
+
 /// Every probe there is.
-pub const PROBES: [Probe; 6] = [
+pub const PROBES: [Probe; 7] = [
     INIT_EDGES,
     FIRQ_EDGES,
     KEYBOARD_1,
     KEYBOARD_E,
     KEYBOARD_N,
     KEYBOARD_SHIFT,
+    CASSETTE_BITS,
 ];
 
 /// The probe `name` denotes.
@@ -351,6 +429,46 @@ fn symbol(assembled: &asm6809::Assembled, name: &str) -> u16 {
 }
 
 // ============================================== driving MAME
+
+/// The tape the cassette probe measures.
+///
+/// A whole little program, built from the block format rather than typed out:
+/// a start block naming it, one block of data and an end block, each preceded
+/// by two `$FF` filler bytes. Nothing about the payload matters — the probe
+/// measures the *signal*, not what is on it — but the shape does, twice over.
+///
+/// MAME's loader sniffs the head of the file for `$FF $01 $3C $00` before it
+/// will call the thing a TO cassette, which is why the first block is a start
+/// block with filler in front of it. And the filler is short on purpose: the
+/// loader re-emits exactly the filler bytes it skipped, so two of them put
+/// the first real block within reach of the 256 samples the probe takes.
+///
+/// The image is written beside the probe's other artefacts and handed to
+/// MAME with `-cass`; our side gets the same bytes through [`run`]. Nothing
+/// here is committed: a synthetic tape is built, a real one would be
+/// somebody's copyright.
+#[must_use]
+pub fn cassette_image() -> Vec<u8> {
+    let mut image = Vec::new();
+    for (kind, data) in [
+        (
+            k7::Kind::Start,
+            k7::start_block_data("PROBE", "BAS", 0x00, 0xFF),
+        ),
+        (k7::Kind::Data, vec![0x55, 0xAA, 0x0F, 0xF0]),
+        (k7::Kind::End, Vec::new()),
+    ] {
+        image.extend([k7::FILLER; 2]);
+        image.extend(k7::block_bytes(kind, &data));
+    }
+    image
+}
+
+/// Where the cassette probe's image goes.
+#[must_use]
+pub fn image_name(probe: &Probe) -> String {
+    format!("{}.k7", probe.name)
+}
 
 /// The dump MAME leaves for a probe.
 #[must_use]
@@ -468,6 +586,11 @@ pub fn runner(probe: &Probe, script: &str, dir: &str) -> String {
     } else {
         (" -nothrottle", "none")
     };
+    let cassette = if probe.needs_cassette {
+        format!(" -cass {dir}/{}", image_name(probe))
+    } else {
+        String::new()
+    };
     let hold = probe.hold.map_or_else(String::new, |key| {
         format!(
             "echo \"click the MAME machine window -- the one with the screen in it, \
@@ -493,7 +616,7 @@ pub fn runner(probe: &Probe, script: &str, dir: &str) -> String {
          cd \"$MAME_HOME\"\n\
          rm -f {dir}/{dump} {dir}/{trace}\n\
          {hold}\
-         \"$MAME\" to770 -window -debug -video {video} -sound none{speed} \\\n\
+         \"$MAME\" to770 -window -debug -video {video} -sound none{speed}{cassette} \\\n\
              -debugscript {script}\n\
          for f in {dump} {trace}; do\n\
              test -s {dir}/\"$f\" || {{ echo \"no {dir}/$f -- the probe never \
@@ -685,6 +808,12 @@ pub fn run_pressing_at(
     }
     for addr in buffer.clone() {
         machine.write(addr, FILL);
+    }
+    if probe.needs_cassette {
+        // The same bytes MAME is given on its command line, through the same
+        // parser: a probe whose two sides carried different tapes would
+        // compare nothing, and would not say so.
+        machine.insert_cassette(k7::parse(&cassette_image())?.tape());
     }
     assembled.load(&mut machine);
 
@@ -988,6 +1117,37 @@ pub fn expected_known(probe: &Probe) -> usize {
     divergences_of(probe).len() * probe.samples
 }
 
+/// What a cassette run recorded, as the levels it is: the samples in order,
+/// and then the runs of equal level with their widths.
+///
+/// The widths are the measurement. A bit of tape lasts eight samples of this
+/// probe, so a run of eight is one bit, sixteen is two, and anything that is
+/// not a multiple of eight is an edge landing between two samples — which is
+/// expected, and is why the widths are printed rather than asserted on.
+#[must_use]
+pub fn cassette_report(buffer: &[u8], whose: &str) -> String {
+    let levels = cassette_levels(buffer);
+    let mut s = format!("  {whose} pin, eight samples to a bit of tape:\n");
+    for (i, chunk) in levels.chunks(64).enumerate() {
+        let line: String = chunk.iter().map(|&b| if b { '1' } else { '0' }).collect();
+        let _ = writeln!(s, "  {:>4}  {line}", i * 64);
+    }
+
+    let mut runs: Vec<(bool, usize)> = Vec::new();
+    for &level in &levels {
+        match runs.last_mut() {
+            Some((last, n)) if *last == level => *n += 1,
+            _ => runs.push((level, 1)),
+        }
+    }
+    let widths: Vec<String> = runs
+        .iter()
+        .map(|(level, n)| format!("{}x{n}", u8::from(*level)))
+        .collect();
+    let _ = writeln!(s, "  runs: {}", widths.join(" "));
+    s
+}
+
 /// Ours against MAME's, byte for byte.
 #[derive(Debug)]
 pub struct Comparison {
@@ -1002,6 +1162,17 @@ pub struct Comparison {
     /// difference here is the instruction-boundary catch-up in
     /// `to7_core::clock`, not a misplaced edge: eight counts is one cycle.
     pub count_drift: Vec<(usize, u16, u16)>,
+    /// Cassette probes only: samples that differ and lie within
+    /// [`CASSETTE_EDGE_GUARD`] of a transition in either trace.
+    ///
+    /// These are disagreements about **where an edge falls**, not about what
+    /// the tape says. They are counted rather than ignored: a number that
+    /// grew, or that appeared away from the transitions, would be a different
+    /// thing entirely.
+    pub edge_local: usize,
+    /// Cassette probes only: how many samples were compared, which is eight
+    /// times [`Comparison::bytes`].
+    pub sample_count: usize,
 }
 
 impl Comparison {
@@ -1039,12 +1210,17 @@ pub fn compare(probe: &Probe, ours: &[u8], theirs: &[u8]) -> Comparison {
     // The beam counter is what drifts; a scan has no counter in it, so the
     // list stays empty rather than decoding eight row bytes as three.
     if probe.shape != Shape::Beam {
+        if probe.shape == Shape::Cassette {
+            return compare_cassette(bytes, &ours[..bytes], &theirs[..bytes]);
+        }
         return Comparison {
             bytes,
             differing,
             known,
             first,
             count_drift: Vec::new(),
+            edge_local: 0,
+            sample_count: 0,
         };
     }
 
@@ -1063,6 +1239,63 @@ pub fn compare(probe: &Probe, ours: &[u8], theirs: &[u8]) -> Comparison {
         known,
         first,
         count_drift,
+        edge_local: 0,
+        sample_count: 0,
+    }
+}
+
+/// Unpacks a cassette buffer into one boolean a sample, most significant bit
+/// first, which is the order the program packed them in.
+#[must_use]
+pub fn cassette_levels(buffer: &[u8]) -> Vec<bool> {
+    buffer
+        .iter()
+        .flat_map(|&byte| (0..8).rev().map(move |bit| (byte >> bit) & 1 != 0))
+        .collect()
+}
+
+/// Ours against MAME's, sample by sample rather than byte by byte.
+///
+/// A cassette probe's buffer is not a set of readings that must match
+/// individually — it is one *shape*, and a byte of it straddles eight samples
+/// so that a single misplaced edge spoils two bytes and reads as a 6%
+/// disagreement when it is a one-sample one. So the unit here is the sample,
+/// and the verdict separates the two things a difference can mean: a level
+/// read differently away from any transition, which is a real disagreement
+/// about the tape, and a level read differently right at one, which is the
+/// two demodulators' resolution. See [`CASSETTE_EDGE_GUARD`].
+fn compare_cassette(bytes: usize, ours: &[u8], theirs: &[u8]) -> Comparison {
+    let (mine, yours) = (cassette_levels(ours), cassette_levels(theirs));
+    let n = mine.len().min(yours.len());
+
+    // Every sample within the guard of one of MAME's transitions. Ours are
+    // deliberately not consulted: see [`CASSETTE_EDGE_GUARD`].
+    let mut near_edge = vec![false; n];
+    for i in 1..n {
+        if yours[i] != yours[i - 1] {
+            let from = i.saturating_sub(CASSETTE_EDGE_GUARD);
+            let to = (i + CASSETTE_EDGE_GUARD).min(n);
+            near_edge[from..to].iter_mut().for_each(|m| *m = true);
+        }
+    }
+
+    let differing: Vec<usize> = (0..n)
+        .filter(|&i| mine[i] != yours[i] && !near_edge[i])
+        .collect();
+    let edge_local = (0..n)
+        .filter(|&i| mine[i] != yours[i] && near_edge[i])
+        .count();
+
+    Comparison {
+        bytes,
+        differing: differing.len(),
+        known: 0,
+        first: differing
+            .first()
+            .map(|&i| (i, u8::from(mine[i]), u8::from(yours[i]))),
+        count_drift: Vec::new(),
+        edge_local,
+        sample_count: n,
     }
 }
 
@@ -1096,6 +1329,14 @@ pub fn report(probe: &Probe, ran: &Ran) -> String {
 
     if probe.shape == Shape::Scan {
         scan_tail(probe, ran, &mut s);
+        return s;
+    }
+    if probe.shape == Shape::Cassette {
+        s.push_str(&cassette_report(&ran.buffer, "our"));
+        let _ = writeln!(
+            s,
+            "  {CASSETTE_SAMPLES_PER_BIT:.2} samples to a bit, so a bit of tape is a run of eight"
+        );
         return s;
     }
 

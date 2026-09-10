@@ -1,7 +1,7 @@
 # to7-desktop
 
 A TO7/70 in a window. A keyboard, a screen, the mouse as the light pen, and the
-machine running at its own speed — no sound, no joysticks, no cassette.
+machine running at its own speed — no sound and no joysticks.
 
 ## Running it
 
@@ -14,10 +14,24 @@ cargo run --release -p to7-desktop -- roms/to770.zip --cartridge roms/basic.m7
 
 The cartridge is optional; without one the machine boots to the monitor.
 
+A `.k7` cassette goes in with `--cassette`, and the names it holds are printed
+before the window opens:
+
+```sh
+cargo run --release -p to7-desktop -- roms/to770.zip \
+    --cartridge roms/basic.m7 --cassette ~/tapes/something.k7
+```
+
+Then `LOAD` at BASIC's prompt — **not** `CLOAD`, which BASIC 1.0 does not
+have. The tape is rewound and its motor is off until a program asks for it, so
+it can be given at start-up whatever happens afterwards; `Escape` rewinds it,
+because a reset here is a cold start. See `docs/cassette.md`.
+
 | option | what it does |
 |---|---|
 | `<ROMSET>` | the MAME romset zip, positional and required |
 | `--cartridge <IMAGE>` | a `.m7` image for the slot |
+| `--cassette <IMAGE>` | a `.k7` image for the tape reader |
 | `--scale <N>` | the starting scale factor, 1 to 16, default 4 |
 
 ## Where the ROMs go
@@ -30,7 +44,9 @@ MAME's own names — `to770.i29`, the monitor, and `tha010_ef6846p.i33`, the
 MC6846's internal ROM. The archive can be used exactly as it comes; nothing
 needs unpacking.
 
-A cartridge image is a raw Memo7 dump, bank *n* at offset *n* x 16 KB.
+A cartridge image is a raw Memo7 dump, bank *n* at offset *n* x 16 KB. A
+cassette image is a `.k7`, which is just as copyrighted and goes in the same
+place.
 
 ## The keys
 
@@ -78,7 +94,7 @@ The frontend keeps one key for itself and puts everything else behind the
 
 | key | what it does |
 |---|---|
-| `Escape` | reset — builds the machine again from the same ROMs and cartridge |
+| `Escape` | reset — builds the machine again from the same ROMs, cartridge and tape, with the tape rewound |
 | `Cmd`+`F` | borderless fullscreen, on and off |
 | `Cmd`+`S` | screenshot, written as `to7-<seconds>.png` in the working directory |
 

@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 669 tests today, all must pass
+cargo test --all                              # 720 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -70,6 +70,16 @@ the tool reads the file. Same rule as the ROMs, same reason — the image is not
 redistributable, so a machine that could only be built from a path could not be
 tested. The synthetic multi-bank images in `crates/to7-core/tests/cartridge.rs`
 are what the slot is actually tested against.
+
+**`to7-core` takes its cassette as a `Tape`, not as a file and not as
+blocks.** Same rule as the ROMs and the cartridge, with one more line drawn:
+`to7-files::k7` parses the `.k7` and builds the tape, `to7-core::cassette`
+turns it into a timed signal, and neither knows the other's subject — the
+machine has never heard of a block, and the parser has never heard of a
+microsecond. **Do not inject decoded bytes past the ROM's demodulation
+routine**, even as a "fast load": that routine running for real is the point.
+`docs/cassette.md` is the whole design, including the checksum rule, which is
+BASIC 1.0's and not MAME's — MAME never checks one on a TO7.
 
 **A score belongs to a configuration.** A cartridge boot is a different
 program, so the empty slot's numbers and BASIC's are separate records in

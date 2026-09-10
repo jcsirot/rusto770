@@ -26,7 +26,8 @@ use std::path::{Path, PathBuf};
 
 use to7_files::romset::{self, Roms};
 use to7_tools::probe::{
-    self, FIRQ_EDGES, INIT_EDGES, KEYBOARD_1, KEYBOARD_E, KEYBOARD_N, KEYBOARD_SHIFT, Probe,
+    self, CASSETTE_BITS, FIRQ_EDGES, INIT_EDGES, KEYBOARD_1, KEYBOARD_E, KEYBOARD_N,
+    KEYBOARD_SHIFT, Probe,
 };
 
 /// The repository root, from this crate's manifest.
@@ -326,6 +327,116 @@ fn the_real_monitor_jumps_through_the_ram_vector() {
 }
 
 // ============================================== against MAME
+
+// ============================================== the cassette probe
+
+/// The runs of equal level a buffer holds, as (level, width) pairs.
+fn runs(buffer: &[u8]) -> Vec<(bool, usize)> {
+    let mut runs: Vec<(bool, usize)> = Vec::new();
+    for level in probe::cassette_levels(buffer) {
+        match runs.last_mut() {
+            Some((last, n)) if *last == level => *n += 1,
+            _ => runs.push((level, 1)),
+        }
+    }
+    runs
+}
+
+/// A buffer of `n` samples built from runs, for the comparison tests.
+fn packed(levels: &[bool]) -> Vec<u8> {
+    levels
+        .chunks(8)
+        .map(|c| {
+            c.iter()
+                .enumerate()
+                .fold(0u8, |b, (i, &l)| b | (u8::from(l) << (7 - i)))
+        })
+        .collect()
+}
+
+/// The instrument, before anything is asked of MAME: the probe starts the
+/// motor, waits out the synchronisation run and comes back with the framing
+/// of the tape's first bytes.
+///
+/// What it must show is the shape of a byte on tape — a start bit low, then
+/// ten high, then the next start bit — sampled eight times a bit. So the
+/// long runs have to be multiples of eight, give or take the sample that
+/// lands on an edge. A probe that recorded a flat line, or noise, fails here
+/// rather than in a comparison.
+#[test]
+fn the_cassette_probe_records_the_framing_of_the_tape() {
+    let ran = run(&CASSETTE_BITS, &blank());
+    let runs = runs(&ran.buffer);
+
+    assert!(
+        runs.len() >= 6,
+        "a flat line is not a tape:\n{}",
+        probe::report(&CASSETTE_BITS, &ran)
+    );
+    // The wide runs are whole bits: a start bit is one bit low, and the eight
+    // data bits and two stop bits of an $FF filler byte are eleven high in a
+    // row.
+    //
+    // Three samples of slack, not one, and the reason is worth knowing. The
+    // demodulation window looks *forward* over slightly more than a bit, so
+    // it goes high before the high bit it is reading begins and comes down
+    // before the low one does — the two edges do not move by the same amount,
+    // and the effect is that high runs come back a couple of samples long and
+    // low runs a couple short. MAME's trace shows the same lopsided widths,
+    // which is the point: what has to be a whole number of bits is the tape,
+    // not the demodulator's opinion of it.
+    // The samples around the edge the program was waiting for are the
+    // demodulator's own wobble at its threshold — the one place a sample is
+    // taken right where the decision is being made. The measurement starts at
+    // the first whole bit after it.
+    let first_whole = runs.iter().position(|(_, n)| *n >= 8).unwrap_or(runs.len());
+    for (level, width) in runs.iter().skip(first_whole).filter(|(_, n)| *n > 4) {
+        // In cycles, so that nothing here is a float: a sample is 138 cycles
+        // of the probe's loop and a bit of tape is 1111.
+        let cycles = width * 138;
+        let bits = (cycles + 1111 / 2) / 1111;
+        assert!(
+            cycles.abs_diff(bits * 1111) <= 3 * 138,
+            "a run of {width} samples at level {level} is {bits} bits and not a whole number \
+             of them:\n{}",
+            probe::report(&CASSETTE_BITS, &ran)
+        );
+    }
+}
+
+/// The verdict a cassette comparison reaches, on two traces made up for the
+/// purpose.
+///
+/// The tolerance is the point: an edge one sample out is two demodulators
+/// disagreeing about where it fell, and a level wrong in the middle of a run
+/// is a disagreement about the tape. The first must pass and the second must
+/// fail, or the comparison says nothing.
+#[test]
+fn a_cassette_comparison_forgives_a_shifted_edge_and_not_a_wrong_level() {
+    let mut ours = vec![false; 64];
+    ours[16..48].iter_mut().for_each(|l| *l = true);
+
+    // The same trace with both edges a sample later.
+    let mut shifted = vec![false; 64];
+    shifted[17..49].iter_mut().for_each(|l| *l = true);
+    let c = probe::compare(&CASSETTE_BITS, &packed(&ours), &packed(&shifted));
+    assert!(c.agrees(), "an edge a sample out is not a disagreement");
+    assert_eq!(c.edge_local, 2, "one sample at each of the two edges");
+
+    // And ours with one sample flipped in the middle of MAME's run. The flip
+    // makes two edges of its own, which is exactly why the guard is drawn
+    // around MAME's transitions and not around both: a guard that counted
+    // ours would excuse the very thing it is looking for.
+    let mut flipped = ours.clone();
+    flipped[32] = false;
+    let c = probe::compare(&CASSETTE_BITS, &packed(&flipped), &packed(&ours));
+    assert!(
+        !c.agrees(),
+        "a level wrong away from an edge is a disagreement"
+    );
+    assert_eq!(c.differing, 1);
+    assert_eq!(c.first, Some((32, 0, 1)));
+}
 
 /// Every byte our machine recorded equals every byte MAME's did, bar the
 /// differences that have been looked at and declared.
