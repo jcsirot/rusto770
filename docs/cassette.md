@@ -445,5 +445,7 @@ monitor's demodulation routine and BASIC's block reader.
 | `crates/to7-desktop/src/main.rs` | the `--cassette` option |
 | `crates/to7-tools/src/wav.rs` | decoding a `.wav` recording into a `.k7` (`wav-to-k7`) |
 | `crates/to7-core/tests/cassette.rs` | the wiring, driven through the register addresses |
-| `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading a tokenised program off a synthetic tape |
+| `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading synthetic tapes and a tape BASIC saved |
+| `crates/to7-files/tests/fixtures/` | two programs written by BASIC's `SAVE`, as `.k7`, with their `.bas` source |
+| `crates/to7-files/tests/fixtures.rs` | the fixtures against the format and the block builders |
 | `crates/to7-tools/probes/cassette-bits.asm` | a program that samples the input pin eight times per bit |

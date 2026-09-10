@@ -159,7 +159,7 @@ impl Session {
 /// wants and a held key needs no timing — the same trick `to7-tools`' video
 /// captures use. It types itself a few times before it is let go, so the
 /// first thing typed here is an `Enter` to clear the line.
-fn at_the_prompt(program: &[u8]) -> Option<Session> {
+fn at_the_prompt(tape: to7_core::Tape) -> Option<Session> {
     let romset = root().join("roms/to770.zip");
     let cartridge = root().join("roms/basic.m7");
     if !romset.exists() || !cartridge.exists() {
@@ -176,7 +176,7 @@ fn at_the_prompt(program: &[u8]) -> Option<Session> {
 
     let mut machine = Machine::with_cartridge(&roms.monitor, &roms.mc6846, Some(cartridge));
     machine.set_key(Key::D1, true);
-    machine.insert_cassette(tape(program));
+    machine.insert_cassette(tape);
 
     let mut session = Session {
         system: System::new(machine),
@@ -193,7 +193,7 @@ fn at_the_prompt(program: &[u8]) -> Option<Session> {
 #[test]
 fn basic_loads_a_program_from_a_tape_we_built() {
     let program = program();
-    let Some(mut session) = at_the_prompt(&program) else {
+    let Some(mut session) = at_the_prompt(tape(&program)) else {
         return;
     };
 
@@ -239,7 +239,7 @@ fn basic_loads_a_program_that_spans_several_blocks() {
         k7::basic_program_blocks(&program).len() >= 3,
         "the test program is meant to need three blocks"
     );
-    let Some(mut session) = at_the_prompt(&program) else {
+    let Some(mut session) = at_the_prompt(tape(&program)) else {
         return;
     };
     session.type_keys(&[Key::L, Key::O, Key::A, Key::D, Key::Enter]);
@@ -251,6 +251,42 @@ fn basic_loads_a_program_that_spans_several_blocks() {
     assert_eq!(
         loaded, program,
         "the program in memory is not the one on the tape"
+    );
+    assert!(
+        session.system.bus().cassette().is_some_and(|c| !c.motor()),
+        "the loader never finished: the motor is still running"
+    );
+}
+
+/// A program BASIC itself saved — recorded, decoded, and committed as a
+/// fixture — loads on our machine into exactly the bytes it carries.
+///
+/// The synthetic tapes above prove the reader against the format as it is
+/// understood; this one proves it against the machine's own writer.
+#[test]
+fn basic_loads_a_program_that_basic_saved() {
+    let path = root().join("crates/to7-files/tests/fixtures/essai.k7");
+    let k7 = k7::load(&path).unwrap_or_else(|e| panic!("{e}"));
+    let stream: Vec<u8> = k7
+        .blocks
+        .iter()
+        .filter(|b| b.kind == k7::Kind::Data)
+        .flat_map(|b| b.data.iter().copied())
+        .collect();
+    let program = stream[3..].to_vec();
+
+    let Some(mut session) = at_the_prompt(k7.tape()) else {
+        return;
+    };
+    session.type_keys(&[Key::L, Key::O, Key::A, Key::D, Key::Enter]);
+    session.run(60_000_000);
+
+    let loaded: Vec<u8> = (0..program.len())
+        .map(|i| session.peek(PROGRAM_START + i as u16))
+        .collect();
+    assert_eq!(
+        loaded, program,
+        "the program in memory is not the one BASIC saved"
     );
     assert!(
         session.system.bus().cassette().is_some_and(|c| !c.motor()),
