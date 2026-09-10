@@ -352,6 +352,42 @@ impl fmt::Display for K7Error {
 
 impl std::error::Error for K7Error {}
 
+/// One block's bytes, checksum and all.
+///
+/// The inverse of what [`parse`] checks, and it exists so that a synthetic
+/// image — the only kind this repository may hold — is built from the format
+/// rather than typed out in hex. The checksum arithmetic is written here once
+/// and read back there once, in opposite directions.
+#[must_use]
+pub fn block_bytes(kind: Kind, data: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(data.len() + 5);
+    bytes.extend_from_slice(&MARKER);
+    bytes.push(kind.byte());
+    bytes.push(data.len() as u8);
+    bytes.extend_from_slice(data);
+    bytes.push(
+        data.iter()
+            .fold(kind.byte().wrapping_add(data.len() as u8), |sum, &b| {
+                sum.wrapping_add(b)
+            }),
+    );
+    bytes
+}
+
+/// A start block's data: the name and extension padded to their field widths,
+/// then the type and the mode.
+///
+/// A name longer than its field is cut to it, because that is what the tape
+/// does — there is nowhere for the ninth character to go.
+#[must_use]
+pub fn start_block_data(name: &str, extension: &str, file_type: u8, mode: u8) -> Vec<u8> {
+    let mut data = format!("{name:<NAME_LEN$.NAME_LEN$}{extension:<EXTENSION_LEN$.EXTENSION_LEN$}")
+        .into_bytes();
+    data.push(file_type);
+    data.push(mode);
+    data
+}
+
 /// Whether `bytes` opens with something that claims to be a block.
 ///
 /// Only used to decide where a file stops: after the last end block, bytes
@@ -472,28 +508,7 @@ pub fn load(path: &std::path::Path) -> Result<K7, Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
 
-    /// Builds a well-formed block, checksum and all — the same arithmetic the
-    /// parser checks, written the other way round so that a test file is a
-    /// file a real machine would accept.
-    fn block(kind: Kind, data: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![MARKER[0], MARKER[1], kind.byte(), data.len() as u8];
-        bytes.extend_from_slice(data);
-        let sum = data
-            .iter()
-            .fold(kind.byte().wrapping_add(data.len() as u8), |sum, &b| {
-                sum.wrapping_add(b)
-            });
-        bytes.push(sum);
-        bytes
-    }
-
-    /// A start block's data: the name, the extension, the type and the mode.
-    fn named(name: &str, extension: &str, file_type: u8, mode: u8) -> Vec<u8> {
-        let mut data = format!("{name:<8.8}{extension:<3.3}").into_bytes();
-        data.push(file_type);
-        data.push(mode);
-        data
-    }
+    use super::{block_bytes as block, start_block_data as named};
 
     /// One whole program: its start block, one block of data, and its end.
     fn program(name: &str, payload: &[u8]) -> Vec<u8> {

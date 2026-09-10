@@ -1077,6 +1077,14 @@ fn probe_script(out_dir: &Path, name: Option<&str>) -> Result<(), Box<dyn std::e
     let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
 
     for p in chosen(name)? {
+        // The tape goes beside the scripts, and it is written rather than
+        // committed: a synthetic image is built from the block format every
+        // time, and a real one would be somebody's copyright.
+        if p.needs_cassette {
+            let image = out_dir.join(probe::image_name(&p));
+            std::fs::write(&image, probe::cassette_image())?;
+            println!("{}: wrote {}", p.name, image.display());
+        }
         let script_file = format!("{dir}/probe-{}.dbg", p.name);
         write(Path::new(&script_file), &probe::debugscript(&p, dir)?)?;
         let runner = out_dir.join(format!("run-probe-{}.sh", p.name));
@@ -1125,6 +1133,30 @@ fn run_probes(
                     ran.cycles,
                     ran.cycles as i64 - capture.cycle as i64
                 );
+                if p.shape == probe::Shape::Cassette {
+                    print!("{}", probe::cassette_report(&capture.buffer, "MAME's"));
+                    if c.agrees() {
+                        println!(
+                            "  all {} samples agree with MAME's away from a transition",
+                            c.sample_count
+                        );
+                        println!(
+                            "  {} differ within one sample of a transition, which is where two \
+                             demodulators are allowed to disagree",
+                            c.edge_local
+                        );
+                    } else {
+                        disagreed = true;
+                        println!(
+                            "  {} of {} samples differ from MAME's away from any transition",
+                            c.differing, c.sample_count
+                        );
+                        if let Some((at, ours, theirs)) = c.first {
+                            println!("  first at sample {at}: ours {ours}, MAME's {theirs}");
+                        }
+                    }
+                    continue;
+                }
                 if c.agrees() {
                     if c.known == 0 {
                         println!("  all {} bytes identical to MAME's", c.bytes);
