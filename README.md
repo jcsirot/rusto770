@@ -348,6 +348,11 @@ byte for byte where BASIC keeps it — `LIST` shows it and `RUN` runs it. The
 layout of a saved program was read off a real `SAVE`, recorded as audio and
 turned back into a `.k7` by `to7-tools wav-to-k7`.
 
+**And a tape can be read as text.** `to7-tools k7-to-bas` lists the BASIC
+programs on a `.k7` into `.bas` files, by the rules of BASIC 1.0's own `LIST`
+routine; the two recorded programs list back into the text they were typed
+from, byte for byte. Protected and ASCII-saved programs are refused.
+
 ![LOAD reading a tape we built](docs/to770-cassette-load.png)
 
 Two things about that picture are worth naming. The command is **`LOAD`, not
@@ -387,6 +392,7 @@ Still absent, and deliberately: sound, the extension I/O, and writing to tape.
 | Keyboard | ✅ the 8 x 8 matrix; four keys measured against MAME, the rest transcribed and marked so |
 | Light pen | ✅ four pulses a frame on `CB1` → `FIRQ`, the counter it takes over, the button on the MC6846's port; **transcribed from MAME, not compared against it** |
 | Cassette | ✅ `.k7` in, the signal rebuilt and demodulated as MAME does, the motor on `CA2`; **256 of 256 samples agree with MAME away from a transition**, and BASIC's `LOAD` reads a tape we built. Read-only: no `SAVE` to tape |
+| Cassette tools | ✅ `wav-to-k7`: an audio recording into a `.k7`; `k7-to-bas`: tokenised BASIC programs into `.bas` text |
 | Sound | ⬜ |
 | Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, `--cassette`, reset, fullscreen, screenshot; no sound |
 
