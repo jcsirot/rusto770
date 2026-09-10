@@ -43,19 +43,43 @@ const PROGRAM_START: u16 = 0x65F5;
 /// BASIC 1.0's token for `PRINT`, as the recording of `SAVE` carries it.
 const PRINT: u8 = 0xAB;
 
-/// `10 PRINT "HI"`, tokenised and laid out at [`PROGRAM_START`]: the link to
-/// the next line, the line number, the tokens, the line's zero, and the two
-/// zeros that end a program.
+/// BASIC 1.0's token for `REM`.
+const REM: u8 = 0x8C;
+
+/// A tokenised program laid out at [`PROGRAM_START`]: each line the link to
+/// the next, its number and its tokens, then a zero; two more zeros end the
+/// program.
 ///
-/// The link is an absolute address, which is why the program has to be laid
+/// The links are absolute addresses, which is why the program has to be laid
 /// out for the place `LOAD` puts it.
-fn program() -> Vec<u8> {
-    let mut line = vec![0x00, 0x0A, PRINT, b' ', b'"', b'H', b'I', b'"', 0x00];
-    let next = PROGRAM_START + 2 + line.len() as u16;
-    let mut program = next.to_be_bytes().to_vec();
-    program.append(&mut line);
+fn tokenised(lines: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut program = Vec::new();
+    for (number, tokens) in lines {
+        let next = PROGRAM_START + (program.len() + 2 + 2 + tokens.len() + 1) as u16;
+        program.extend(next.to_be_bytes());
+        program.extend(number.to_be_bytes());
+        program.extend(tokens);
+        program.push(0x00);
+    }
     program.extend([0x00, 0x00]);
     program
+}
+
+/// `10 PRINT "HI"`, which fits in one block.
+fn program() -> Vec<u8> {
+    tokenised(&[(10, vec![PRINT, b' ', b'"', b'H', b'I', b'"'])])
+}
+
+/// Twelve `REM` lines of forty characters: about 560 bytes, three blocks.
+fn long_program() -> Vec<u8> {
+    let lines: Vec<(u16, Vec<u8>)> = (1..=12u16)
+        .map(|n| {
+            let mut tokens = vec![REM, b' '];
+            tokens.extend(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 ".iter().copied());
+            (n * 10, tokens)
+        })
+        .collect();
+    tokenised(&lines)
 }
 
 /// How long a key is held, and how long the machine runs after it comes back
@@ -79,15 +103,18 @@ fn root() -> PathBuf {
 /// `$FF` bytes* before it will look for the `$01 $3C` marker, restarting its
 /// count at every byte that is not one. A tape with four never synchronises.
 fn tape(program: &[u8]) -> to7_core::Tape {
+    let mut blocks = vec![(
+        k7::Kind::Start,
+        k7::start_block_data("HI", "BAS", 0x00, 0x00),
+    )];
+    blocks.extend(
+        k7::basic_program_blocks(program)
+            .into_iter()
+            .map(|data| (k7::Kind::Data, data)),
+    );
+    blocks.push((k7::Kind::End, Vec::new()));
     let mut file = Vec::new();
-    for (kind, data) in [
-        (
-            k7::Kind::Start,
-            k7::start_block_data("HI", "BAS", 0x00, 0x00),
-        ),
-        (k7::Kind::Data, k7::basic_program_data(program)),
-        (k7::Kind::End, Vec::new()),
-    ] {
+    for (kind, data) in blocks {
         file.extend([k7::FILLER; 10]);
         file.extend(k7::block_bytes(kind, &data));
     }
@@ -189,6 +216,34 @@ fn basic_loads_a_program_from_a_tape_we_built() {
     // about five. Forty million cycles is long enough for the loader to
     // finish and stop the motor, and short enough to notice that it has not.
     session.run(40_000_000);
+
+    let loaded: Vec<u8> = (0..program.len())
+        .map(|i| session.peek(PROGRAM_START + i as u16))
+        .collect();
+    assert_eq!(
+        loaded, program,
+        "the program in memory is not the one on the tape"
+    );
+    assert!(
+        session.system.bus().cassette().is_some_and(|c| !c.motor()),
+        "the loader never finished: the motor is still running"
+    );
+}
+
+/// The same with a program long enough to need three data blocks: the
+/// header in the first, the rest of the stream continuing across the others.
+#[test]
+fn basic_loads_a_program_that_spans_several_blocks() {
+    let program = long_program();
+    assert!(
+        k7::basic_program_blocks(&program).len() >= 3,
+        "the test program is meant to need three blocks"
+    );
+    let Some(mut session) = at_the_prompt(&program) else {
+        return;
+    };
+    session.type_keys(&[Key::L, Key::O, Key::A, Key::D, Key::Enter]);
+    session.run(60_000_000);
 
     let loaded: Vec<u8> = (0..program.len())
         .map(|i| session.peek(PROGRAM_START + i as u16))

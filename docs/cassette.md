@@ -230,8 +230,8 @@ compare names.
 
 ### A tokenised BASIC program
 
-`SAVE"NAME"` writes a program in the form BASIC holds it in memory. After the
-start block, the data carries a three-byte header and the program itself:
+`SAVE"NAME"` writes a program in the form BASIC holds it in memory. The
+program goes on tape as one stream:
 
 | offset | size | field |
 |---|---|---|
@@ -239,22 +239,72 @@ start block, the data carries a three-byte header and the program itself:
 | 1 | 2 | length of the program in bytes, most significant byte first |
 | 3 | length | the tokenised program |
 
+The stream is cut into data blocks of 255 bytes, the last one shorter. Only
+the first block carries the header; each following block continues the
+stream where the previous one stopped. A 23-byte program is one data block of
+26 bytes; a 390-byte program is a block of 255 (the header and 252 bytes of
+program) followed by a block of 138.
+
 `LOAD` copies the program verbatim to where BASIC 1.0 keeps its program,
-**`$65F5`** (the start pointer at `$611C`). Each line of a tokenised program
-is:
+**`$65F5`** (the start pointer at `$611C`).
+
+### Lines
+
+Each line of a tokenised program is:
 
 | size | field |
 |---|---|
 | 2 | absolute address of the next line, most significant byte first |
 | 2 | line number, most significant byte first |
-| n | the line, keywords replaced by one-byte tokens (`PRINT` is `$AB`) |
+| n | the text of the line, tokenised |
 | 1 | `$00` |
 
-and the program ends with two more `$00` bytes. Because the links are
-absolute, a program on tape is laid out for `$65F5`.
+and the program ends with two more `$00` bytes, where the next line's link
+would be. Because the links are absolute, a program on tape is laid out for
+`$65F5`.
 
-For example, `10 PRINT "HELLO, WORLD"` as written by `SAVE`, one data block
-of 26 bytes:
+### Tokens
+
+Keywords are replaced by tokens; everything else — variable names, numbers,
+punctuation and spaces — is stored as typed, in ASCII.
+
+* **Statements and operators** take one byte, `$80` onwards, in the order of
+  BASIC's first keyword table (at offset `$0092` of the cartridge).
+* **Functions** take two bytes, `$FF` then `$80` onwards, in the order of the
+  second table (at offset `$01CF`).
+* **`GOTO` and `GOSUB` are two tokens each**: the table has `GO`, `TO` and
+  `SUB`, so `GOTO` is `$87 $BB` and `GOSUB` is `$87 $BC`.
+* **`ELSE` is stored with a colon in front of it**: `ELSE` typed after a
+  statement becomes `: $8F`. `LIST` does not show the colon.
+* Nothing is tokenised after `REM`, after `DATA`, or between double quotes.
+
+Statements and operators:
+
+| | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | A | B | C | D | E | F |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `$8x` | END | FOR | NEXT | DATA | DIM | READ | LET | GO | RUN | IF | RESTORE | RETURN | REM | `'` | STOP | ELSE |
+| `$9x` | TRON | TROFF | DEFSTR | DEFINT | DEFSNG | DEFDBL | ON | WAIT | ERROR | RESUME | AUTO | DELETE | LOCATE | CLS | CONSOLE | PSET |
+| `$Ax` | MOTOR | SKIPF | EXEC | BEEP | COLOR | LINE | BOX | UNMASK | ATTRB | DEF | POKE | PRINT | CONT | LIST | CLEAR | WHILE |
+| `$Bx` | WEND | NEW | SAVE | LOAD | MERGE | OPEN | CLOSE | INPEN | PEN | PLAY | `TAB(` | TO | SUB | FN | `SPC(` | USING |
+| `$Cx` | USR | ERL | ERR | OFF | THEN | NOT | STEP | `+` | `-` | `*` | `/` | `^` | AND | OR | XOR | EQV |
+| `$Dx` | IMP | MOD | `@` | `>` | `=` | `<` | | | | | | | | | | |
+
+Functions, after `$FF`:
+
+| | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | A | B | C | D | E | F |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `$8x` | SGN | INT | ABS | FRE | SQR | LOG | EXP | COS | SIN | TAN | PEEK | LEN | `STR$` | VAL | ASC | `CHR$` |
+| `$9x` | EOF | CINT | CSNG | CDBL | FIX | `HEX$` | `OCT$` | STICK | STRIG | `GR$` | `LEFT$` | `RIGHT$` | `MID$` | INSTR | VARPTR | RND |
+| `$Ax` | `INKEY$` | INPUT | CSRLIN | POINT | SCREEN | POS | PTRIG | | | | | | | | | |
+
+The codes follow from the order of the two tables. Twenty-four of them were
+checked against programs written by `SAVE`: `END`, `FOR`, `DATA`, `READ`,
+`GO`, `IF`, `RETURN`, `REM`, `ELSE`, `CLS`, `PRINT`, `TO`, `SUB`, `THEN`,
+`STEP`, `+`, `*`, `/`, `>`, `=`, `INT`, `LEN`, `CHR$` and `LEFT$`.
+
+### Examples
+
+`10 PRINT "HELLO, WORLD"`, one data block of 26 bytes:
 
 ```
 FF 00 17                                   header: $FF, 23 bytes follow
@@ -266,8 +316,25 @@ AB 20 22 48 45 4C 4C 4F 2C 20 57 4F 52     PRINT "HELLO, WOR
 00 00                                      end of program
 ```
 
-A program too long for one block continues in further data blocks; how
-`SAVE` splits one has not been observed.
+Some lines of a longer program, as `SAVE` wrote them:
+
+```
+60 FOR I=1 TO 9 STEP 2
+   66 BE 00 3C  81 20 49 D4 31 20 BB 20 39 20 C6 20 32  00
+                FOR    I  =  1     TO     9     STEP   2
+
+70 PRINT I;I*I,INT(I/2)
+   66 D2 00 46  AB 20 49 3B 49 C9 49 2C FF 81 28 49 CA 32 29  00
+                PRINT  I  ;  I  *  I  ,  INT   (  I  /  2  )
+
+110 IF N>5 THEN GOSUB 1000 ELSE PRINT "COURT"
+   67 2A 00 6E  89 20 4E D3 35 20 C4 20 87 BC 20 31 30 30 30 20 3A 8F 20 AB 20 22 43 4F 55 52 54 22  00
+                IF    N  >  5     THEN   GO SUB   1  0  0  0     :  ELSE   PRINT  "  C  O  U  R  T  "
+
+1000 PRINT "SOUS-PROGRAMME":RETURN
+   67 6B 03 E8  AB 20 22 53 4F 55 53 2D 50 52 4F 47 52 41 4D 4D 45 22 3A 8B  00
+                PRINT  "  S  O  U  S  -  P  R  O  G  R  A  M  M  E  "  :  RETURN
+```
 
 ### Parser rules
 

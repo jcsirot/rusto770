@@ -375,7 +375,7 @@ impl std::error::Error for K7Error {}
 #[must_use]
 pub fn block_bytes(kind: Kind, data: &[u8]) -> Vec<u8> {
     assert!(
-        u8::try_from(data.len()).is_ok(),
+        data.len() <= MAX_BLOCK_DATA,
         "a block holds at most 255 bytes of data, not {}",
         data.len()
     );
@@ -414,31 +414,33 @@ pub fn start_block_data(name: &str, extension: &str, file_type: u8, mode: u8) ->
     data
 }
 
-/// The data block that carries a tokenised BASIC program: `$FF`, the
-/// program's length, most significant byte first, and the program itself.
+/// The most data a block can carry: its size field is one byte.
+pub const MAX_BLOCK_DATA: usize = 255;
+
+/// The data blocks that carry a tokenised BASIC program, as `SAVE` writes
+/// them.
 ///
-/// The layout is the one BASIC 1.0's `SAVE` writes for a one-block program,
-/// read off a recording of it; `LOAD` copies the program verbatim to where
-/// BASIC keeps it. The links inside a tokenised program are absolute
-/// addresses, so `program` must already be laid out for that place.
+/// The program goes on tape as one stream — `$FF`, the program's length most
+/// significant byte first, then the program — cut into blocks of
+/// [`MAX_BLOCK_DATA`] bytes, the last one shorter. Only the first block has
+/// the header; the others continue the stream where the previous one
+/// stopped. Read off two recordings of `SAVE`: a 23-byte program in one
+/// block of 26, and a 390-byte one in a block of 255 and a block of 138.
+///
+/// `LOAD` copies the program verbatim to where BASIC keeps it. The links
+/// inside a tokenised program are absolute addresses, so `program` must
+/// already be laid out for that place.
 ///
 /// # Panics
 ///
-/// If the program and its header do not fit in one block. A longer program
-/// spans several data blocks, and how `SAVE` splits one is not established
-/// here.
+/// If the program is 64 KB or more, which its length field cannot hold.
 #[must_use]
-pub fn basic_program_data(program: &[u8]) -> Vec<u8> {
+pub fn basic_program_blocks(program: &[u8]) -> Vec<Vec<u8>> {
     let len = u16::try_from(program.len()).expect("a program shorter than 64 KB");
-    let mut data = vec![0xFF];
-    data.extend(len.to_be_bytes());
-    data.extend_from_slice(program);
-    assert!(
-        u8::try_from(data.len()).is_ok(),
-        "{} bytes of program do not fit in one block",
-        program.len()
-    );
-    data
+    let mut stream = vec![0xFF];
+    stream.extend(len.to_be_bytes());
+    stream.extend_from_slice(program);
+    stream.chunks(MAX_BLOCK_DATA).map(<[u8]>::to_vec).collect()
 }
 
 /// Whether `bytes` opens with something that claims to be a block.
@@ -562,6 +564,31 @@ mod tests {
     use super::*;
 
     use super::{block_bytes as block, start_block_data as named};
+
+    /// A short program is one block: the header and the program.
+    #[test]
+    fn a_short_program_is_one_block_with_its_header() {
+        let blocks = basic_program_blocks(&[0xAA; 23]);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0][..3], [0xFF, 0x00, 0x17]);
+        assert_eq!(blocks[0].len(), 26);
+    }
+
+    /// A long one is the same stream cut into blocks of 255, and only the
+    /// first carries the header — the split `SAVE` made of a 390-byte
+    /// program.
+    #[test]
+    fn a_long_program_is_cut_into_blocks_of_255_with_one_header() {
+        let program: Vec<u8> = (0..390u32).map(|i| i as u8).collect();
+        let blocks = basic_program_blocks(&program);
+        assert_eq!(blocks.iter().map(Vec::len).collect::<Vec<_>>(), [255, 138]);
+        assert_eq!(blocks[0][..3], [0xFF, 0x01, 0x86]);
+        assert_eq!(
+            blocks[1][0], program[252],
+            "the second block continues the stream"
+        );
+        assert_eq!(blocks.concat()[3..], program[..]);
+    }
 
     /// One whole program: its start block, one block of data, and its end.
     fn program(name: &str, payload: &[u8]) -> Vec<u8> {
