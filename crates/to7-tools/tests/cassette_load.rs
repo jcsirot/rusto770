@@ -19,31 +19,44 @@
 //! and `CLOAD` typed at the prompt is a syntax error. Checked by searching
 //! the cartridge image for the words themselves.
 //!
-//! # What this asserts, and what it deliberately does not
+//! # What this asserts
 //!
-//! It asserts that the bytes on the tape arrive, unchanged, where BASIC's
-//! block reader puts them, and that the loader finishes and gives the prompt
-//! back rather than stopping on an I/O error. That is the cassette working.
+//! That a tokenised BASIC program recorded the way BASIC's own `SAVE` records
+//! one — a twenty-byte start block, then a data block holding `$FF`, the
+//! program's length and the program — comes back from `LOAD` byte for byte in
+//! the place BASIC keeps its program, and that the loader finishes and gives
+//! the prompt back rather than stopping on an I/O error.
 //!
-//! It does **not** assert that a listing appears. What BASIC then does with
-//! those bytes depends on the file's own conventions — which mode byte, how
-//! long a data block is, what terminates a line — and those are properties of
-//! a `.k7` file rather than of the machine reading it. A synthetic tape can
-//! prove the tape reader; only a real dump can settle the conventions, and a
-//! real dump is not ours to commit.
+//! The layout was read off a recording of `SAVE` on a real TO7/70 ROM set,
+//! decoded with `to7-tools wav-to-k7`: nothing in it is guessed.
 
 use std::path::{Path, PathBuf};
 
 use to7_core::{Cartridge, Key, Machine, System};
 use to7_files::{k7, romset};
 
-/// Where BASIC's block reader puts a block's data.
+/// Where BASIC 1.0 keeps its program: the start pointer at `$611C` reads
+/// `$65F5` on a machine that has just started BASIC, and that is where
+/// `LOAD` copies a program to.
+const PROGRAM_START: u16 = 0x65F5;
+
+/// BASIC 1.0's token for `PRINT`, as the recording of `SAVE` carries it.
+const PRINT: u8 = 0xAB;
+
+/// `10 PRINT "HI"`, tokenised and laid out at [`PROGRAM_START`]: the link to
+/// the next line, the line number, the tokens, the line's zero, and the two
+/// zeros that end a program.
 ///
-/// `$3AA8: LDX #$62B2`, the instruction before the loop that waits for the
-/// marker. Reading a ROM's internals in a test is worth a word: the
-/// alternative is to assert on the screen, and a screen says "something
-/// happened" where this says "these bytes, and no others, came off the tape".
-const BLOCK_BUFFER: u16 = 0x62B2;
+/// The link is an absolute address, which is why the program has to be laid
+/// out for the place `LOAD` puts it.
+fn program() -> Vec<u8> {
+    let mut line = vec![0x00, 0x0A, PRINT, b' ', b'"', b'H', b'I', b'"', 0x00];
+    let next = PROGRAM_START + 2 + line.len() as u16;
+    let mut program = next.to_be_bytes().to_vec();
+    program.append(&mut line);
+    program.extend([0x00, 0x00]);
+    program
+}
 
 /// How long a key is held, and how long the machine runs after it comes back
 /// up. Two hundred thousand cycles is a fifth of a second, which is longer
@@ -59,23 +72,20 @@ fn root() -> PathBuf {
         .expect("the workspace root is two levels up from this crate")
 }
 
-/// A tape carrying one named program, built from the block format.
+/// A tape carrying one named program, built the way `SAVE` builds one.
 ///
-/// **Ten filler bytes between blocks and not four**, and that number is not
-/// arbitrary: BASIC's reader at `$3AAB` demands *five consecutive `$FF`
-/// bytes* before it will look for the `$01 $3C` marker, restarting its count
-/// at every byte that is not one. A tape with four never synchronises, and
-/// the machine sits in the ROM's byte reader for ever waiting for a block
-/// that it is looking straight at. That was found here, by watching it
-/// happen.
-fn tape(payload: &[u8]) -> to7_core::Tape {
+/// **Ten filler bytes before each block**, which is what `SAVE` writes, and
+/// the number matters: BASIC's reader at `$3AAB` demands *five consecutive
+/// `$FF` bytes* before it will look for the `$01 $3C` marker, restarting its
+/// count at every byte that is not one. A tape with four never synchronises.
+fn tape(program: &[u8]) -> to7_core::Tape {
     let mut file = Vec::new();
     for (kind, data) in [
         (
             k7::Kind::Start,
-            k7::start_block_data("TEST", "BAS", 0x00, 0x00),
+            k7::start_block_data("HI", "BAS", 0x00, 0x00),
         ),
-        (k7::Kind::Data, payload.to_vec()),
+        (k7::Kind::Data, k7::basic_program_data(program)),
         (k7::Kind::End, Vec::new()),
     ] {
         file.extend([k7::FILLER; 10]);
@@ -122,7 +132,7 @@ impl Session {
 /// wants and a held key needs no timing — the same trick `to7-tools`' video
 /// captures use. It types itself a few times before it is let go, so the
 /// first thing typed here is an `Enter` to clear the line.
-fn at_the_prompt(payload: &[u8]) -> Option<Session> {
+fn at_the_prompt(program: &[u8]) -> Option<Session> {
     let romset = root().join("roms/to770.zip");
     let cartridge = root().join("roms/basic.m7");
     if !romset.exists() || !cartridge.exists() {
@@ -139,7 +149,7 @@ fn at_the_prompt(payload: &[u8]) -> Option<Session> {
 
     let mut machine = Machine::with_cartridge(&roms.monitor, &roms.mc6846, Some(cartridge));
     machine.set_key(Key::D1, true);
-    machine.insert_cassette(tape(payload));
+    machine.insert_cassette(tape(program));
 
     let mut session = Session {
         system: System::new(machine),
@@ -151,12 +161,12 @@ fn at_the_prompt(payload: &[u8]) -> Option<Session> {
     Some(session)
 }
 
-/// The payoff: `LOAD` typed at BASIC's prompt reads our tape, and every byte
-/// of it arrives where the ROM puts it.
+/// The payoff: `LOAD` typed at BASIC's prompt reads a program off a tape we
+/// built, and it lands, byte for byte, where BASIC keeps its program.
 #[test]
-fn basic_reads_a_tape_we_built() {
-    let payload = b"10 END\r";
-    let Some(mut session) = at_the_prompt(payload) else {
+fn basic_loads_a_program_from_a_tape_we_built() {
+    let program = program();
+    let Some(mut session) = at_the_prompt(&program) else {
         return;
     };
 
@@ -180,14 +190,13 @@ fn basic_reads_a_tape_we_built() {
     // finish and stop the motor, and short enough to notice that it has not.
     session.run(40_000_000);
 
-    let read_back: Vec<u8> = (0..payload.len())
-        .map(|i| session.peek(BLOCK_BUFFER + i as u16))
+    let loaded: Vec<u8> = (0..program.len())
+        .map(|i| session.peek(PROGRAM_START + i as u16))
         .collect();
     assert_eq!(
-        read_back, payload,
-        "what BASIC read off the tape is not what was recorded on it"
+        loaded, program,
+        "the program in memory is not the one on the tape"
     );
-
     assert!(
         session.system.bus().cassette().is_some_and(|c| !c.motor()),
         "the loader never finished: the motor is still running"

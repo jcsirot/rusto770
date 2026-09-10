@@ -218,12 +218,56 @@ The start block's data identifies the program. It is the only catalogue a
 tape has: `LOAD"NAME"` and `SKIPF"NAME"` read start blocks in order and
 compare names.
 
+`SAVE` writes it with 20 bytes of data:
+
 | offset | size | field |
 |---|---|---|
 | 0 | 8 | name, space-padded |
-| 8 | 3 | extension, space-padded |
+| 8 | 3 | extension, space-padded (`BAS` for a BASIC program) |
 | 11 | 1 | file type: `$00` BASIC, `$01` data, `$02` binary |
-| 12 | 1 | mode: `$00` ASCII, `$FF` binary |
+| 12 | 1 | mode: `$00` for a tokenised program |
+| 13 | 7 | zero in a tokenised BASIC program |
+
+### A tokenised BASIC program
+
+`SAVE"NAME"` writes a program in the form BASIC holds it in memory. After the
+start block, the data carries a three-byte header and the program itself:
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | `$FF` |
+| 1 | 2 | length of the program in bytes, most significant byte first |
+| 3 | length | the tokenised program |
+
+`LOAD` copies the program verbatim to where BASIC 1.0 keeps its program,
+**`$65F5`** (the start pointer at `$611C`). Each line of a tokenised program
+is:
+
+| size | field |
+|---|---|
+| 2 | absolute address of the next line, most significant byte first |
+| 2 | line number, most significant byte first |
+| n | the line, keywords replaced by one-byte tokens (`PRINT` is `$AB`) |
+| 1 | `$00` |
+
+and the program ends with two more `$00` bytes. Because the links are
+absolute, a program on tape is laid out for `$65F5`.
+
+For example, `10 PRINT "HELLO, WORLD"` as written by `SAVE`, one data block
+of 26 bytes:
+
+```
+FF 00 17                                   header: $FF, 23 bytes follow
+66 0A                                      next line at $660A
+00 0A                                      line 10
+AB 20 22 48 45 4C 4C 4F 2C 20 57 4F 52     PRINT "HELLO, WOR
+4C 44 22                                   LD"
+00                                         end of line
+00 00                                      end of program
+```
+
+A program too long for one block continues in further data blocks; how
+`SAVE` splits one has not been observed.
 
 ### Parser rules
 
@@ -279,7 +323,7 @@ A successful `LOAD` prints `Searching`, then `Found:` with the name and
 extension from the start block, and returns to the prompt when the end block
 is read.
 
-![LOAD reading a synthetic tape](to770-cassette-load.png)
+![LOAD, LIST and RUN of a synthetic tape carrying 10 PRINT "HI"](to770-cassette-load.png)
 
 ## Converting a recording to `.k7`
 
@@ -334,5 +378,5 @@ monitor's demodulation routine and BASIC's block reader.
 | `crates/to7-desktop/src/main.rs` | the `--cassette` option |
 | `crates/to7-tools/src/wav.rs` | decoding a `.wav` recording into a `.k7` (`wav-to-k7`) |
 | `crates/to7-core/tests/cassette.rs` | the wiring, driven through the register addresses |
-| `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading a synthetic tape |
+| `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading a tokenised program off a synthetic tape |
 | `crates/to7-tools/probes/cassette-bits.asm` | a program that samples the input pin eight times per bit |

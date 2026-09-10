@@ -60,7 +60,15 @@
 //! | 0-7 | the name, eight characters, space-padded |
 //! | 8-10 | the extension, three characters |
 //! | 11 | the type: `$00` BASIC, `$01` data, `$02` binary |
-//! | 12 | the mode: `$00` ASCII, `$FF` binary |
+//! | 12 | the mode: `$00` for a program `SAVE` writes tokenised |
+//! | 13-19 | seven more bytes, zero in a tokenised BASIC program |
+//!
+//! **The block is twenty bytes long**, not the thirteen the named fields
+//! fill: that is what BASIC 1.0's `SAVE` writes, read off a recording of it.
+//! The same recording settles the mode byte, which MAME's loader labels the
+//! other way round: a tokenised program, the ordinary `SAVE"NAME"`, carries
+//! `$00`. What the other values mean is not established here, and nothing
+//! in this module interprets them.
 //!
 //! # Where this is stricter than MAME, and where it is not
 //!
@@ -196,7 +204,8 @@ pub struct Program {
     /// `$00` BASIC, `$01` data, `$02` binary. Kept as the byte: a tape may
     /// carry anything, and this is not the place to refuse it.
     pub file_type: u8,
-    /// `$00` ASCII, `$FF` binary.
+    /// `$00` for a tokenised program, which is what `SAVE"NAME"` writes.
+    /// Kept as the byte, like the type; no other value is interpreted.
     pub mode: u8,
 }
 
@@ -384,8 +393,14 @@ pub fn block_bytes(kind: Kind, data: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// A start block's data: the name and extension padded to their field widths,
-/// then the type and the mode.
+/// How many data bytes a start block carries: the named fields, then seven
+/// bytes that are zero in a tokenised BASIC program. BASIC 1.0's `SAVE`
+/// writes twenty.
+pub const START_BLOCK_LEN: usize = 20;
+
+/// A start block's data, as `SAVE` lays it out: the name and extension
+/// padded to their field widths, the type, the mode, and zeros to
+/// [`START_BLOCK_LEN`].
 ///
 /// A name longer than its field is cut to it, because that is what the tape
 /// does — there is nowhere for the ninth character to go.
@@ -395,6 +410,34 @@ pub fn start_block_data(name: &str, extension: &str, file_type: u8, mode: u8) ->
         .into_bytes();
     data.push(file_type);
     data.push(mode);
+    data.resize(START_BLOCK_LEN, 0x00);
+    data
+}
+
+/// The data block that carries a tokenised BASIC program: `$FF`, the
+/// program's length, most significant byte first, and the program itself.
+///
+/// The layout is the one BASIC 1.0's `SAVE` writes for a one-block program,
+/// read off a recording of it; `LOAD` copies the program verbatim to where
+/// BASIC keeps it. The links inside a tokenised program are absolute
+/// addresses, so `program` must already be laid out for that place.
+///
+/// # Panics
+///
+/// If the program and its header do not fit in one block. A longer program
+/// spans several data blocks, and how `SAVE` splits one is not established
+/// here.
+#[must_use]
+pub fn basic_program_data(program: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(program.len()).expect("a program shorter than 64 KB");
+    let mut data = vec![0xFF];
+    data.extend(len.to_be_bytes());
+    data.extend_from_slice(program);
+    assert!(
+        u8::try_from(data.len()).is_ok(),
+        "{} bytes of program do not fit in one block",
+        program.len()
+    );
     data
 }
 

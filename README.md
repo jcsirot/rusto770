@@ -343,8 +343,10 @@ independent demodulators.
 
 **And BASIC reads a tape we built.** Boot with the cartridge, insert a
 synthetic `.k7`, type `LOAD`, and the monitor's routine demodulates it, BASIC's
-block reader finds the marker, accepts the checksum, and the payload arrives
-byte for byte in its buffer.
+block reader finds the marker, accepts the checksum, and the program lands
+byte for byte where BASIC keeps it — `LIST` shows it and `RUN` runs it. The
+layout of a saved program was read off a real `SAVE`, recorded as audio and
+turned back into a `.k7` by `to7-tools wav-to-k7`.
 
 ![LOAD reading a tape we built](docs/to770-cassette-load.png)
 
