@@ -368,6 +368,36 @@ fn basic_itself_refuses_a_block_whose_checksum_is_wrong() {
     );
 }
 
+/// A program written from its text — tokenised as typing it would be, saved
+/// as `SAVE` would save it — loads, byte for byte where BASIC keeps it.
+#[test]
+fn basic_loads_a_program_written_from_its_text() {
+    let text = "10 CLS\n\
+                20 FOR I=1 TO 3:PRINT \"LIGNE\";I:NEXT I\n\
+                30 IF I>3 THEN GOSUB 100 ELSE 20\n\
+                40 A$=LEFT$(\"TO7/70\",3):PRINT A$;LEN(A$)\n\
+                50 END\n\
+                100 PRINT \"FIN\":RETURN\n";
+    let program = to7_files::basic::tokenise(text).expect("a program BASIC would take");
+    let image = to7_files::basic::save("TEXTE", &program);
+    let k7 = k7::parse(&image).expect("what save writes is a legal image");
+
+    let Some(mut session) = at_the_prompt(k7.tape()) else {
+        return;
+    };
+    session.type_keys(&[Key::L, Key::O, Key::A, Key::D, Key::Enter]);
+    session.run(40_000_000);
+
+    let loaded: Vec<u8> = (0..program.len())
+        .map(|i| session.peek(PROGRAM_START + i as u16))
+        .collect();
+    assert_eq!(loaded, program);
+    assert!(
+        session.system.bus().cassette().is_some_and(|c| !c.motor()),
+        "the loader never finished: the motor is still running"
+    );
+}
+
 /// The command really is `LOAD`. `CLOAD` is not in the cartridge at all, and
 /// a test that typed it would be testing a syntax error.
 #[test]

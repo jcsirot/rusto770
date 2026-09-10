@@ -115,6 +115,7 @@
 //! it, and it may take dependencies freely. `m6809` is the one that keeps the
 //! zero-dependency invariant.
 
+pub mod bas_to_k7;
 pub mod batch;
 pub mod boot;
 pub mod case;

@@ -298,6 +298,41 @@ fn keyword(table: &[&str], token: u8, out: &mut String) {
     }
 }
 
+/// The `.k7` that `SAVE"NAME"` writes for a tokenised program: a start
+/// block naming it, its data blocks, and an end block, each behind
+/// [`SAVE_FILLER`](crate::k7::SAVE_FILLER) bytes of `$FF`.
+///
+/// `name` goes into the start block's eight-character field, cut to it if
+/// it is longer; the extension is `BAS`. `program` is a stored program, as
+/// [`tokenise`] makes one.
+///
+/// # Panics
+///
+/// If the program is 64 KB or more, which its header cannot describe;
+/// [`tokenise`] never makes one.
+#[must_use]
+pub fn save(name: &str, program: &[u8]) -> Vec<u8> {
+    use crate::k7::{self, Kind};
+
+    let mut blocks = vec![(
+        Kind::Start,
+        k7::start_block_data(name, "BAS", BASIC_FILE, TOKENISED),
+    )];
+    blocks.extend(
+        k7::basic_program_blocks(program)
+            .into_iter()
+            .map(|data| (Kind::Data, data)),
+    );
+    blocks.push((Kind::End, Vec::new()));
+
+    let mut image = Vec::new();
+    for (kind, data) in blocks {
+        image.extend([k7::FILLER; k7::SAVE_FILLER]);
+        image.extend(k7::block_bytes(kind, &data));
+    }
+    image
+}
+
 /// The text of the BASIC program a file carries.
 ///
 /// # Errors

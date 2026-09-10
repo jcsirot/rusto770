@@ -143,3 +143,18 @@ fn each_source_tokenises_into_its_recording() {
         assert_eq!(stored, recorded, "{name}");
     }
 }
+
+/// And the whole way: each `.bas`, tokenised and saved, is its recording, byte
+/// for byte — the filler, the start block, every data block and its
+/// checksum, the end block.
+#[test]
+fn each_source_saves_into_its_recording_byte_for_byte() {
+    for (name, tape_name) in [("hello", "HELLO"), ("essai", "ESSAI")] {
+        let source =
+            std::fs::read_to_string(fixture(&format!("{name}.bas"))).expect("the source reads");
+        let program = to7_files::basic::tokenise(&source).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let saved = to7_files::basic::save(tape_name, &program);
+        let recorded = std::fs::read(fixture(&format!("{name}.k7"))).expect("the recording reads");
+        assert_eq!(saved, recorded, "{name}");
+    }
+}
