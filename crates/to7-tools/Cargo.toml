@@ -25,6 +25,11 @@ to7-files = { path = "../to7-files" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# A cassette recorded by MAME comes out as a `.wav`: its `.k7` format has no
+# writer. The container is not this project's subject — the same argument
+# `to7-files` makes about `png` — so a crate reads it and `wav.rs` starts at
+# the samples.
+hound = "3.5"
 
 [lints]
 workspace = true

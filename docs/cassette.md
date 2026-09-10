@@ -281,6 +281,35 @@ is read.
 
 ![LOAD reading a synthetic tape](to770-cassette-load.png)
 
+## Converting a recording to `.k7`
+
+A tape recorded as audio — a `.wav` — can be turned into a `.k7`:
+
+```bash
+cargo run -p to7-tools -- wav-to-k7 recording.wav -o program.k7
+```
+
+The recording is demodulated with the same transition-count rule as the
+input pin, then framed into bytes: a falling level is a start bit, each data
+bit is read one bit period after the previous one (three readings a
+twentieth of a bit apart, by majority), and a frame whose stop bit is not
+high is discarded. The file written starts at the filler run in front of the
+first block. The tool then lists every block — offset, type, size, checksum,
+filler count and a hex dump of the data — and the name, file type and mode of
+each program.
+
+| requirement | value |
+|---|---|
+| format | WAV, integer or float samples; the first channel is used |
+| sample rate | 22 050 Hz or more; 44 100 Hz or more recommended |
+| polarity | either |
+
+Below about 12.6 kHz a recording cannot represent the 6.3 kHz tone at all.
+The point at which each bit is read — 38 hundredths of a bit after the
+falling edge — was measured on synthetic recordings at 22.05, 44.1 and
+48 kHz: every offset from 22 to 54 hundredths decodes correctly, and the
+tests keep a margin of twelve either side.
+
 ## Implementation status
 
 | feature | status |
@@ -288,7 +317,7 @@ is read.
 | reading `.k7` files | implemented |
 | motor control through `CA2` | implemented |
 | writing to tape (`SAVE`) | not implemented; the MC6846 computes `CTO`, but nothing records it |
-| raw audio (`.wav`) tapes | not implemented |
+| raw audio (`.wav`) tapes | not played directly; convert with `wav-to-k7` |
 | the MC6846 `CP2` buzzer | not implemented |
 
 Loading never bypasses the ROM: the bytes reach memory only through the
@@ -303,6 +332,7 @@ monitor's demodulation routine and BASIC's block reader.
 | `crates/to7-core/src/pia.rs` | the level on `CA2`/`CB2` for each control register setting |
 | `crates/to7-files/src/k7.rs` | `.k7` parsing, errors, program names, and building the `Tape` |
 | `crates/to7-desktop/src/main.rs` | the `--cassette` option |
+| `crates/to7-tools/src/wav.rs` | decoding a `.wav` recording into a `.k7` (`wav-to-k7`) |
 | `crates/to7-core/tests/cassette.rs` | the wiring, driven through the register addresses |
 | `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading a synthetic tape |
 | `crates/to7-tools/probes/cassette-bits.asm` | a program that samples the input pin eight times per bit |

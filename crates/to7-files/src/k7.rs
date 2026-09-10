@@ -358,8 +358,18 @@ impl std::error::Error for K7Error {}
 /// image — the only kind this repository may hold — is built from the format
 /// rather than typed out in hex. The checksum arithmetic is written here once
 /// and read back there once, in opposite directions.
+///
+/// # Panics
+///
+/// If `data` is longer than 255 bytes: the size field is one byte, and a
+/// longer block would be written with a size that lies about it.
 #[must_use]
 pub fn block_bytes(kind: Kind, data: &[u8]) -> Vec<u8> {
+    assert!(
+        u8::try_from(data.len()).is_ok(),
+        "a block holds at most 255 bytes of data, not {}",
+        data.len()
+    );
     let mut bytes = Vec::with_capacity(data.len() + 5);
     bytes.extend_from_slice(&MARKER);
     bytes.push(kind.byte());

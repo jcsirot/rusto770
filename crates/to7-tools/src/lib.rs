@@ -131,3 +131,4 @@ pub mod rng;
 pub mod run;
 pub mod trace;
 pub mod video;
+pub mod wav;

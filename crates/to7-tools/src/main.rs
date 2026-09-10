@@ -47,7 +47,7 @@ use clap::{Parser, Subcommand};
 use to7_files::romset;
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
 use to7_tools::config::{Configuration, Fingerprint};
-use to7_tools::{batch, boot, corpus, coverage, harvest, pen, probe, video};
+use to7_tools::{batch, boot, corpus, coverage, harvest, pen, probe, video, wav};
 
 #[derive(Debug, Parser)]
 #[command(about = "The MAME-derived corpus, the boot comparison, and the screen")]
@@ -256,6 +256,19 @@ enum Command {
     /// the only way to find out what a ROM nobody here wrote does when a pen
     /// is pointed at it.
     Pen(PenOptions),
+    /// Decodes a recorded cassette, a `.wav`, into a `.k7`.
+    ///
+    /// The recording is demodulated the way the machine's own reader
+    /// demodulates a tape, framed into bytes, and cut to start at the first
+    /// block. The blocks are then listed — names, sizes, checksums and the
+    /// data itself — so that what the writer put on tape can be read.
+    WavToK7 {
+        /// The recording.
+        wav: PathBuf,
+        /// Where the `.k7` goes. Defaults to the recording's name with `.k7`.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     /// Runs the stand-in machine against MAME's boot trace and reports how
     /// many instructions agree.
     Boot {
@@ -367,6 +380,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             probe,
         } => run_probes(&romset, &dumps_dir, probe.as_deref()),
         Command::Pen(options) => point_the_pen(&options),
+        Command::WavToK7 { wav, output } => {
+            let output = output.unwrap_or_else(|| wav.with_extension("k7"));
+            wav_to_k7(&wav, &output)
+        }
         Command::Boot {
             trace,
             romset,
@@ -1092,6 +1109,80 @@ fn probe_script(out_dir: &Path, name: Option<&str>) -> Result<(), Box<dyn std::e
         std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
         println!("{}: {}", p.name, p.about);
         println!("next: {}", runner.display());
+    }
+    Ok(())
+}
+
+/// Decodes a recording into a `.k7`, writes it, and lists what is in it.
+///
+/// The file is written before it is checked, on purpose: a recording that
+/// decodes into something the parser refuses is exactly the case where the
+/// bytes are worth looking at.
+fn wav_to_k7(input: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let (samples, rate) = wav::read(input)?;
+    let decoded = wav::decode(&samples, rate);
+    println!(
+        "{}: {} samples at {rate} Hz, {} transitions",
+        input.display(),
+        samples.len(),
+        decoded.crossings
+    );
+    println!(
+        "  {} bytes decoded, {} false start(s)",
+        decoded.bytes.len(),
+        decoded.framing_errors
+    );
+
+    let file = wav::k7_bytes(&decoded.bytes).ok_or_else(|| {
+        format!(
+            "{}: no block in the recording — no `$01 $3C` behind five `$FF`",
+            input.display()
+        )
+    })?;
+    std::fs::write(output, file).map_err(|e| format!("{}: {e}", output.display()))?;
+    println!(
+        "  wrote {} ({} bytes, {} before the first block dropped)",
+        output.display(),
+        file.len(),
+        decoded.bytes.len() - file.len()
+    );
+
+    let k7 = to7_files::k7::parse(file).map_err(|e| format!("{}: {e}", output.display()))?;
+    for block in &k7.blocks {
+        println!(
+            "  ${:04X}  {:?}  {} byte(s), checksum ${:02X}, {} filler",
+            block.offset,
+            block.kind,
+            block.data.len(),
+            block.checksum,
+            block.filler
+        );
+        for (row, chunk) in block.data.chunks(16).enumerate() {
+            let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02X}")).collect();
+            let text: String = chunk
+                .iter()
+                .map(|&b| {
+                    if (0x20..0x7F).contains(&b) {
+                        b as char
+                    } else {
+                        '.'
+                    }
+                })
+                .collect();
+            println!("      {:04X}  {:<48}  {text}", row * 16, hex.join(" "));
+        }
+    }
+    for program in k7.programs() {
+        println!(
+            "  program {}.{}: type ${:02X}, mode ${:02X}",
+            program.name, program.extension, program.file_type, program.mode
+        );
+    }
+    if k7.trailing > 0 {
+        println!(
+            "  {} byte(s) after the last end block, ignored",
+            k7.trailing
+        );
     }
     Ok(())
 }
