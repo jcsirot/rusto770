@@ -18,6 +18,7 @@ use to7_core::{Machine, System};
 use to7_desktop::keymap::{self, Host, Modifier, Named};
 use to7_desktop::pace::{self, Pace};
 use to7_desktop::scale;
+use to7_desktop::transport::{self, Deck};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
@@ -74,28 +75,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .map(to7_files::k7::load)
         .transpose()?;
-    // A tape has no directory, so the names on it are the only way to know
-    // what to ask for: `CLOAD` takes the next program and `CLOAD"NAME"` hunts
-    // for one. Printing them costs a line and saves guessing.
     if let Some(k7) = &cassette {
-        for program in k7.programs() {
-            println!("cassette: {}.{}", program.name, program.extension);
-        }
-        // A dump's defects are tolerated, and said: see `to7_files::k7`.
-        if k7.leading > 0 || k7.irregular_filler > 0 {
-            println!(
-                "cassette: {} byte(s) skipped before the leader, {} filler byte(s) other than $FF",
-                k7.leading, k7.irregular_filler
-            );
-        }
-        let damaged = k7.damaged();
-        if !damaged.is_empty() {
-            println!(
-                "cassette: {} block(s) with a checksum that does not match — BASIC will \
-                 report an I/O error when it reads them",
-                damaged.len()
-            );
-        }
+        report(k7);
     }
 
     let event_loop = EventLoop::new()?;
@@ -103,31 +84,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ms whether or not anything happened, so the loop asks to be called back
     // and `about_to_wait` decides how long to give the host in between.
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut Emulator::new(roms, cartridge, cassette, options.scale))?;
+    event_loop.run_app(&mut Emulator::new(
+        roms,
+        cartridge,
+        Deck::new(cassette),
+        options.scale,
+    ))?;
     Ok(())
 }
 
-/// A machine with the ROMs and whatever is in the slot.
+/// What is on a tape, and what is wrong with it.
+///
+/// One function because there are now two ways a tape arrives — the
+/// `--cassette` flag and the menu — and a defect worth saying at start-up is
+/// worth saying at an insertion too.
+///
+/// The names go on stdout because they are information: a tape has no
+/// directory, so the names on it are the only way to know what to ask for —
+/// `CLOAD` takes the next program and `CLOAD"NAME"` hunts for one. The defects
+/// go on stderr with everything else in this file that is a complaint. Neither
+/// stops anything: a dump's defects are tolerated, and said. See
+/// `to7_files::k7`.
+fn report(k7: &to7_files::K7) {
+    for program in k7.programs() {
+        println!("cassette: {}.{}", program.name, program.extension);
+    }
+    if k7.leading > 0 || k7.irregular_filler > 0 {
+        eprintln!(
+            "cassette: {} byte(s) skipped before the leader, {} filler byte(s) other than $FF",
+            k7.leading, k7.irregular_filler
+        );
+    }
+    let damaged = k7.damaged();
+    if !damaged.is_empty() {
+        eprintln!(
+            "cassette: {} block(s) with a checksum that does not match — BASIC will \
+             report an I/O error when it reads them",
+            damaged.len()
+        );
+    }
+}
+
+/// A machine with the ROMs and whatever is in the slot and the reader.
 ///
 /// One function because the reset key needs to do exactly what the start-up
 /// did; two copies of this is how a reset comes to differ from a cold start.
-fn build(
-    roms: &to7_files::Roms,
-    cartridge: Option<&to7_files::Image>,
-    cassette: Option<&to7_files::K7>,
-) -> Machine {
+///
+/// The tape comes through `Deck::fit` rather than being inserted here, because
+/// a tape can also arrive while the machine is already running and the two
+/// paths must not be able to disagree. See [`to7_desktop::transport::Deck`].
+fn build(roms: &to7_files::Roms, cartridge: Option<&to7_files::Image>, deck: &Deck) -> Machine {
     let mut machine = Machine::with_cartridge(
         &roms.monitor,
         &roms.mc6846,
         cartridge.map(to7_files::Image::cartridge),
     );
-    // The signal is built here, once, from the parsed blocks; everything
-    // after that — the motor, the head, the demodulation — is the machine's.
-    // A frontend that knew what a pulse was would be a frontend deciding
-    // something about a TO7/70.
-    if let Some(k7) = cassette {
-        machine.insert_cassette(k7.tape());
-    }
+    deck.fit(&mut machine);
     machine
 }
 
@@ -249,7 +261,11 @@ struct Emulator {
     /// reset here is a cold start, and a cold start has the cassette at its
     /// first bit. A real RESET button would leave the tape where it was, and
     /// this frontend does not pretend to be one — see [`Emulator::reset`].
-    cassette: Option<to7_files::K7>,
+    ///
+    /// Unlike the ROMs and the cartridge it is also written to while the
+    /// machine runs, when a tape is swapped. Everything about keeping it and
+    /// the machine in step is [`Deck`]'s.
+    deck: Deck,
     /// Set once the event loop has come up. `winit` will not create a window
     /// before that, and on some platforms may tear one down and ask again.
     window: Option<Arc<Window>>,
@@ -290,6 +306,16 @@ struct Emulator {
     cursor: Option<(f64, f64)>,
     /// Whether the left button is down, which is the pen in contact.
     contact: bool,
+    /// The title the window is currently wearing.
+    ///
+    /// Cached because the title is recomputed every frame and only changes
+    /// when the percentage does: `set_title` is a call into the window system
+    /// fifty times a second otherwise, and on some platforms a title reset to
+    /// the same string still makes the bar flicker.
+    title: String,
+    /// Whether the cursor is currently the waiting one. Cached for the same
+    /// reason as [`Emulator::title`].
+    waiting: bool,
 }
 
 impl std::fmt::Debug for Emulator {
@@ -309,14 +335,14 @@ impl Emulator {
     fn new(
         roms: to7_files::Roms,
         cartridge: Option<to7_files::Image>,
-        cassette: Option<to7_files::K7>,
+        deck: Deck,
         scale: u32,
     ) -> Self {
         Self {
-            system: System::new(build(&roms, cartridge.as_ref(), cassette.as_ref())),
+            system: System::new(build(&roms, cartridge.as_ref(), &deck)),
             roms,
             cartridge,
-            cassette,
+            deck,
             window: None,
             pixels: None,
             scale,
@@ -328,6 +354,8 @@ impl Emulator {
             stopped: false,
             cursor: None,
             contact: false,
+            title: String::from(transport::TITLE),
+            waiting: false,
         }
     }
 
@@ -356,6 +384,63 @@ impl Emulator {
         }
         self.frame += 1;
         self.draw();
+        self.feedback();
+    }
+
+    /// Says on the window what the cassette is doing.
+    ///
+    /// Two signals, both additive and neither load-bearing: the cursor becomes
+    /// the host's waiting one while the motor turns, and the title carries how
+    /// far the tape has got. A `LOAD` at 900 baud takes real seconds and until
+    /// now said so only in a console line printed before the window existed.
+    ///
+    /// Read from the machine rather than tracked here: the motor is the system
+    /// PIA's `CA2` and the head is the cassette's own, and a frontend keeping
+    /// its own copy of either would be a frontend that could disagree with the
+    /// machine about them.
+    ///
+    /// Once a frame, which is fifty times a second — hence the two caches. The
+    /// arithmetic is `transport`'s and tested there; what is here is the pair
+    /// of window-system calls it feeds.
+    fn feedback(&mut self) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let motor = self
+            .system
+            .bus()
+            .cassette()
+            .is_some_and(to7_core::Cassette::motor);
+        let progress = self
+            .system
+            .bus()
+            .cassette()
+            .filter(|_| motor)
+            .map(|cassette| {
+                transport::percent(
+                    cassette.position_cycles(),
+                    cassette.tape().duration_cycles(),
+                )
+            });
+
+        let title = transport::title(self.deck.label(), progress);
+        if title != self.title {
+            window.set_title(&title);
+            self.title = title;
+        }
+
+        if motor != self.waiting {
+            // Back to the crosshair rather than to the arrow: the mouse **is**
+            // the light pen here, and the window was created with a crosshair
+            // for that reason. "The default" for this window is not the
+            // platform's default.
+            window.set_cursor(if motor {
+                winit::window::CursorIcon::Wait
+            } else {
+                winit::window::CursorIcon::Crosshair
+            });
+            self.waiting = motor;
+        }
     }
 
     /// A host key going down or coming up.
@@ -443,11 +528,7 @@ impl Emulator {
     /// rewinding the tape**, which a real reset would not do. Same reason:
     /// this is the program starting over, not a button being modelled.
     fn reset(&mut self) {
-        self.system = System::new(build(
-            &self.roms,
-            self.cartridge.as_ref(),
-            self.cassette.as_ref(),
-        ));
+        self.system = System::new(build(&self.roms, self.cartridge.as_ref(), &self.deck));
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.
         self.aim_the_pen();
@@ -540,7 +621,10 @@ impl ApplicationHandler for Emulator {
             to7_core::HEIGHT as u32 * self.scale,
         );
         let attributes = Window::default_attributes()
-            .with_title("rusto770 – TO7/70 Emulator")
+            // From `transport`, which is also what `feedback` builds on: a
+            // window whose name is written in two places is a window that ends
+            // up with two names.
+            .with_title(&self.title)
             .with_cursor(winit::window::CursorIcon::Crosshair)
             .with_inner_size(size);
 
