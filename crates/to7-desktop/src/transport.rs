@@ -1,0 +1,431 @@
+//! The cassette deck, as the host sees it.
+//!
+//! Everything here is arithmetic or bookkeeping about *the frontend's* copy of
+//! a tape: which `.k7` is loaded, how far the head has got through it, what
+//! the window should be called, and which menu entries make sense. None of it
+//! is machine behaviour — the motor, the head and the demodulator are
+//! [`to7_core::cassette`]'s and are only ever *read* from here.
+//!
+//! It lives in the library rather than in `main.rs` for the reason the crate
+//! docs give: this is the part that can be tested without a window, and a file
+//! dialog and a native menu are the part that cannot.
+//!
+//! # What the progress actually measures
+//!
+//! [`percent`] is **how much of the tape has run past the head**, and that is
+//! not the same thing as how much of a program has loaded. The motor also
+//! turns over the synchronisation leaders between blocks, and over every other
+//! file on the tape that `LOAD` skips on its way to the one it was asked for.
+//! On a tape carrying three programs, finishing the first leaves the fraction
+//! around a third. Nothing in [`to7_core::cassette::Cassette`] says which
+//! program the head is under, and inventing a tracker there to make this
+//! prettier is a different milestone's decision — so the number is reported
+//! for what it is, and [`title`] labels it `tape` rather than `loading`.
+
+use to7_core::Machine;
+use to7_files::K7;
+
+/// The window's name with nothing in the reader.
+pub const TITLE: &str = "rusto770 – TO7/70 Emulator";
+
+/// How much of the tape has run past the head, in whole percent.
+///
+/// Integer arithmetic all the way, and deliberately: a tape is tens of
+/// millions of cycles long, which is past the 24 bits of an `f32`'s mantissa,
+/// so the obvious `position as f32 / duration as f32` would lose digits on
+/// exactly the tapes this is for. Rounded to the nearest percent rather than
+/// truncated, so a head one cycle short of the end reads 100 and not 99.
+///
+/// An empty tape is 0 rather than a division by zero, and a head at or past the
+/// end is 100: `position_cycles` and `duration_cycles` each round down
+/// separately, so the two can cross without the tape having run out.
+#[must_use]
+pub const fn percent(position_cycles: u64, duration_cycles: u64) -> u8 {
+    if duration_cycles == 0 {
+        return 0;
+    }
+    if position_cycles >= duration_cycles {
+        return 100;
+    }
+    // `position` is below `duration` here, and a tape long enough for
+    // `duration * 100` to overflow a `u64` would last six million years.
+    ((position_cycles * 100 + duration_cycles / 2) / duration_cycles) as u8
+}
+
+/// What to call the window.
+///
+/// `name` is what [`Deck::label`] found, and `progress` is [`percent`] only
+/// while the motor is turning — a stopped deck says what is in it and nothing
+/// more, because a percentage frozen at 37 % looks like a machine that has
+/// hung.
+#[must_use]
+pub fn title(name: Option<&str>, progress: Option<u8>) -> String {
+    let mut title = String::from(TITLE);
+    match (name, progress) {
+        (None, None) => return title,
+        (Some(name), _) => {
+            title.push_str(" — ");
+            title.push_str(name);
+        }
+        // A tape is turning and its name is not known: see `Deck::label`.
+        (None, Some(_)) => title.push_str(" — cassette"),
+    }
+    if let Some(percent) = progress {
+        // `tape`, not `loading`: see the module docs for the difference.
+        title.push_str(&format!(" — tape {percent} %"));
+    }
+    title
+}
+
+/// Which entries of the `Cassette` menu are usable.
+///
+/// A plain value rather than anything `muda` knows about, so the rule can be
+/// checked without a menu — or a window, or a display.
+///
+/// Four booleans, which `clippy::struct_excessive_bools` dislikes on principle
+/// and which are right here: they are four independent menu entries, not a
+/// configuration record, and collapsing them into an enum would mean inventing
+/// states the menu does not have.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Items {
+    /// Choosing a `.k7` to put in.
+    pub insert: bool,
+    /// Taking out what is in there.
+    pub eject: bool,
+    /// Playing, which is the only thing this deck does.
+    pub play: bool,
+    /// Recording, which it does not do yet.
+    pub record: bool,
+}
+
+/// What [`Items`] should be, given what is in the deck and what the motor is
+/// doing.
+///
+/// **Nothing is swapped while the motor turns.** Neither the machine nor
+/// `to7-core` would mind — [`Machine::insert_cassette`] says outright that it
+/// can be called at any time — but a tape pulled out mid-`LOAD` gives BASIC a
+/// reader that goes quiet in the middle of a block, and the error it then
+/// reports is about the tape rather than about the person who pulled it. The
+/// door of a running deck does not open; this is that.
+///
+/// `record` is always false until a `SAVE`/`CSAVE` milestone gives it
+/// something to do. It is in the menu, greyed, with a label that says why,
+/// rather than absent: an entry that explains itself is the whole of what is
+/// wanted here.
+#[must_use]
+pub const fn items(loaded: bool, motor: bool) -> Items {
+    Items {
+        insert: !motor,
+        eject: loaded && !motor,
+        play: loaded && !motor,
+        record: false,
+    }
+}
+
+/// The frontend's half of the cassette reader.
+///
+/// It holds the parsed `.k7` for the same reason `main` used to hold it in a
+/// field: a reset here is a cold start, and a cold start builds a fresh
+/// [`Machine`] that has to be given the tape again. Keeping the two in step is
+/// the whole job — a deck that let the machine and the host disagree about
+/// what was loaded would revert to the start-up tape at the next reset, which
+/// is exactly the bug this type exists to make impossible.
+#[derive(Debug, Clone, Default)]
+pub struct Deck {
+    tape: Option<K7>,
+    /// Derived once at insertion. [`K7::programs`] walks the blocks and
+    /// allocates, and the title is rebuilt every frame.
+    label: Option<String>,
+}
+
+impl Deck {
+    /// A deck with `tape` in it, or empty.
+    #[must_use]
+    pub fn new(tape: Option<K7>) -> Self {
+        let label = tape.as_ref().and_then(Self::name_of);
+        Self { tape, label }
+    }
+
+    /// Puts a tape in, replacing whatever was there.
+    pub fn insert(&mut self, tape: K7) {
+        self.label = Self::name_of(&tape);
+        self.tape = Some(tape);
+    }
+
+    /// Takes the tape out.
+    pub fn eject(&mut self) {
+        self.tape = None;
+        self.label = None;
+    }
+
+    /// Whether there is a tape in the reader.
+    #[must_use]
+    pub const fn is_loaded(&self) -> bool {
+        self.tape.is_some()
+    }
+
+    /// What to call what is in there, if anything can be said honestly.
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    /// The name to show for a tape.
+    ///
+    /// The first program's, and **only** for a tape carrying exactly one: a
+    /// tape with three programs on it has no single name, and nothing in
+    /// `to7-core` says which of the three the head is currently under. Showing
+    /// the first one's name for all three would be a guess dressed up as a
+    /// fact. So: one program, one name; more than one, no name at all.
+    fn name_of(tape: &K7) -> Option<String> {
+        let programs = tape.programs();
+        match programs.as_slice() {
+            [only] => Some(format!("{}.{}", only.name, only.extension)),
+            _ => None,
+        }
+    }
+
+    /// Makes `machine` agree with this deck.
+    ///
+    /// The one call both paths go through — building the machine at start-up
+    /// or at a reset, and swapping a tape while it runs. The signal is built
+    /// here, from the parsed blocks, and everything after it is the machine's.
+    pub fn fit(&self, machine: &mut Machine) {
+        match &self.tape {
+            Some(tape) => machine.insert_cassette(tape.tape()),
+            None => machine.eject_cassette(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Building a `K7` the way the parser would, without a file.
+    fn tape_of(names: &[&str]) -> K7 {
+        let mut bytes = vec![0xFFu8; 8];
+        for name in names {
+            let start = to7_files::k7::start_block_data(name, "BAS", 0, 0);
+            bytes.extend(to7_files::k7::block_bytes(
+                to7_files::k7::Kind::Start,
+                &start,
+            ));
+            bytes.extend(to7_files::k7::block_bytes(to7_files::k7::Kind::End, &[]));
+            bytes.extend([0xFF; 8]);
+        }
+        to7_files::k7::parse(&bytes).expect("a tape built from legal blocks parses")
+    }
+
+    #[test]
+    fn an_empty_tape_is_no_progress_rather_than_a_division_by_zero() {
+        assert_eq!(percent(0, 0), 0);
+        // A head that somehow moved on a tape of no length is still 0/0.
+        assert_eq!(percent(99, 0), 0);
+    }
+
+    #[test]
+    fn a_head_at_or_past_the_end_is_exactly_a_hundred() {
+        // Exactly at the end, and past it: `position_cycles` and
+        // `duration_cycles` round down separately, so the two do cross.
+        assert_eq!(percent(1000, 1000), 100);
+        assert_eq!(percent(1001, 1000), 100);
+        assert_eq!(percent(u64::MAX, 1000), 100);
+    }
+
+    #[test]
+    fn the_percentage_is_the_position_over_the_duration() {
+        assert_eq!(percent(0, 1000), 0);
+        assert_eq!(percent(250, 1000), 25);
+        assert_eq!(percent(999, 1000), 100, "rounded, not truncated");
+        assert_eq!(percent(994, 1000), 99);
+    }
+
+    /// The whole reason this is integer arithmetic: a real tape is tens of
+    /// millions of cycles long, which is past an `f32`'s 24-bit mantissa.
+    #[test]
+    fn a_tape_too_long_for_a_float_still_counts_exactly() {
+        // 900 baud, eleven bits a byte, so ~82 cycles a bit: a ten-minute
+        // tape is around 600 million cycles.
+        let duration = 600_000_001u64;
+        assert_eq!(percent(0, duration), 0);
+        assert_eq!(percent(duration / 2, duration), 50);
+        assert_eq!(percent(duration - 1, duration), 100);
+    }
+
+    #[test]
+    fn a_stopped_empty_deck_leaves_the_title_alone() {
+        assert_eq!(title(None, None), TITLE);
+    }
+
+    #[test]
+    fn a_stopped_deck_names_its_tape_and_shows_no_percentage() {
+        let shown = title(Some("HELLO.BAS"), None);
+        assert!(shown.contains("HELLO.BAS"), "{shown}");
+        assert!(
+            !shown.contains('%'),
+            "a stopped tape has no progress: {shown}"
+        );
+    }
+
+    #[test]
+    fn a_turning_tape_shows_its_percentage() {
+        assert!(title(Some("HELLO.BAS"), Some(43)).ends_with("tape 43 %"));
+        assert!(title(Some("HELLO.BAS"), Some(0)).ends_with("tape 0 %"));
+        assert!(title(Some("HELLO.BAS"), Some(100)).ends_with("tape 100 %"));
+    }
+
+    #[test]
+    fn a_turning_tape_with_no_name_still_says_there_is_one() {
+        let shown = title(None, Some(50));
+        assert!(shown.contains("cassette"), "{shown}");
+        assert!(shown.ends_with("tape 50 %"), "{shown}");
+    }
+
+    #[test]
+    fn an_empty_deck_can_only_be_filled() {
+        let state = items(false, false);
+        assert!(state.insert);
+        assert!(!state.eject, "there is nothing to take out");
+        assert!(!state.play, "there is nothing to play");
+        assert!(!state.record);
+    }
+
+    #[test]
+    fn a_loaded_stopped_deck_can_be_emptied_and_played() {
+        let state = items(true, false);
+        assert!(state.insert);
+        assert!(state.eject);
+        assert!(state.play);
+        assert!(!state.record, "recording waits for a SAVE milestone");
+    }
+
+    #[test]
+    fn a_turning_deck_does_not_open() {
+        for loaded in [false, true] {
+            let state = items(loaded, true);
+            assert!(!state.insert, "loaded = {loaded}");
+            assert!(!state.eject, "loaded = {loaded}");
+            assert!(!state.play, "loaded = {loaded}");
+            assert!(!state.record, "loaded = {loaded}");
+        }
+    }
+
+    #[test]
+    fn recording_is_never_offered() {
+        for loaded in [false, true] {
+            for motor in [false, true] {
+                assert!(!items(loaded, motor).record);
+            }
+        }
+    }
+
+    #[test]
+    fn a_tape_with_one_program_is_named_after_it() {
+        let deck = Deck::new(Some(tape_of(&["HELLO"])));
+        assert_eq!(deck.label(), Some("HELLO.BAS"));
+    }
+
+    #[test]
+    fn a_tape_with_several_programs_is_not_named_at_all() {
+        // Rather than the first one's name, which would be a guess about
+        // where the head is. See `Deck::name_of`.
+        let deck = Deck::new(Some(tape_of(&["ONE", "TWO"])));
+        assert_eq!(deck.label(), None);
+        assert!(deck.is_loaded());
+    }
+
+    #[test]
+    fn an_ejected_deck_forgets_the_name_with_the_tape() {
+        let mut deck = Deck::new(Some(tape_of(&["HELLO"])));
+        deck.eject();
+        assert!(!deck.is_loaded());
+        assert_eq!(deck.label(), None);
+    }
+
+    #[test]
+    fn inserting_replaces_the_tape_and_its_name() {
+        let mut deck = Deck::new(Some(tape_of(&["FIRST"])));
+        deck.insert(tape_of(&["SECOND"]));
+        assert_eq!(deck.label(), Some("SECOND.BAS"));
+    }
+
+    /// The length of what is actually in the reader, to tell two tapes apart
+    /// without a name.
+    fn in_the_reader(machine: &Machine) -> Option<u64> {
+        Some(machine.cassette()?.tape().duration_cycles())
+    }
+
+    /// Zeroed ROMs: nothing here runs a single instruction, and the reader
+    /// does not care what the monitor says.
+    fn bare_machine() -> Machine {
+        Machine::new(
+            &[0x00; to7_core::MONITOR_LEN],
+            &[0x00; to7_core::MC6846_ROM_LEN],
+        )
+    }
+
+    #[test]
+    fn fitting_an_empty_deck_empties_the_reader() {
+        let mut machine = bare_machine();
+        Deck::new(Some(tape_of(&["HELLO"]))).fit(&mut machine);
+        assert!(in_the_reader(&machine).is_some());
+
+        Deck::new(None).fit(&mut machine);
+        assert!(
+            in_the_reader(&machine).is_none(),
+            "an empty deck must take the tape out, not leave the old one in"
+        );
+    }
+
+    /// The bug this whole type exists to prevent: the machine gets the new
+    /// tape and the host keeps the old one, so the next reset silently puts
+    /// the start-up tape back.
+    #[test]
+    fn a_tape_swapped_mid_run_survives_the_reset_that_follows() {
+        let first = tape_of(&["FIRST"]);
+        let second = tape_of(&["SECOND", "THIRD"]);
+        assert_ne!(
+            first.tape().duration_cycles(),
+            second.tape().duration_cycles(),
+            "the two tapes must be distinguishable for this test to mean anything"
+        );
+
+        let mut deck = Deck::new(Some(first.clone()));
+        let mut machine = bare_machine();
+        deck.fit(&mut machine);
+        assert_eq!(
+            in_the_reader(&machine),
+            Some(first.tape().duration_cycles())
+        );
+
+        // The swap, mid-run: one call, on the machine that is already there.
+        deck.insert(second.clone());
+        deck.fit(&mut machine);
+        assert_eq!(
+            in_the_reader(&machine),
+            Some(second.tape().duration_cycles())
+        );
+
+        // The reset, which is a cold start: a brand new machine, fitted from
+        // the same deck.
+        let mut restarted = bare_machine();
+        deck.fit(&mut restarted);
+        assert_eq!(
+            in_the_reader(&restarted),
+            Some(second.tape().duration_cycles()),
+            "the reset went back to the tape the machine started with"
+        );
+    }
+
+    #[test]
+    fn a_tape_ejected_mid_run_stays_ejected_across_a_reset() {
+        let mut deck = Deck::new(Some(tape_of(&["HELLO"])));
+        deck.eject();
+
+        let mut restarted = bare_machine();
+        deck.fit(&mut restarted);
+        assert!(in_the_reader(&restarted).is_none());
+    }
+}
