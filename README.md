@@ -353,6 +353,13 @@ programs on a `.k7` into `.bas` files, by the rules of BASIC 1.0's own `LIST`
 routine; the two recorded programs list back into the text they were typed
 from, byte for byte. Protected and ASCII-saved programs are refused.
 
+**And a program can be written to a tape.** `to7-tools bas-to-k7` stores a
+`.bas` the way typing it at BASIC's prompt would, and writes the image the
+way `SAVE` does; the two recorded programs come out as their recordings, byte
+for byte. The tokeniser is checked against BASIC's own routine, called on the
+emulated machine: every keyword, fifty edge cases and three hundred random
+lines give the same bytes.
+
 Dumps of real tapes are read with their defects: bytes before the leader are
 skipped, a leader byte with a bit or two wrong is still leader, and a block
 whose checksum does not match goes on the tape as it is, for BASIC to report
@@ -397,7 +404,7 @@ Still absent, and deliberately: sound, the extension I/O, and writing to tape.
 | Keyboard | ✅ the 8 x 8 matrix; four keys measured against MAME, the rest transcribed and marked so |
 | Light pen | ✅ four pulses a frame on `CB1` → `FIRQ`, the counter it takes over, the button on the MC6846's port; **transcribed from MAME, not compared against it** |
 | Cassette | ✅ `.k7` in, the signal rebuilt and demodulated as MAME does, the motor on `CA2`; **256 of 256 samples agree with MAME away from a transition**, and BASIC's `LOAD` reads a tape we built. Read-only: no `SAVE` to tape |
-| Cassette tools | ✅ `wav-to-k7`: an audio recording into a `.k7`; `k7-to-bas`: tokenised BASIC programs into `.bas` text |
+| Cassette tools | ✅ `wav-to-k7`: an audio recording into a `.k7`; `k7-to-bas`: tokenised BASIC programs into `.bas` text; `bas-to-k7`: `.bas` text into a `.k7`, as `SAVE` writes it |
 | Sound | ⬜ |
 | Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, `--cassette`, reset, fullscreen, screenshot; no sound |
 

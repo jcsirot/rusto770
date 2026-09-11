@@ -116,6 +116,10 @@ pub const MARKER: [u8; 2] = [0x01, 0x3C];
 /// What separates blocks on the tape.
 pub const FILLER: u8 = 0xFF;
 
+/// How many filler bytes BASIC's `SAVE` writes in front of each block: ten,
+/// in both recordings of it. Twice the five its reader needs.
+pub const SAVE_FILLER: usize = 10;
+
 /// How many one-bits of tape go before and after a block that begins or ends
 /// a program.
 ///

@@ -30,10 +30,12 @@
 //! here: the file format is this crate's, the signal it becomes is
 //! `to7-core`'s.
 //!
-//! [`basic`] reads what a `.k7` carries when it is a BASIC program: the
-//! tokenised form BASIC keeps in memory, back to the text `LIST` prints. Its
-//! keyword tables are written into the code, so that listing a program needs
-//! no ROM, and a test holds them against the cartridge when it is there.
+//! [`basic`] handles what a `.k7` carries when it is a BASIC program, both
+//! ways: the tokenised form BASIC keeps in memory back to the text `LIST`
+//! prints, and a program's text stored as typing it would store it, written
+//! as `SAVE` writes it. Its keyword tables are written into the code, so that
+//! neither needs a ROM, and a test holds them against the cartridge when it
+//! is there.
 //!
 //! [`screenshot`] goes the other way, and belongs with the rest for the same
 //! reason: a frame written by the tools and a frame written by the frontend

@@ -336,6 +336,57 @@ Some lines of a longer program, as `SAVE` wrote them:
                 PRINT  "  S  O  U  S  -  P  R  O  G  R  A  M  M  E  "  :  RETURN
 ```
 
+### Entering a line
+
+When a line starting with a digit is typed, BASIC (the input loop at `$0403`)
+reads the line number, drops **one** space after it if there is one, and
+tokenises the rest with the routine at `$29A7`.
+
+| rule | effect |
+|---|---|
+| line number | decimal digits, at most 63 999; larger is an error |
+| after the number | exactly one space is dropped; a second one is kept in the text |
+| a number alone | deletes that line |
+| a number that exists | replaces that line |
+| order | lines are inserted in line-number order, whatever order they are typed in |
+| links | recomputed for the whole program after every change: each points just past its line's `$00` |
+
+### Tokenising a line
+
+The routine at `$29A7` reads the text left to right and writes the stored
+form:
+
+| input | stored as |
+|---|---|
+| space | a space |
+| `"` | the quote, then every character up to and including the closing quote (or the end of the line), unchanged |
+| `?` | `$AB`, the token of `PRINT` |
+| `'` | `:` `$8D`, then the rest of the line unchanged |
+| digits `0`–`9`, `:` and `;` | themselves |
+| any other character | the first keyword, in table order, that the text starting here spells; otherwise the character itself |
+
+Keyword matching:
+
+* The statement table is searched first, then the function table. The
+  **first** keyword in table order that matches wins, not the longest: a
+  keyword is compared character by character and matches when all of its
+  characters do.
+* Letters are compared in upper case: `print` is `PRINT`.
+* A statement keyword is stored as its token; a function keyword as `$FF`
+  and its token. `ELSE` is stored as `:` `$8F`.
+* After `REM`, the rest of the line is stored unchanged.
+* After `DATA`, characters are stored unchanged up to the next `:` outside
+  quotes.
+
+Variable names:
+
+* A letter that does not start a keyword starts a name. The letters and
+  digits that follow are stored as they are, without looking for keywords,
+  up to the first other character. `AFOR` is the name `AFOR`; `FORMAT` is
+  `FOR` followed by the name `MAT`.
+* Letters of a name are stored in upper case. Letters inside quotes, after
+  `REM` or `'`, and after `DATA` keep their case.
+
 ### Listing a program
 
 `LIST` (the loop at `$121B`) prints each line as its number in decimal, one
@@ -530,6 +581,56 @@ The keyword tables used for decoding are part of the tool
 (`to7_files::basic::STATEMENTS` and `FUNCTIONS`); the tool does not read the
 cartridge.
 
+## Writing a `.bas` as a `.k7`
+
+A program's text can be written to a tape image, as `SAVE"NAME"` would write
+it:
+
+```bash
+cargo run -p to7-tools -- bas-to-k7 program.bas -o program.k7 --name NAME
+```
+
+Each line of the text is stored as typing it at BASIC's prompt would store
+it, by the rules of [Entering a line](#entering-a-line) and
+[Tokenising a line](#tokenising-a-line): the line number, one space after it
+dropped, the rest tokenised; lines in line-number order, a repeated number
+replacing its line, a number alone deleting it. Blank lines are ignored, and
+both `LF` and `CR LF` line endings are accepted. The links are laid out for
+`$65F5`.
+
+The image is written as `SAVE` writes it: ten `$FF` bytes before each block,
+a 20-byte start block, the program's data blocks of up to 255 bytes, and an
+end block.
+
+| option | effect |
+|---|---|
+| `-o` | the `.k7` to write; otherwise the text's path with `.k7` |
+| `--name` | the name on the tape, 1 to 8 printable ASCII characters, used as given |
+| no `--name` | the file's name in upper case, letters and digits kept and anything else `_`, cut to 8; `PROGRAM` if nothing is left |
+
+The extension on the tape is `BAS`, the file type `$00` and the mode `$00`.
+
+A line is refused, with its line number in the text, and nothing is written,
+when:
+
+| condition | reason |
+|---|---|
+| a line that is not blank does not start with a number | no line number |
+| the number is above 63 999 | line number too large |
+| a character is not printable ASCII or a tab | cannot be typed on the machine |
+| the stored program is 65 536 bytes or more | too long for the header's length |
+
+The output agrees with BASIC 1.0's own routines:
+
+* the two recorded fixtures, `hello.bas` and `essai.bas`, give their `SAVE`
+  recordings byte for byte;
+* the tokeniser gives the same bytes as the routine at `$29A7`, called
+  directly on the emulated machine, for every keyword of both tables in
+  upper and lower case, for fifty lines exercising the rules, and for three
+  hundred seeded random lines (`crates/to7-tools/tests/tokeniser_oracle.rs`);
+* a program written from its text loads with `LOAD` into the bytes it was
+  tokenised to.
+
 ## Implementation status
 
 | feature | status |
@@ -540,7 +641,7 @@ cartridge.
 | raw audio (`.wav`) tapes | not played directly; convert with `wav-to-k7` |
 | listing tokenised BASIC programs | implemented, `k7-to-bas` |
 | listing protected or ASCII-saved programs | not implemented; refused |
-| writing a `.k7` from a `.bas` | not implemented |
+| writing a `.k7` from a `.bas` | implemented, `bas-to-k7` |
 | the MC6846 `CP2` buzzer | not implemented |
 
 Loading never bypasses the ROM: the bytes reach memory only through the
@@ -556,10 +657,13 @@ monitor's demodulation routine and BASIC's block reader.
 | `crates/to7-files/src/k7.rs` | `.k7` parsing, errors, program names, and building the `Tape` |
 | `crates/to7-desktop/src/main.rs` | the `--cassette` option |
 | `crates/to7-tools/src/wav.rs` | decoding a `.wav` recording into a `.k7` (`wav-to-k7`) |
-| `crates/to7-files/src/basic.rs` | the keyword tables, and a tokenised program back to text |
+| `crates/to7-files/src/basic.rs` | the keyword tables; a tokenised program to text and back; the image `SAVE` writes |
 | `crates/to7-tools/src/k7_to_bas.rs` | which file each program on a tape is written to (`k7-to-bas`) |
+| `crates/to7-tools/src/bas_to_k7.rs` | the name a program goes under on the tape (`bas-to-k7`) |
 | `crates/to7-files/tests/basic_tables.rs` | the keyword tables against the cartridge's, when it is present |
 | `crates/to7-tools/tests/k7_to_bas.rs` | `k7-to-bas` run on the fixtures |
+| `crates/to7-tools/tests/bas_to_k7.rs` | `bas-to-k7` run on the fixtures |
+| `crates/to7-tools/tests/tokeniser_oracle.rs` | the tokeniser against the ROM's own routine at `$29A7`, on the emulated machine |
 | `crates/to7-core/tests/cassette.rs` | the wiring, driven through the register addresses |
 | `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading synthetic tapes and a tape BASIC saved |
 | `crates/to7-files/tests/fixtures/` | two programs written by BASIC's `SAVE`, as `.k7`, with their `.bas` source |

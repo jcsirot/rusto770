@@ -47,7 +47,9 @@ use clap::{Parser, Subcommand};
 use to7_files::romset;
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
 use to7_tools::config::{Configuration, Fingerprint};
-use to7_tools::{batch, boot, corpus, coverage, harvest, k7_to_bas, pen, probe, video, wav};
+use to7_tools::{
+    bas_to_k7, batch, boot, corpus, coverage, harvest, k7_to_bas, pen, probe, video, wav,
+};
 
 #[derive(Debug, Parser)]
 #[command(about = "The MAME-derived corpus, the boot comparison, and the screen")]
@@ -262,6 +264,23 @@ enum Command {
     /// demodulates a tape, framed into bytes, and cut to start at the first
     /// block. The blocks are then listed — names, sizes, checksums and the
     /// data itself — so that what the writer put on tape can be read.
+    /// Writes a BASIC program's text to a `.k7`, as `SAVE"NAME"` would.
+    ///
+    /// Each line is stored the way typing it at BASIC's prompt would store
+    /// it — in line-number order, a repeated number replacing its line, a
+    /// number alone deleting it — and the blocks are written as `SAVE`
+    /// writes them.
+    BasToK7 {
+        /// The program's text.
+        bas: PathBuf,
+        /// Where the `.k7` goes. Defaults to the text's name with `.k7`.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// The name on the tape, up to eight characters. Defaults to the
+        /// file's name in upper case.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Lists the BASIC programs on a `.k7` into `.bas` files.
     ///
     /// One program: the file `--output` names, or the tape's name with
@@ -393,11 +412,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             probe,
         } => run_probes(&romset, &dumps_dir, probe.as_deref()),
         Command::Pen(options) => point_the_pen(&options),
-        Command::K7ToBas { k7, output } => k7_to_bas_files(&k7, output.as_deref()),
-        Command::WavToK7 { wav, output } => {
-            let output = output.unwrap_or_else(|| wav.with_extension("k7"));
-            wav_to_k7(&wav, &output)
+        Command::BasToK7 { bas, output, name } => {
+            bas_to_k7_file(&bas, output.as_deref(), name.as_deref())
         }
+        Command::K7ToBas { k7, output } => k7_to_bas_files(&k7, output.as_deref()),
+        Command::WavToK7 { wav, output } => wav_to_k7(&wav, output.as_deref()),
         Command::Boot {
             trace,
             romset,
@@ -1127,6 +1146,35 @@ fn probe_script(out_dir: &Path, name: Option<&str>) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+/// Tokenises a program's text and writes it to a `.k7`.
+fn bas_to_k7_file(
+    input: &Path,
+    output: Option<&Path>,
+    name: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let output = &output.map_or_else(|| input.with_extension("k7"), Path::to_path_buf);
+    let name = match name {
+        Some(name) => bas_to_k7::checked_name(name)?,
+        None => bas_to_k7::default_name(input),
+    };
+    let source = std::fs::read_to_string(input).map_err(|e| format!("{}: {e}", input.display()))?;
+    let program =
+        to7_files::basic::tokenise(&source).map_err(|e| format!("{}: {e}", input.display()))?;
+    let image = to7_files::basic::save(&name, &program);
+    std::fs::write(output, &image).map_err(|e| format!("{}: {e}", output.display()))?;
+
+    let lines = to7_files::basic::detokenise(&program)
+        .map(|text| text.lines().count())
+        .unwrap_or_default();
+    println!(
+        "{name}.BAS: {lines} line(s), {} bytes of program, {} data block(s) -> {}",
+        program.len(),
+        to7_files::k7::basic_program_blocks(&program).len(),
+        output.display()
+    );
+    Ok(())
+}
+
 /// Lists the programs on a tape into `.bas` files, and says what became of
 /// each.
 ///
@@ -1188,7 +1236,8 @@ fn k7_to_bas_files(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn st
 /// The file is written before it is checked, on purpose: a recording that
 /// decodes into something the parser refuses is exactly the case where the
 /// bytes are worth looking at.
-fn wav_to_k7(input: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
+fn wav_to_k7(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    let output = &output.map_or_else(|| input.with_extension("k7"), Path::to_path_buf);
     let (samples, rate) = wav::read(input)?;
     let decoded = wav::decode(&samples, rate);
     println!(
