@@ -47,7 +47,7 @@ use clap::{Parser, Subcommand};
 use to7_files::romset;
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
 use to7_tools::config::{Configuration, Fingerprint};
-use to7_tools::{batch, boot, corpus, coverage, harvest, pen, probe, video, wav};
+use to7_tools::{batch, boot, corpus, coverage, harvest, k7_to_bas, pen, probe, video, wav};
 
 #[derive(Debug, Parser)]
 #[command(about = "The MAME-derived corpus, the boot comparison, and the screen")]
@@ -262,6 +262,19 @@ enum Command {
     /// demodulates a tape, framed into bytes, and cut to start at the first
     /// block. The blocks are then listed — names, sizes, checksums and the
     /// data itself — so that what the writer put on tape can be read.
+    /// Lists the BASIC programs on a `.k7` into `.bas` files.
+    ///
+    /// One program: the file `--output` names, or the tape's name with
+    /// `.bas`. Several: one file per program, named after it, in the
+    /// directory `--output` names or beside the tape. A program that cannot
+    /// be listed — protected, saved as text — is reported and skipped.
+    K7ToBas {
+        /// The tape.
+        k7: PathBuf,
+        /// The `.bas` to write, or with several programs the directory.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     WavToK7 {
         /// The recording.
         wav: PathBuf,
@@ -380,6 +393,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             probe,
         } => run_probes(&romset, &dumps_dir, probe.as_deref()),
         Command::Pen(options) => point_the_pen(&options),
+        Command::K7ToBas { k7, output } => k7_to_bas_files(&k7, output.as_deref()),
         Command::WavToK7 { wav, output } => {
             let output = output.unwrap_or_else(|| wav.with_extension("k7"));
             wav_to_k7(&wav, &output)
@@ -1109,6 +1123,62 @@ fn probe_script(out_dir: &Path, name: Option<&str>) -> Result<(), Box<dyn std::e
         std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
         println!("{}: {}", p.name, p.about);
         println!("next: {}", runner.display());
+    }
+    Ok(())
+}
+
+/// Lists the programs on a tape into `.bas` files, and says what became of
+/// each.
+///
+/// Fails if nothing could be written; a tape with one program that cannot
+/// be listed and another that can is a success, with the first reported.
+fn k7_to_bas_files(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
+    let k7 = to7_files::k7::load(input)?;
+    if k7.leading > 0 {
+        println!(
+            "{}: {} byte(s) before the leader, skipped",
+            input.display(),
+            k7.leading
+        );
+    }
+    if k7.irregular_filler > 0 {
+        println!(
+            "{}: {} filler byte(s) other than $FF, taken for filler",
+            input.display(),
+            k7.irregular_filler
+        );
+    }
+    let outcomes = k7_to_bas::plan(&k7, input, output);
+    if outcomes.is_empty() {
+        return Err(format!("{}: no program on the tape", input.display()).into());
+    }
+    if outcomes.len() > 1 {
+        if let Some(directory) = output {
+            std::fs::create_dir_all(directory)
+                .map_err(|e| format!("{}: {e}", directory.display()))?;
+        }
+    }
+    let mut written = 0;
+    for outcome in &outcomes {
+        match &outcome.result {
+            Ok((path, text)) => {
+                std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+                println!(
+                    "{}: {} line(s) -> {}",
+                    outcome.name,
+                    text.lines().count(),
+                    path.display()
+                );
+                written += 1;
+            }
+            Err(e) => println!("{}: skipped, {e}", outcome.name),
+        }
+        for warning in &outcome.warnings {
+            println!("  warning: {warning}");
+        }
+    }
+    if written == 0 {
+        return Err(format!("{}: no program could be listed", input.display()).into());
     }
     Ok(())
 }

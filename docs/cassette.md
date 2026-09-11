@@ -336,18 +336,78 @@ Some lines of a longer program, as `SAVE` wrote them:
                 PRINT  "  S  O  U  S  -  P  R  O  G  R  A  M  M  E  "  :  RETURN
 ```
 
+### Listing a program
+
+`LIST` (the loop at `$121B`) prints each line as its number in decimal, one
+space, and the line's text as the routine at `$2941` decodes it into a
+255-character buffer at `$6445`:
+
+| bytes | printed as |
+|---|---|
+| `$00` | end of the line |
+| `$01`–`$7F` | the character itself |
+| `:` followed by `$8F` or `$8D` | nothing: `ELSE` and `'` are stored behind a colon, and the colon is not shown |
+| `$80`–`$FE` | the statement keyword at index *byte* − `$80` |
+| `$FF` then `$80`–`$FF` | the function keyword at index *second byte* − `$80` |
+
+Keywords are printed exactly as the table spells them, with no space added
+before or after. The keyword tables are found through a list of table
+descriptors that BASIC copies from `$38A9` to `$6200` at start-up — one count
+byte, a pointer to the words, and a pointer to the handlers, per table:
+
+| descriptor | count | words | handlers |
+|---|---|---|---|
+| statements | 86 | `$0092` | `$026B` |
+| functions | 39 | `$01CF` | `$0020` |
+
+An index beyond a table's count moves on to the next descriptor ten bytes
+further; BASIC 1.0 on its own leaves those empty, and a token that reaches
+one prints as `!`. Text beyond 255 characters in a line is cut.
+
+### Protected programs
+
+`SAVE"NAME",P` writes the header byte **`$FE`** instead of `$FF`, and the
+program scrambled byte by byte. Two counters run alongside the bytes, *c₁*
+from 11 down to 1 and *c₂* from 13 down to 1, each starting again when it
+reaches zero; with *K₁* and *K₂* two key tables in the cartridge, read at
+`$19C3 + c₁` and `$2709 + c₂`:
+
+| | transformation of each byte *b* |
+|---|---|
+| `SAVE"NAME",P` | ((*b* − *c₁*) ⊕ *K₁*\[*c₁*\] ⊕ *K₂*\[*c₂*\]) + *c₂* |
+| `LOAD` | ((*b* − *c₂*) ⊕ *K₂*\[*c₂*\] ⊕ *K₁*\[*c₁*\]) + *c₁* |
+
+with subtraction and addition modulo 256. `LOAD` restores the program and
+sets a flag that makes `LIST` and `SAVE` refuse it.
+
+### Loading
+
+`LOAD` reads the header byte, then the length, and uses the length only to
+check that the program fits in memory; the program itself is read until the
+end of the file.
+
 ### Parser rules
 
-`to7-files::k7::parse` accepts a file only if all of these hold:
+`to7-files::k7::parse` reads a file as a sequence of blocks separated by
+filler.
 
-* filler bytes are exactly `$FF`;
-* every block starts with `$01 $3C`, has a known type, and is complete;
-* every checksum matches;
-* the last block is an end block.
+| in the file | handling | reported as |
+|---|---|---|
+| bytes before the first filler byte or block | skipped | `K7::leading` |
+| a filler byte other than `$FF` with at least five bits set | taken for filler; written to the tape as `$FF` | `K7::irregular_filler` |
+| a block whose checksum does not match | kept, and written to the tape with the file's checksum byte; BASIC reports an I/O error when it reads it | `Block::is_intact`, `K7::damaged`, `File::damaged` |
+| a last program with no end block | kept | `File::ended` |
+| bytes after the last end block that do not form a block | ignored | `K7::trailing` |
 
-Anything else is refused with an error naming the offset. Bytes after the
-last end block that do not form a block are ignored and counted
-(`K7::trailing`).
+A byte with five or more bits set is taken for filler; the block marker's
+`$01` has one bit set and is never taken for filler.
+
+The file is refused, with an error naming the offset, when:
+
+* a block does not start with `$01 $3C`;
+* a block has a type other than `$00`, `$01` or `$FF`;
+* the file ends inside a block;
+* the file holds no block.
 
 The parser does not enforce the five-byte filler minimum. A block with fewer
 filler bytes in front of it parses, and the filler count is kept as it is in
@@ -421,6 +481,55 @@ falling edge — was measured on synthetic recordings at 22.05, 44.1 and
 48 kHz: every offset from 22 to 54 hundredths decodes correctly, and the
 tests keep a margin of twelve either side.
 
+## Listing a `.k7` as text
+
+The BASIC programs on a tape can be written out as `.bas` text files:
+
+```bash
+cargo run -p to7-tools -- k7-to-bas tape.k7 -o program.bas
+```
+
+Each program is decoded with the rules of [Listing a program](#listing-a-program):
+one line per stored line, its number, one space, its text, and a newline.
+The lines are read consecutively; the links are not followed. Unlike `LIST`,
+a line is not cut at 255 characters.
+
+| tape holds | output |
+|---|---|
+| one program | the file given with `-o`; otherwise the tape's path with `.bas` |
+| several programs | one file per program, named after the program's name on the tape, in the directory given with `-o` or beside the tape; a repeated name gets `-2`, `-3`, … in tape order |
+
+In a file name, characters other than letters, digits, `-` and `_` become
+`_`, and a blank name becomes `PROGRAM`.
+
+A program is refused, with the reason printed, when:
+
+| condition | reason |
+|---|---|
+| file type is not `$00` | not a BASIC program |
+| mode is not `$00` | not a tokenised program |
+| header byte is `$FE` | protected program |
+| header byte is neither `$FF` nor `$FE` | unknown header |
+| a line or the final zero link is missing | truncated program |
+
+The other programs on the tape are still written. The command fails only if
+no program could be written.
+
+A program that is written can come with warnings:
+
+| condition | warning |
+|---|---|
+| a block of the program has a checksum that does not match | BASIC would refuse to load the program; the listing may hold errors |
+| the program has no end block | the dump stops part-way through it |
+| the header's length differs from the length of the program | both lengths; `LOAD` uses the header's length only to check memory, and reads the program to the end of the file |
+
+Before the programs, the tool reports the bytes skipped before the leader and
+the filler bytes other than `$FF`.
+
+The keyword tables used for decoding are part of the tool
+(`to7_files::basic::STATEMENTS` and `FUNCTIONS`); the tool does not read the
+cartridge.
+
 ## Implementation status
 
 | feature | status |
@@ -429,6 +538,9 @@ tests keep a margin of twelve either side.
 | motor control through `CA2` | implemented |
 | writing to tape (`SAVE`) | not implemented; the MC6846 computes `CTO`, but nothing records it |
 | raw audio (`.wav`) tapes | not played directly; convert with `wav-to-k7` |
+| listing tokenised BASIC programs | implemented, `k7-to-bas` |
+| listing protected or ASCII-saved programs | not implemented; refused |
+| writing a `.k7` from a `.bas` | not implemented |
 | the MC6846 `CP2` buzzer | not implemented |
 
 Loading never bypasses the ROM: the bytes reach memory only through the
@@ -444,6 +556,10 @@ monitor's demodulation routine and BASIC's block reader.
 | `crates/to7-files/src/k7.rs` | `.k7` parsing, errors, program names, and building the `Tape` |
 | `crates/to7-desktop/src/main.rs` | the `--cassette` option |
 | `crates/to7-tools/src/wav.rs` | decoding a `.wav` recording into a `.k7` (`wav-to-k7`) |
+| `crates/to7-files/src/basic.rs` | the keyword tables, and a tokenised program back to text |
+| `crates/to7-tools/src/k7_to_bas.rs` | which file each program on a tape is written to (`k7-to-bas`) |
+| `crates/to7-files/tests/basic_tables.rs` | the keyword tables against the cartridge's, when it is present |
+| `crates/to7-tools/tests/k7_to_bas.rs` | `k7-to-bas` run on the fixtures |
 | `crates/to7-core/tests/cassette.rs` | the wiring, driven through the register addresses |
 | `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading synthetic tapes and a tape BASIC saved |
 | `crates/to7-files/tests/fixtures/` | two programs written by BASIC's `SAVE`, as `.k7`, with their `.bas` source |
