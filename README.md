@@ -440,18 +440,23 @@ Together they produce all four platforms, in one directory:
 
 ```
 dist/
-  linux-x86_64/to7-desktop
-  linux-aarch64/to7-desktop
-  windows-x86_64/to7-desktop.exe
-  macos-x86_64/to7-desktop
-  macos-aarch64/to7-desktop
+  linux-x86_64/rusto770
+  linux-aarch64/rusto770
+  windows-x86_64/rusto770.exe
+  macos-x86_64/rusto770
+  macos-aarch64/rusto770
 ```
+
+**The binary is `rusto770` and the crate is `to7-desktop`.** On macOS that is
+not a preference: with no `.app` bundle to read a `CFBundleName` out of, AppKit
+titles the application menu with the process name, which is the executable's
+file name. See `crates/to7-desktop/Cargo.toml`.
 
 The first command needs Docker with buildx and nothing else — no Rust
 toolchain on the host, no development packages. The second needs Xcode's
 command line tools, because it is the one that cannot be containerised.
 
-Only `to7-desktop` is shipped. `to7-tools` is instrumentation for this
+Only the frontend is shipped. `to7-tools` is instrumentation for this
 repository's own measurements, and `asm6809` is a library with no binary
 target at all. ROMs are neither built nor bundled: they are not
 redistributable, `.dockerignore` keeps `roms/` out of the build context
