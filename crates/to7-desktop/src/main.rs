@@ -18,6 +18,7 @@ use to7_core::{Machine, System};
 use to7_desktop::keymap::{self, Host, Modifier, Named};
 use to7_desktop::pace::{self, Pace};
 use to7_desktop::scale;
+use to7_desktop::transport::{self, Deck};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
@@ -74,28 +75,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_deref()
         .map(to7_files::k7::load)
         .transpose()?;
-    // A tape has no directory, so the names on it are the only way to know
-    // what to ask for: `CLOAD` takes the next program and `CLOAD"NAME"` hunts
-    // for one. Printing them costs a line and saves guessing.
     if let Some(k7) = &cassette {
-        for program in k7.programs() {
-            println!("cassette: {}.{}", program.name, program.extension);
-        }
-        // A dump's defects are tolerated, and said: see `to7_files::k7`.
-        if k7.leading > 0 || k7.irregular_filler > 0 {
-            println!(
-                "cassette: {} byte(s) skipped before the leader, {} filler byte(s) other than $FF",
-                k7.leading, k7.irregular_filler
-            );
-        }
-        let damaged = k7.damaged();
-        if !damaged.is_empty() {
-            println!(
-                "cassette: {} block(s) with a checksum that does not match — BASIC will \
-                 report an I/O error when it reads them",
-                damaged.len()
-            );
-        }
+        report(k7);
     }
 
     let event_loop = EventLoop::new()?;
@@ -103,31 +84,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ms whether or not anything happened, so the loop asks to be called back
     // and `about_to_wait` decides how long to give the host in between.
     event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.run_app(&mut Emulator::new(roms, cartridge, cassette, options.scale))?;
+    event_loop.run_app(&mut Emulator::new(
+        roms,
+        cartridge,
+        Deck::new(cassette),
+        options.scale,
+    ))?;
     Ok(())
 }
 
-/// A machine with the ROMs and whatever is in the slot.
+/// What is on a tape, and what is wrong with it.
+///
+/// One function because there are now two ways a tape arrives — the
+/// `--cassette` flag and the menu — and a defect worth saying at start-up is
+/// worth saying at an insertion too.
+///
+/// The names go on stdout because they are information: a tape has no
+/// directory, so the names on it are the only way to know what to ask for —
+/// `CLOAD` takes the next program and `CLOAD"NAME"` hunts for one. The defects
+/// go on stderr with everything else in this file that is a complaint. Neither
+/// stops anything: a dump's defects are tolerated, and said. See
+/// `to7_files::k7`.
+fn report(k7: &to7_files::K7) {
+    for program in k7.programs() {
+        println!("cassette: {}.{}", program.name, program.extension);
+    }
+    if k7.leading > 0 || k7.irregular_filler > 0 {
+        eprintln!(
+            "cassette: {} byte(s) skipped before the leader, {} filler byte(s) other than $FF",
+            k7.leading, k7.irregular_filler
+        );
+    }
+    let damaged = k7.damaged();
+    if !damaged.is_empty() {
+        eprintln!(
+            "cassette: {} block(s) with a checksum that does not match — BASIC will \
+             report an I/O error when it reads them",
+            damaged.len()
+        );
+    }
+}
+
+/// A machine with the ROMs and whatever is in the slot and the reader.
 ///
 /// One function because the reset key needs to do exactly what the start-up
 /// did; two copies of this is how a reset comes to differ from a cold start.
-fn build(
-    roms: &to7_files::Roms,
-    cartridge: Option<&to7_files::Image>,
-    cassette: Option<&to7_files::K7>,
-) -> Machine {
+///
+/// The tape comes through `Deck::fit` rather than being inserted here, because
+/// a tape can also arrive while the machine is already running and the two
+/// paths must not be able to disagree. See [`to7_desktop::transport::Deck`].
+fn build(roms: &to7_files::Roms, cartridge: Option<&to7_files::Image>, deck: &Deck) -> Machine {
     let mut machine = Machine::with_cartridge(
         &roms.monitor,
         &roms.mc6846,
         cartridge.map(to7_files::Image::cartridge),
     );
-    // The signal is built here, once, from the parsed blocks; everything
-    // after that — the motor, the head, the demodulation — is the machine's.
-    // A frontend that knew what a pulse was would be a frontend deciding
-    // something about a TO7/70.
-    if let Some(k7) = cassette {
-        machine.insert_cassette(k7.tape());
-    }
+    deck.fit(&mut machine);
     machine
 }
 
@@ -238,6 +250,183 @@ const fn named_host(named: NamedKey) -> Option<Host> {
     Some(Host::Named(named))
 }
 
+/// The native menu bar, where the platform has one a `winit` window can carry.
+///
+/// It lives in the binary rather than in the library for the reason the crate
+/// docs give: a native menu is not unit-testable, and the part of it that
+/// *is* — which entries are usable, and when — is
+/// [`to7_desktop::transport::items`], which this module only obeys.
+///
+/// # Not on Linux
+///
+/// `muda` attaches a menu to a GTK window and a `winit` window is not one, so
+/// the dependency is gated to macOS and Windows in `Cargo.toml`, and so is
+/// this module. Everything the menu offers stays reachable elsewhere on every
+/// platform: `--cassette` puts a tape in at start-up, and no keyboard shortcut
+/// changed.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod menu {
+    use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+    use to7_desktop::transport::Items;
+
+    /// What a click on the menu asked for.
+    ///
+    /// Only two, because only two do anything. `Play` is the mode the deck is
+    /// always in and `Record` is disabled, so neither can ask for a change.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Action {
+        /// Choose a `.k7` and put it in.
+        Insert,
+        /// Take out what is in there.
+        Eject,
+    }
+
+    /// The menu bar, and the items whose state has to be kept up.
+    pub struct Bar {
+        /// The bar itself. Kept because dropping it drops the menu off the
+        /// window, and because `attach` needs it: on macOS it is what the
+        /// application bar *is*.
+        root: Menu,
+        insert: MenuItem,
+        eject: MenuItem,
+        play: CheckMenuItem,
+        record: CheckMenuItem,
+        /// What was last pushed to the items, so that fifty frames a second do
+        /// not become fifty rounds of `set_enabled` a second.
+        shown: Option<Items>,
+    }
+
+    impl std::fmt::Debug for Bar {
+        /// By hand: nothing in `muda` derives it and the workspace warns on a
+        /// missing one.
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Bar")
+                .field("shown", &self.shown)
+                .finish_non_exhaustive()
+        }
+    }
+
+    impl Bar {
+        /// Builds the bar. `None` if the platform refused any part of it, which
+        /// is not fatal: the window and every keyboard shortcut work without a
+        /// menu.
+        pub fn new() -> Option<Self> {
+            let insert = MenuItem::new("Insert Cassette…", true, None);
+            let eject = MenuItem::new("Eject Cassette", false, None);
+            // Checked and enabled: playing is the only thing this deck does.
+            let play = CheckMenuItem::new("Play", false, true, None);
+            // Disabled, and labelled so that the greying explains itself
+            // rather than looking like a bug. It is wired to nothing at all —
+            // writing a tape is its own milestone.
+            let record = CheckMenuItem::new("Record (needs SAVE support)", false, false, None);
+
+            // No accelerators anywhere in here. The frontend's shortcuts are
+            // `command` and `shortcut` in the parent module and they are not
+            // being touched; a second place where keys are bound is a second
+            // place to check before adding one.
+            let cassette = Submenu::new("Cassette", true);
+            cassette
+                .append_items(&[
+                    &insert,
+                    &eject,
+                    &PredefinedMenuItem::separator(),
+                    &play,
+                    &record,
+                ])
+                .ok()?;
+
+            let root = Menu::new();
+            // On macOS the **first** submenu is the application menu, whatever
+            // it is called — so without one here, `Cassette` would become it
+            // and its entries would sit under the application's own name. It
+            // also carries the Quit that a Mac application is expected to
+            // have.
+            #[cfg(target_os = "macos")]
+            {
+                let app = Submenu::new("rusto770", true);
+                app.append_items(&[
+                    &PredefinedMenuItem::hide(None),
+                    &PredefinedMenuItem::separator(),
+                    &PredefinedMenuItem::quit(None),
+                ])
+                .ok()?;
+                root.append(&app).ok()?;
+            }
+            root.append(&cassette).ok()?;
+
+            Some(Self {
+                root,
+                insert,
+                eject,
+                play,
+                record,
+                shown: None,
+            })
+        }
+
+        /// Puts the bar where the platform keeps one.
+        ///
+        /// On macOS that is the application, not the window, and it can only
+        /// be done once `NSApp` exists — which is why this is called from
+        /// `resumed` and not from [`Bar::new`].
+        #[allow(unused_variables)]
+        pub fn attach(&self, window: &winit::window::Window) {
+            #[cfg(target_os = "macos")]
+            self.root.init_for_nsapp();
+
+            #[cfg(target_os = "windows")]
+            {
+                use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let Ok(handle) = window.window_handle() {
+                    if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+                        let _ = self.root.init_for_hwnd(isize::from(win32.hwnd));
+                    }
+                }
+            }
+        }
+
+        /// Makes the items agree with `items`.
+        ///
+        /// The rule itself is `transport::items`, which is tested; this is the
+        /// half that pushes it into the window system.
+        pub fn refresh(&mut self, items: Items) {
+            if self.shown == Some(items) {
+                return;
+            }
+            self.insert.set_enabled(items.insert);
+            self.eject.set_enabled(items.eject);
+            self.play.set_enabled(items.play);
+            self.record.set_enabled(items.record);
+            self.shown = Some(items);
+        }
+
+        /// What was clicked since the last look, if anything.
+        ///
+        /// `muda` delivers on a channel of its own rather than through
+        /// `winit`'s, so the loop has to read both. This read is **not
+        /// blocking**: one `try_recv` per frame, which bounds the delay
+        /// between a click and its effect at one frame — 20 ms — and costs the
+        /// pacing nothing, because the loop is already being called back every
+        /// frame and this happens before any of the arithmetic in `pace`.
+        pub fn poll(&self) -> Option<Action> {
+            let event = MenuEvent::receiver().try_recv().ok()?;
+            let id = event.id();
+            if id == self.insert.id() {
+                return Some(Action::Insert);
+            }
+            if id == self.eject.id() {
+                return Some(Action::Eject);
+            }
+            if id == self.play.id() {
+                // A check item toggles itself when clicked, and Play is not a
+                // thing that can be turned off: put the tick back.
+                self.play.set_checked(true);
+            }
+            None
+        }
+    }
+}
+
 /// The machine, the window it is shown in, and where the loop has got to.
 struct Emulator {
     system: System<Machine>,
@@ -249,7 +438,11 @@ struct Emulator {
     /// reset here is a cold start, and a cold start has the cassette at its
     /// first bit. A real RESET button would leave the tape where it was, and
     /// this frontend does not pretend to be one — see [`Emulator::reset`].
-    cassette: Option<to7_files::K7>,
+    ///
+    /// Unlike the ROMs and the cartridge it is also written to while the
+    /// machine runs, when a tape is swapped. Everything about keeping it and
+    /// the machine in step is [`Deck`]'s.
+    deck: Deck,
     /// Set once the event loop has come up. `winit` will not create a window
     /// before that, and on some platforms may tear one down and ask again.
     window: Option<Arc<Window>>,
@@ -290,6 +483,21 @@ struct Emulator {
     cursor: Option<(f64, f64)>,
     /// Whether the left button is down, which is the pen in contact.
     contact: bool,
+    /// The title the window is currently wearing.
+    ///
+    /// Cached because the title is recomputed every frame and only changes
+    /// when the percentage does: `set_title` is a call into the window system
+    /// fifty times a second otherwise, and on some platforms a title reset to
+    /// the same string still makes the bar flicker.
+    title: String,
+    /// Whether the cursor is currently the waiting one. Cached for the same
+    /// reason as [`Emulator::title`].
+    waiting: bool,
+    /// The native menu bar, where there is one. `None` on Linux, and also on
+    /// the other two if the platform refused to build it — a missing menu
+    /// costs nothing that the keyboard and `--cassette` do not still provide.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    menu: Option<menu::Bar>,
 }
 
 impl std::fmt::Debug for Emulator {
@@ -309,14 +517,14 @@ impl Emulator {
     fn new(
         roms: to7_files::Roms,
         cartridge: Option<to7_files::Image>,
-        cassette: Option<to7_files::K7>,
+        deck: Deck,
         scale: u32,
     ) -> Self {
         Self {
-            system: System::new(build(&roms, cartridge.as_ref(), cassette.as_ref())),
+            system: System::new(build(&roms, cartridge.as_ref(), &deck)),
             roms,
             cartridge,
-            cassette,
+            deck,
             window: None,
             pixels: None,
             scale,
@@ -328,8 +536,87 @@ impl Emulator {
             stopped: false,
             cursor: None,
             contact: false,
+            title: String::from(transport::TITLE),
+            waiting: false,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            menu: menu::Bar::new(),
         }
     }
+
+    /// Puts a tape in, from a file chosen in the host's own dialog.
+    ///
+    /// The same two steps `main` takes for `--cassette`, and the same
+    /// `report`: a defect worth a line at start-up is worth one here. What it
+    /// adds is that a file the parser refuses gets said **in a dialog** — a
+    /// click that does nothing visible, with the reason on a terminal that may
+    /// not be on screen, is a click that looks like a bug in the emulator.
+    ///
+    /// Cancelling changes nothing. `rfd` says so by returning `None`, which is
+    /// the whole of the distinction between "chose nothing" and "chose a file".
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn choose_cassette(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Thomson cassette", &["k7", "K7"])
+            .set_title("Insert a cassette")
+            .pick_file()
+        else {
+            return;
+        };
+
+        match to7_files::k7::load(&path) {
+            Ok(k7) => {
+                report(&k7);
+                self.deck.insert(k7);
+                self.deck.fit(self.system.bus_mut());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("That is not a cassette this can read")
+                    .set_description(e.to_string())
+                    .show();
+            }
+        }
+    }
+
+    /// Takes the tape out, of the deck and of the machine at once.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn eject_cassette(&mut self) {
+        self.deck.eject();
+        self.deck.fit(self.system.bus_mut());
+    }
+
+    /// Reads whatever the menu has to say, and does it.
+    ///
+    /// The clock is re-origined afterwards, and that is not tidiness. Both
+    /// dialogs are modal and hold the event loop for as long as somebody takes
+    /// to find a file — seconds, or minutes. `pace` would then see every
+    /// deadline in that gap as missed, drop them all, and report a few
+    /// thousand abandoned frames at exit as though the emulator could not keep
+    /// up. It kept up perfectly; nobody was asking it to run. Starting the
+    /// count again is what `resumed` already does for the time the window
+    /// system takes to come up, for the same reason.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn serve_the_menu(&mut self) {
+        let Some(action) = self.menu.as_ref().and_then(menu::Bar::poll) else {
+            return;
+        };
+        match action {
+            menu::Action::Insert => self.choose_cassette(),
+            menu::Action::Eject => self.eject_cassette(),
+        }
+        self.start = Instant::now();
+        self.frame = 0;
+        // The machine has a different tape in it, or none: say so at once
+        // rather than at the next frame.
+        self.feedback();
+    }
+
+    /// Nothing to serve where there is no menu. See the [`menu`] module.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[allow(clippy::unused_self)]
+    const fn serve_the_menu(&mut self) {}
 
     /// Runs one frame's worth of cycles, then draws what came out.
     ///
@@ -356,6 +643,71 @@ impl Emulator {
         }
         self.frame += 1;
         self.draw();
+        self.feedback();
+    }
+
+    /// Says on the window what the cassette is doing.
+    ///
+    /// Two signals, both additive and neither load-bearing: the cursor becomes
+    /// the host's waiting one while the motor turns, and the title carries how
+    /// far the tape has got. A `LOAD` at 900 baud takes real seconds and until
+    /// now said so only in a console line printed before the window existed.
+    ///
+    /// Read from the machine rather than tracked here: the motor is the system
+    /// PIA's `CA2` and the head is the cassette's own, and a frontend keeping
+    /// its own copy of either would be a frontend that could disagree with the
+    /// machine about them.
+    ///
+    /// Once a frame, which is fifty times a second — hence the two caches. The
+    /// arithmetic is `transport`'s and tested there; what is here is the pair
+    /// of window-system calls it feeds.
+    fn feedback(&mut self) {
+        let Some(window) = self.window.as_ref() else {
+            return;
+        };
+        let motor = self
+            .system
+            .bus()
+            .cassette()
+            .is_some_and(to7_core::Cassette::motor);
+        let progress = self
+            .system
+            .bus()
+            .cassette()
+            .filter(|_| motor)
+            .map(|cassette| {
+                transport::percent(
+                    cassette.position_cycles(),
+                    cassette.tape().duration_cycles(),
+                )
+            });
+
+        let title = transport::title(self.deck.label(), progress);
+        if title != self.title {
+            window.set_title(&title);
+            self.title = title;
+        }
+
+        if motor != self.waiting {
+            // Back to the crosshair rather than to the arrow: the mouse **is**
+            // the light pen here, and the window was created with a crosshair
+            // for that reason. "The default" for this window is not the
+            // platform's default.
+            window.set_cursor(if motor {
+                winit::window::CursorIcon::Wait
+            } else {
+                winit::window::CursorIcon::Crosshair
+            });
+            self.waiting = motor;
+        }
+
+        // The same two facts the cursor and the title are built from decide
+        // which menu entries make sense. The rule is `transport::items` and is
+        // tested there; `Bar::refresh` only obeys it.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(bar) = self.menu.as_mut() {
+            bar.refresh(transport::items(self.deck.is_loaded(), motor));
+        }
     }
 
     /// A host key going down or coming up.
@@ -443,11 +795,7 @@ impl Emulator {
     /// rewinding the tape**, which a real reset would not do. Same reason:
     /// this is the program starting over, not a button being modelled.
     fn reset(&mut self) {
-        self.system = System::new(build(
-            &self.roms,
-            self.cartridge.as_ref(),
-            self.cassette.as_ref(),
-        ));
+        self.system = System::new(build(&self.roms, self.cartridge.as_ref(), &self.deck));
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.
         self.aim_the_pen();
@@ -540,7 +888,10 @@ impl ApplicationHandler for Emulator {
             to7_core::HEIGHT as u32 * self.scale,
         );
         let attributes = Window::default_attributes()
-            .with_title("rusto770 – TO7/70 Emulator")
+            // From `transport`, which is also what `feedback` builds on: a
+            // window whose name is written in two places is a window that ends
+            // up with two names.
+            .with_title(&self.title)
             .with_cursor(winit::window::CursorIcon::Crosshair)
             .with_inner_size(size);
 
@@ -565,6 +916,12 @@ impl ApplicationHandler for Emulator {
                 event_loop.exit();
                 return;
             }
+        }
+        // After the window exists, because on macOS the bar belongs to
+        // `NSApp` and there is no `NSApp` before the event loop has come up.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(bar) = self.menu.as_ref() {
+            bar.attach(&window);
         }
         self.window = Some(window);
 
@@ -651,6 +1008,13 @@ impl ApplicationHandler for Emulator {
     /// in `pace`; what is here is the split between handing time back to the
     /// host and holding on to it.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Before the pacing rather than after it: a click that inserts a tape
+        // opens a modal dialog, and `serve_the_menu` re-origins the clock on
+        // the way out. Doing it here means the frame this call goes on to run
+        // is the first of the new count, and none of `pace`'s arithmetic ever
+        // sees the gap.
+        self.serve_the_menu();
+
         match pace::pace(self.start.elapsed(), self.frame) {
             Pace::Run => self.run_frame(),
             Pace::Behind { resume, dropped } => {

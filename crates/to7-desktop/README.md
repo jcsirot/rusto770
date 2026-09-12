@@ -27,12 +27,72 @@ have. The tape is rewound and its motor is off until a program asks for it, so
 it can be given at start-up whatever happens afterwards; `Escape` rewinds it,
 because a reset here is a cold start. See `docs/cassette.md`.
 
+It does not have to be given at start-up: on macOS and Windows the **Cassette
+menu** puts one in at any time. See "The cassette menu" below.
+
+**While a tape is loading you can see it.** A `LOAD` at 900 baud takes real
+seconds, so the cursor becomes the host's waiting one for as long as the motor
+turns, and the window's title carries how far the tape has got:
+
+```
+rusto770 – TO7/70 Emulator — HELLO.BAS — tape 43 %
+```
+
+That percentage is **how much of the tape has run past the head**, which is not
+how much of a program has loaded: the motor also turns over the synchronisation
+leaders between blocks, and over every other file on the tape that `LOAD` skips
+on its way to the one it was asked for. On a tape carrying three programs,
+finishing the first leaves it near a third. It says `tape` rather than
+`loading` for exactly that reason.
+
+The name beside it is shown only for a tape carrying **one** program. Nothing
+in `to7-core` says which program the head is currently under, so naming the
+first one on a tape of three would be a guess dressed up as a fact.
+
 | option | what it does |
 |---|---|
 | `<ROMSET>` | the MAME romset zip, positional and required |
 | `--cartridge <IMAGE>` | a `.m7` image for the slot |
 | `--cassette <IMAGE>` | a `.k7` image for the tape reader |
 | `--scale <N>` | the starting scale factor, 1 to 16, default 4 |
+
+## The cassette menu
+
+On macOS and Windows there is a `Cassette` menu:
+
+| entry | what it does |
+|---|---|
+| `Insert Cassette…` | the host's own file dialog, filtered to `.k7`. Cancelling changes nothing |
+| `Eject Cassette` | takes the tape out. Greyed when the reader is empty |
+| `Play` | ticked. It is the only thing this deck does |
+| `Record (needs SAVE support)` | always greyed, and wired to nothing. Writing a tape is its own milestone |
+
+**Nothing is swapped while the motor turns**, so both `Insert` and `Eject` grey
+themselves during a `LOAD`. The machine would not mind — a tape can go in at
+any time — but a tape pulled out mid-block makes BASIC report an I/O error
+about the tape rather than about the person who pulled it. The door of a
+running deck does not open.
+
+A tape put in from the menu is the tape a later `Escape` rewinds and reloads:
+the reset is a cold start with **the current** tape, not the one the machine
+was launched with.
+
+None of these entries has a keyboard accelerator. The shortcuts below are the
+whole of this frontend's keyboard, and a second place where keys are bound is a
+second place to check before adding one.
+
+### Not on Linux
+
+`muda`, which the menu is built on, attaches a menu to a **GTK** window, and a
+`winit` window is not one — `winit` talks to X11 and Wayland directly. There is
+nothing to attach to, so the dependency is gated to macOS and Windows in
+`Cargo.toml` rather than carried and ignored. That also keeps `gtk3` and
+`libxdo` out of the build entirely, which matters twice over: CI builds this
+workspace on Ubuntu, and an emulator that grew a GTK dependency for a menu it
+cannot show would have acquired a second subject for nothing.
+
+`--cassette` still puts a tape in at start-up on every platform, and no
+keyboard shortcut differs between them.
 
 ## Where the ROMs go
 
@@ -204,7 +264,9 @@ is the first thing audio will have to revisit.
 
 ## What is not here, deliberately
 
-No sound, no joysticks, no cassette. No debugger, no menus, no file dialog.
+No sound, no joysticks, no `SAVE` to tape. No debugger, and no menu beyond the
+cassette's — the menu bar has room for a `Debug` one and it is deliberately
+empty until there is something to put in it.
 
 And **no machine behaviour**. If something needs fixing about timing, the
 keyboard matrix or a peripheral, it belongs in `to7-core`, where the tests and

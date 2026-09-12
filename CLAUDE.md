@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 782 tests today, all must pass
+cargo test --all                              # 801 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -158,6 +158,16 @@ is neither the machine's job nor a tool's speciality.
 `to7-tools` is a tool crate, not `no_std`, and nothing ships it, so it takes
 dependencies freely: `serde`, `serde_json`, `clap`, and `to7-files` for
 everything that touches a path.
+
+`to7-desktop` is the frontend, so its dependencies are the window system's:
+`winit`, `pixels`, `clap`, plus `to7-core` and `to7-files`. Two of them are
+**gated to macOS and Windows** — `muda` for the menu bar and `rfd` for the file
+dialog — because `muda`'s Linux backend attaches a menu to a GTK window and a
+`winit` window is not one. Gating them rather than carrying them keeps `gtk3`
+and `libxdo` out of a build that cannot use them, and out of CI, which runs on
+Ubuntu. `muda` is pinned to 0.19 for the same reason `zip` is pinned to 7.x.
+Whatever the menu offers stays reachable from the command line and the keyboard
+on every platform; that is the condition on anything going in it.
 
 `png` is there for the same reason as `zip`, and it replaced sixty lines that
 did the job. **An emulator is complicated enough on its own**: a file format
