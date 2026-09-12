@@ -32,9 +32,30 @@ winit = "0.30"
 # size by `scale.rs`, which is ours and has tests; `pixels` carries the result
 # across and nothing more.
 pixels = "0.15"
-# The romset and the cartridge come from the command line, and nothing else
-# does: no menus, no file dialog.
+# The romset, the cartridge and a starting cassette come from the command
+# line. The cassette is also the one thing that can be changed afterwards,
+# through the menu below; everything else is settled before the window opens.
 clap = { version = "4", features = ["derive"] }
+
+# The native menu bar and the native file dialog, on the two platforms where a
+# `winit` window can carry one.
+#
+# **Not on Linux, and that is `muda`'s own rule rather than a choice made
+# here**: its Linux backend attaches a menu to a *GTK* window, and a `winit`
+# window is not one — `winit` talks to X11 and Wayland directly. There is
+# nothing to attach to, so the dependency is gated rather than carried and
+# ignored. Gating it also keeps `gtk3` and `libxdo` out of the build entirely,
+# which matters twice over: CI builds this workspace on Ubuntu, and an
+# emulator that grew a GTK dependency for a menu it cannot show would have
+# acquired a second subject for nothing. The keyboard shortcuts are unchanged
+# and work everywhere; `--cassette` still puts a tape in at start-up on every
+# platform. See `src/main.rs`'s `menu` module.
+#
+# `muda` is pinned to 0.19: 0.20 requires Rust 1.90 and `rust-toolchain.toml`
+# pins 1.85. Same rule, and the same reason, as `to7-files`' `zip`.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+muda = "0.19"
+rfd = "0.15"
 
 [[bin]]
 name = "to7-desktop"
