@@ -15,13 +15,13 @@
 # runner rather than inlining a copy of it, so a release built in CI and one
 # built on a developer's Mac are the same build. What still has to agree by
 # hand is the other half: the binary list and the directory naming here and in
-# the `Dockerfile`, which both say `to7-desktop` and `<platform>/`.
+# the `Dockerfile`, which both say `rusto770` and `<platform>/`.
 set -eu
 
 # The shipped binaries. One entry today, and the same one as the Dockerfile's
 # `BINARIES`: `to7-tools` is this repository's own instrumentation, and
 # `asm6809` is a library with no binary target.
-BINARIES="to7-desktop"
+BINARIES="rusto770"
 
 # Where the container's `--output type=local,dest=...` put its own directories.
 # Overridable so a caller who sends the container elsewhere can send this

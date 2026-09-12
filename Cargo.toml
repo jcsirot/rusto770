@@ -6,7 +6,7 @@ members = ["crates/asm6809", "crates/m6809", "crates/to7-core", "crates/to7-desk
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 repository = "https://github.com/jcsirot/rusto770"
 
 [workspace.lints.rust]

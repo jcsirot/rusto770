@@ -52,11 +52,28 @@ first one on a tape of three would be a guess dressed up as a fact.
 | option | what it does |
 |---|---|
 | `<ROMSET>` | the MAME romset zip, positional and required |
+| `--version` | the About box's text; `-V` gives the version alone |
 | `--cartridge <IMAGE>` | a `.m7` image for the slot |
 | `--cassette <IMAGE>` | a `.k7` image for the tape reader |
 | `--scale <N>` | the starting scale factor, 1 to 16, default 4 |
 
-## The cassette menu
+## The menus
+
+On macOS and Windows there is a menu bar. On Linux there is not, and nothing in
+it is only there: see "Not on Linux" below.
+
+### About
+
+`About rusto770`, in the application menu on macOS and under `Help` on Windows,
+opens a box saying what this program is, which version it is, where its source
+is and that it ships no ROM. The same words come out of `--version` on every
+platform, and `Cmd`+`A` opens the same box — on Linux, where there is no dialog
+either, it prints them on the terminal.
+
+Three routes to one paragraph, and it is one string: `src/about.rs`, which is
+also where the tests that keep its shape are.
+
+### The cassette menu
 
 On macOS and Windows there is a `Cassette` menu:
 
@@ -77,13 +94,15 @@ A tape put in from the menu is the tape a later `Escape` rewinds and reloads:
 the reset is a cold start with **the current** tape, not the one the machine
 was launched with.
 
-None of these entries has a keyboard accelerator. The shortcuts below are the
-whole of this frontend's keyboard, and a second place where keys are bound is a
-second place to check before adding one.
+No menu entry anywhere carries a keyboard accelerator, the About included:
+where an entry also has a key — as the About does — the key is bound in
+`src/main.rs` with all the others. The shortcuts below are the whole of this
+frontend's keyboard, and a second place where keys are bound is a second place
+to check before adding one.
 
 ### Not on Linux
 
-`muda`, which the menu is built on, attaches a menu to a **GTK** window, and a
+`muda`, which the menus are built on, attaches a menu to a **GTK** window, and a
 `winit` window is not one — `winit` talks to X11 and Wayland directly. There is
 nothing to attach to, so the dependency is gated to macOS and Windows in
 `Cargo.toml` rather than carried and ignored. That also keeps `gtk3` and
@@ -91,8 +110,8 @@ nothing to attach to, so the dependency is gated to macOS and Windows in
 workspace on Ubuntu, and an emulator that grew a GTK dependency for a menu it
 cannot show would have acquired a second subject for nothing.
 
-`--cassette` still puts a tape in at start-up on every platform, and no
-keyboard shortcut differs between them.
+`--cassette` still puts a tape in at start-up on every platform, `--version`
+prints the About box's own text, and no keyboard shortcut differs between them.
 
 ## Where the ROMs go
 
@@ -157,6 +176,7 @@ The frontend keeps one key for itself and puts everything else behind the
 | `Escape` | reset — builds the machine again from the same ROMs, cartridge and tape, with the tape rewound |
 | `Cmd`+`F` | borderless fullscreen, on and off |
 | `Cmd`+`S` | screenshot, written as `to7-<seconds>.png` in the working directory |
+| `Cmd`+`A` | the About box — on Linux, the same text on the terminal |
 
 Only `Escape` costs the machine a key, and a test keeps it out of the table.
 The TO7/70 has no key like the command modifier — its modifiers are shift and

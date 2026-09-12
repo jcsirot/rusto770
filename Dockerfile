@@ -36,7 +36,7 @@ ENV CARGO_TERM_COLOR=never
 # command-line front end is a feature, not a packaging decision. If one is ever
 # added, it goes in this list and in `scripts/dist-macos.sh`'s, which are the
 # two halves of the same decision and have to agree.
-ENV BINARIES="to7-desktop"
+ENV BINARIES="rusto770"
 
 WORKDIR /src
 
