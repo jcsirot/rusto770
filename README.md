@@ -406,7 +406,7 @@ Still absent, and deliberately: sound, the extension I/O, and writing to tape.
 | Cassette | ✅ `.k7` in, the signal rebuilt and demodulated as MAME does, the motor on `CA2`; **256 of 256 samples agree with MAME away from a transition**, and BASIC's `LOAD` reads a tape we built. Read-only: no `SAVE` to tape |
 | Cassette tools | ✅ `wav-to-k7`: an audio recording into a `.k7`; `k7-to-bas`: tokenised BASIC programs into `.bas` text; `bas-to-k7`: `.bas` text into a `.k7`, as `SAVE` writes it |
 | Sound | ⬜ |
-| Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, `--cassette`, reset, fullscreen, screenshot; no sound |
+| Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, reset, fullscreen, screenshot; a cassette in at start-up or swapped from a native `Cassette` menu (macOS and Windows — `muda` needs a GTK window on Linux), with the motor shown on the cursor and the tape's progress in the title; no sound |
 
 ## Layout
 
