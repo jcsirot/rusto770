@@ -634,4 +634,21 @@ datasheet.
 
 ## License
 
-MIT or Apache-2.0, at your option.
+Apache License 2.0. The full text is in [LICENSE](LICENSE).
+
+Copyright 2026 Jean-Christophe Sirot.
+
+It applies to every crate in the workspace, the emulator and the two reusable
+pieces alike — `m6809`, a 6809 with no dependencies and no `std`, and
+`asm6809`, its assembler. Permissive rather than copyleft for those two above
+all: a CPU core is a brick somebody builds with, and a licence that decides
+what the rest of their program has to be is a brick most people put back down.
+
+**No Thomson ROM is covered by any of this**, because none is here. The ROMs
+and the `.k7` and `.m7` images are not redistributable and are not in this
+repository; see `crates/to7-desktop/README.md` for where they are expected.
+
+MAME and `usim` are used as oracles and no line of either is in this tree. What
+the corpus holds is register states before and after an instruction — facts
+about an MC6809E, harvested by a sampler that is this project's own, which is
+the reason `rand` was refused.
