@@ -28,7 +28,23 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 /// A TO7/70, in a window.
 #[derive(Debug, Parser)]
-#[command(version, about)]
+// `-V` gives the version alone, and `--version` gives the About box's own
+// words. That is what makes the box legal on Linux, where there is neither a
+// menu nor a dialog to open one: whatever the menu offers has to be reachable
+// from the command line and the keyboard on every platform, and this is the
+// command line's half of it. The box and this print the same paragraph
+// because `about` holds one — see that module, including why what goes here
+// is `BODY` and what goes in the dialog is `TEXT`.
+//
+// `name` is given because `clap` would otherwise use `CARGO_PKG_NAME`, which
+// is the *package* — `to7-desktop` — and the thing somebody typed is called
+// `rusto770`. It fixes the usage line as well as the version's first word.
+#[command(
+    name = to7_desktop::about::NAME,
+    version,
+    about,
+    long_version = to7_desktop::about::BODY
+)]
 struct Options {
     /// The MAME romset zip holding the monitor and the MC6846's ROM.
     ///
@@ -158,6 +174,8 @@ enum Command {
     Fullscreen,
     /// Write the frame as the same PNG the tools produce.
     Screenshot,
+    /// Say what this program is, and which version of it this is.
+    About,
 }
 
 /// What a bare host key does, if it is one of ours.
@@ -200,6 +218,12 @@ const fn shortcut(code: KeyCode) -> Option<Command> {
     match code {
         KeyCode::KeyF => Some(Command::Fullscreen),
         KeyCode::KeyS => Some(Command::Screenshot),
+        // Where a Mac keeps Select All, which this window has nothing to do
+        // with: there is no text in it and nothing to select. The About box is
+        // on a key at all — rather than in the menu alone — because Linux has
+        // no menu, and a frontend where a feature exists on two platforms out
+        // of three is a frontend with two behaviours to remember.
+        KeyCode::KeyA => Some(Command::About),
         _ => None,
     }
 }
@@ -271,7 +295,7 @@ mod menu {
 
     /// What a click on the menu asked for.
     ///
-    /// Only two, because only two do anything. `Play` is the mode the deck is
+    /// Three, because only three do anything. `Play` is the mode the deck is
     /// always in and `Record` is disabled, so neither can ask for a change.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Action {
@@ -279,6 +303,8 @@ mod menu {
         Insert,
         /// Take out what is in there.
         Eject,
+        /// Say what this program is.
+        About,
     }
 
     /// The menu bar, and the items whose state has to be kept up.
@@ -287,6 +313,7 @@ mod menu {
         /// window, and because `attach` needs it: on macOS it is what the
         /// application bar *is*.
         root: Menu,
+        about: MenuItem,
         insert: MenuItem,
         eject: MenuItem,
         play: CheckMenuItem,
@@ -311,6 +338,13 @@ mod menu {
         /// is not fatal: the window and every keyboard shortcut work without a
         /// menu.
         pub fn new() -> Option<Self> {
+            // Ours rather than `PredefinedMenuItem::about`, which would open
+            // the host's own panel and would be reachable from nowhere but
+            // this menu. The keyboard has to reach the same box on every
+            // platform — Linux has no menu at all — so the box is the
+            // frontend's and this entry only asks for it. See
+            // `Emulator::show_about`.
+            let about = MenuItem::new(format!("About {}", to7_desktop::about::NAME), true, None);
             let insert = MenuItem::new("Insert Cassette…", true, None);
             let eject = MenuItem::new("Eject Cassette", false, None);
             // Checked and enabled: playing is the only thing this deck does.
@@ -343,8 +377,12 @@ mod menu {
             // have.
             #[cfg(target_os = "macos")]
             {
-                let app = Submenu::new("rusto770", true);
+                let app = Submenu::new(to7_desktop::about::NAME, true);
                 app.append_items(&[
+                    // First in the application menu, which is where a Mac
+                    // keeps it.
+                    &about,
+                    &PredefinedMenuItem::separator(),
                     &PredefinedMenuItem::hide(None),
                     &PredefinedMenuItem::separator(),
                     &PredefinedMenuItem::quit(None),
@@ -353,9 +391,18 @@ mod menu {
                 root.append(&app).ok()?;
             }
             root.append(&cassette).ok()?;
+            // Windows has no application menu, so the About goes where a
+            // Windows program keeps it: last, under `Help`.
+            #[cfg(target_os = "windows")]
+            {
+                let help = Submenu::new("Help", true);
+                help.append_items(&[&about]).ok()?;
+                root.append(&help).ok()?;
+            }
 
             Some(Self {
                 root,
+                about,
                 insert,
                 eject,
                 play,
@@ -411,6 +458,9 @@ mod menu {
         pub fn poll(&self) -> Option<Action> {
             let event = MenuEvent::receiver().try_recv().ok()?;
             let id = event.id();
+            if id == self.about.id() {
+                return Some(Action::About);
+            }
             if id == self.insert.id() {
                 return Some(Action::Insert);
             }
@@ -605,6 +655,7 @@ impl Emulator {
         match action {
             menu::Action::Insert => self.choose_cassette(),
             menu::Action::Eject => self.eject_cassette(),
+            menu::Action::About => self.show_about(),
         }
         self.start = Instant::now();
         self.frame = 0;
@@ -829,6 +880,37 @@ impl Emulator {
         }
     }
 
+    /// Says what this program is.
+    ///
+    /// In a dialog where there is one, and on stdout where there is not. Linux
+    /// has neither a menu nor `rfd` here — the same gate, for the same reason,
+    /// as the menu itself — so the box becomes a paragraph on the terminal.
+    /// That is a poorer thing than a window and it is still the same words:
+    /// [`to7_desktop::about::TEXT`] is one constant, and `--version` prints it
+    /// too.
+    ///
+    /// The clock is re-origined on the way out, and that is not tidiness. A
+    /// message dialog is modal and holds the event loop for as long as
+    /// somebody leaves it open; `pace` would then see every deadline in that
+    /// gap as missed and report a few thousand abandoned frames at exit as
+    /// though the emulator could not keep up. `serve_the_menu` says the same
+    /// thing at greater length — this does it here as well because the
+    /// keyboard reaches this box without going through the menu at all.
+    fn show_about(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Info)
+            .set_title(to7_desktop::about::heading())
+            .set_description(to7_desktop::about::TEXT)
+            .show();
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        println!("{}", to7_desktop::about::TEXT);
+
+        self.start = Instant::now();
+        self.frame = 0;
+    }
+
     /// Borderless fullscreen, on and off. Borderless rather than exclusive:
     /// nothing here wants to change the display's mode.
     fn toggle_fullscreen(&self) {
@@ -958,6 +1040,7 @@ impl ApplicationHandler for Emulator {
                         match shortcut(code) {
                             Some(Command::Fullscreen) => self.toggle_fullscreen(),
                             Some(Command::Screenshot) => self.screenshot(),
+                            Some(Command::About) => self.show_about(),
                             Some(Command::Reset) | None => {}
                         }
                     }
@@ -975,6 +1058,7 @@ impl ApplicationHandler for Emulator {
                             Command::Reset => self.reset(),
                             Command::Fullscreen => self.toggle_fullscreen(),
                             Command::Screenshot => self.screenshot(),
+                            Command::About => self.show_about(),
                         }
                     }
                     Some(_) => {}
@@ -1084,12 +1168,17 @@ mod tests {
             .into_iter()
             .filter_map(|named| command(Host::Named(named)))
             .collect();
-        let combos: Vec<Command> = [KeyCode::KeyF, KeyCode::KeyS]
+        let combos: Vec<Command> = [KeyCode::KeyF, KeyCode::KeyS, KeyCode::KeyA]
             .into_iter()
             .filter_map(shortcut)
             .collect();
 
-        for wanted in [Command::Reset, Command::Fullscreen, Command::Screenshot] {
+        for wanted in [
+            Command::Reset,
+            Command::Fullscreen,
+            Command::Screenshot,
+            Command::About,
+        ] {
             assert!(
                 bare.contains(&wanted) || combos.contains(&wanted),
                 "{wanted:?} cannot be reached from any key"

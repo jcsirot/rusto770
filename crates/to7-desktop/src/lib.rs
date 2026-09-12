@@ -21,6 +21,7 @@
 //! binary, kept as thin as they can be so that what they contain is obvious by
 //! reading.
 
+pub mod about;
 pub mod keymap;
 pub mod pace;
 pub mod scale;
