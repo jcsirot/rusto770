@@ -178,7 +178,8 @@ and out during a session, and it travels inside the save state.
 A save state is about 131 KB with the reader empty, plus about 1.4 bytes for
 each byte of tape — around 176 KB with a 32 KB game in the reader. The file
 format is `to7-files`' `savestate` module, which also refuses a file that is
-truncated, damaged, foreign, or from a newer version of this program.
+truncated, damaged, foreign, or from a newer version of this program. The whole
+format, byte for byte, is in `docs/savestate.md`.
 
 **Why `Option` and not `Shift`**: macOS takes `Cmd`+`Shift`+`3`, `4` and `5`
 for its screenshots before an application sees them, which would have left

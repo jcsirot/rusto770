@@ -4,6 +4,10 @@
 //! `to7-core` decides what a snapshot holds and derives `Serialize` on it; it
 //! has no opinion about bytes. This module is the opinion.
 //!
+//! The whole format — the header, every field of the payload in order, each
+//! refusal, the slots — is written out in `docs/savestate.md`, and a test here
+//! reads a save state by that document's tables to keep the two in step.
+//!
 //! # The layout
 //!
 //! | offset | size | what |
@@ -545,6 +549,194 @@ mod tests {
             (1, 131_232, 0x96B0_2ACE_E514_BFF0),
             "the save state layout changed: bump VERSION, then update this"
         );
+    }
+
+    /// A reader for the wire format as `docs/savestate.md` describes it —
+    /// written from that document's primitives table, not from `postcard`.
+    struct Wire<'a> {
+        bytes: &'a [u8],
+        at: usize,
+    }
+
+    impl Wire<'_> {
+        fn take(&mut self, n: usize) -> &[u8] {
+            let taken = &self.bytes[self.at..self.at + n];
+            self.at += n;
+            taken
+        }
+
+        fn u8(&mut self) -> u8 {
+            self.take(1)[0]
+        }
+
+        fn bool(&mut self) -> bool {
+            match self.u8() {
+                0 => false,
+                1 => true,
+                other => panic!("a bool of {other} at byte {}", self.at - 1),
+            }
+        }
+
+        /// Unsigned LEB128: seven bits a byte, low first, high bit continues.
+        fn varint(&mut self) -> u64 {
+            let mut value = 0u64;
+            for shift in (0..64).step_by(7) {
+                let byte = self.u8();
+                value |= u64::from(byte & 0x7F) << shift;
+                if byte & 0x80 == 0 {
+                    return value;
+                }
+            }
+            panic!("a varint longer than a u64");
+        }
+
+        /// `00` for none, `01` for some.
+        fn some(&mut self) -> bool {
+            self.bool()
+        }
+
+        fn point(&mut self) -> (u64, u64) {
+            (self.varint(), self.varint())
+        }
+
+        /// A `Pia`: port A then port B, each three bytes and four bools.
+        fn pia(&mut self) {
+            for _ in 0..2 {
+                self.take(3);
+                for _ in 0..4 {
+                    self.bool();
+                }
+            }
+        }
+    }
+
+    /// `docs/savestate.md`'s tables, walked over a real save state from its
+    /// first byte to its last, checking the values that can be checked on the
+    /// way. A field added, dropped or moved in the code and not in the
+    /// document stops this landing exactly on the end.
+    #[test]
+    fn the_documented_layout_reads_a_save_state_to_its_last_byte() {
+        let mut system = System::new(Machine::new(&MONITOR, &MC6846_ROM));
+        let machine = system.bus_mut();
+        machine.insert_cassette(tape(16));
+        machine.write(0xE7CA, 0x34); // CRA: CA2 driven low, a turning motor
+        machine.tick(30_000);
+        machine.set_key(to7_core::Key::D1, true);
+        machine.set_light_pen(to7_core::Point::new(12, 34), true);
+        let snapshot = system.snapshot();
+        let expected_cassette = snapshot.cassette().expect("a tape").clone();
+        let expected_cpu = *snapshot.cpu();
+        let bytes = encode(&SaveState {
+            tape_label: Some(String::from("ESSAI.BAS")),
+            snapshot,
+        });
+
+        // The header.
+        let mut wire = Wire {
+            bytes: &bytes,
+            at: 0,
+        };
+        assert_eq!(wire.take(8), b"TO770SAV");
+        assert_eq!(wire.take(2), [0x01, 0x00]);
+        let length = u64::from_le_bytes(wire.take(8).try_into().unwrap());
+        assert_eq!(length as usize, bytes.len() - 26);
+        wire.take(8); // the checksum, checked by the header test
+
+        // The tape label.
+        assert!(wire.some());
+        let len = wire.varint() as usize;
+        assert_eq!(wire.take(len), b"ESSAI.BAS");
+
+        // Snapshot → Fingerprint.
+        assert_eq!(wire.varint(), Fnv1a::of(&MONITOR), "the monitor's hash");
+        assert_eq!(wire.varint(), Fnv1a::of(&MC6846_ROM), "the MC6846 ROM's");
+        assert!(!wire.some(), "no cartridge");
+
+        // Snapshot → Cpu.
+        assert_eq!(wire.u8(), expected_cpu.a);
+        assert_eq!(wire.u8(), expected_cpu.b);
+        for register in [
+            expected_cpu.x,
+            expected_cpu.y,
+            expected_cpu.u,
+            expected_cpu.s,
+            expected_cpu.pc,
+        ] {
+            assert_eq!(wire.varint(), u64::from(register));
+        }
+        assert_eq!(wire.u8(), expected_cpu.dp);
+        assert_eq!(wire.u8(), expected_cpu.cc.bits());
+        assert_eq!(wire.varint(), expected_cpu.cycles);
+        assert_eq!(wire.varint(), 0, "running");
+        for _ in 0..3 {
+            wire.bool(); // the NMI line, latch and arming
+        }
+
+        // Snapshot → RAM.
+        assert_eq!(wire.varint(), 0x2_0000);
+        assert_eq!(bytes[wire.at - 3..wire.at], [0x80, 0x80, 0x08]);
+        wire.take(0x2_0000);
+
+        // Snapshot → Mc6846.
+        wire.take(5); // CSR, PCR, DDR, PDR, TCR
+        wire.varint(); // latch
+        wire.varint(); // preset
+        wire.u8(); // time_msb
+        wire.varint(); // remaining
+        wire.bool(); // started
+        if wire.some() {
+            wire.varint(); // one_shot
+        }
+        for _ in 0..3 {
+            wire.bool(); // cto, status_seen, unimplemented_mode
+        }
+
+        // Snapshot → Timing.
+        assert!(wire.varint() < u64::from(to7_core::frame::CYCLES_PER_FRAME));
+        wire.bool();
+
+        // Snapshot → the system PIA.
+        wire.pia();
+
+        // Snapshot → Keyboard: eight rows, a key down is its bit clear.
+        let rows = wire.take(8).to_vec();
+        assert_eq!(
+            rows.iter().filter(|&&row| row != 0xFF).count(),
+            1,
+            "`1` is down, and only in its row: {rows:02X?}"
+        );
+
+        // Snapshot → LightPen.
+        assert!(wire.some());
+        assert_eq!(wire.point(), (12, 34));
+        assert!(wire.bool(), "contact");
+        wire.bool(); // armed
+        wire.u8(); // step
+        if wire.some() {
+            wire.point(); // scheduled
+        }
+
+        // Snapshot → the game PIA, the two latches.
+        wire.pia();
+        wire.u8(); // cart_bank
+        assert!(wire.u8() < 6, "ram_bank");
+
+        // Snapshot → Cassette → Tape, packed.
+        assert!(wire.some());
+        let bits = wire.varint();
+        assert_eq!(bits, expected_cassette.tape().bits() as u64);
+        let packed = wire.varint() as usize;
+        assert_eq!(packed as u64, bits.div_ceil(8));
+        let first = wire.take(packed)[0];
+        assert_eq!(first, 0xFF, "the sync run: eight ones in the first byte");
+        let position = wire.varint();
+        assert_eq!(
+            position / to7_core::cassette::UNITS_PER_CYCLE,
+            expected_cassette.position_cycles()
+        );
+        assert!(wire.bool(), "the motor");
+
+        assert_eq!(wire.at, bytes.len(), "the document's tables end early");
     }
 
     #[test]

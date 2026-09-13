@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 854 tests today, all must pass
+cargo test --all                              # 855 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -176,7 +176,9 @@ length, FNV-1a checksum — because `postcard` is not self-describing and would
 decode a damaged or older file as a different machine rather than fail. The
 payload's layout is pinned by a test hashing a known encoding; **when that test
 fails, bump `savestate::VERSION` before updating the hash**, so that files in
-the old layout are refused rather than misread.
+the old layout are refused rather than misread. `docs/savestate.md` documents
+the layout field by field, and a second test walks a real save state by those
+tables, so a layout change means updating that document too.
 
 **The reader must not be duplicated and must not move into `to7-core`**, whose
 purity — `m6809` and nothing else — has survived every milestone. Reading files

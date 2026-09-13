@@ -616,6 +616,9 @@ the stack. It is the only thing standing between us and a symmetric bug.
 - [The cassette](docs/cassette.md) — technical reference: the signal
   encoding, the demodulated input pin, the motor line, the `.k7` block format
   and checksum, and the ROM routines that read a tape.
+- [Save states](docs/savestate.md) — technical reference: what a save state
+  holds and leaves out, the file layout byte for byte, every refusal, the
+  versioning rule, and how slots are named and where they are kept.
 
 ## References
 
