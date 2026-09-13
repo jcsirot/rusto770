@@ -41,11 +41,18 @@
 //! reason: a frame written by the tools and a frame written by the frontend
 //! must be the same file, or the door between the interactive world and the
 //! measured one does not open.
+//!
+//! [`savestate`] is the file a [`to7_core::Snapshot`] becomes: a header that
+//! lets a foreign, future, truncated or damaged file be told apart and
+//! refused, and the snapshot inside it. `to7-core` decides what a snapshot
+//! holds; this decides what its bytes look like, the same division as `.k7`
+//! and the tape.
 
 pub mod basic;
 pub mod cartridge;
 pub mod k7;
 pub mod romset;
+pub mod savestate;
 pub mod screenshot;
 
 pub use cartridge::Image;
