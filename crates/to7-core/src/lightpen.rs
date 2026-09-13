@@ -127,7 +127,7 @@ const fn even(line: i32) -> i32 {
 
 /// Where the pen is aimed, whether it is touching, and what the gate array
 /// does about it.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LightPen {
     /// Where it points, or `None` for a pen aimed off the picture — at the
     /// border, or off the screen entirely. See the module docs.

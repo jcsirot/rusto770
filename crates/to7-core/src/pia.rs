@@ -79,7 +79,7 @@ mod ctl {
 
 /// One half of the chip — port A with `CA1`/`CA2`, or port B with
 /// `CB1`/`CB2`.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Half {
     /// Data direction register: a one marks a pin an output.
     ddr: u8,
@@ -232,7 +232,7 @@ pub struct Pins {
 }
 
 /// One MC6821.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Pia {
     pub a: Half,
     pub b: Half,

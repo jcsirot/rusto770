@@ -233,10 +233,52 @@ impl Position {
 /// border or off the screen entirely is not a `Point` with odd numbers in it
 /// — it is no `Point` at all, and the thing holding one says so with an
 /// `Option`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A save state reads one back through [`Point::new`], so that promise holds
+/// for a point that came out of a file too: a coordinate off the picture is a
+/// refusal, not a `Point`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "RawPoint")]
 pub struct Point {
     x: u16,
     y: u16,
+}
+
+/// A [`Point`] as it comes off the wire, before anyone has checked it.
+#[derive(serde::Deserialize)]
+pub(crate) struct RawPoint {
+    pub(crate) x: u16,
+    pub(crate) y: u16,
+}
+
+/// A [`Timing`] as it comes off the wire, before anyone has checked it.
+#[derive(serde::Deserialize)]
+pub(crate) struct RawTiming {
+    pub(crate) cycle: u32,
+    pub(crate) init: bool,
+}
+
+impl TryFrom<RawTiming> for Timing {
+    type Error = &'static str;
+
+    fn try_from(raw: RawTiming) -> Result<Self, Self::Error> {
+        if raw.cycle < CYCLES_PER_FRAME {
+            Ok(Self {
+                cycle: raw.cycle,
+                init: raw.init,
+            })
+        } else {
+            Err("a beam past the end of its frame")
+        }
+    }
+}
+
+impl TryFrom<RawPoint> for Point {
+    type Error = &'static str;
+
+    fn try_from(raw: RawPoint) -> Result<Self, Self::Error> {
+        Self::new(raw.x, raw.y).ok_or("a light pen point outside the picture")
+    }
 }
 
 impl Point {
@@ -285,7 +327,12 @@ impl Point {
 ///
 /// It holds no state but the cycle within the frame, so two machines at the
 /// same cycle have the same signals — there is nothing here to drift.
-#[derive(Debug, Clone, Copy, Default)]
+///
+/// It is also everything a save state needs of the beam: two plain fields, and
+/// nothing cached. A cycle at or past [`CYCLES_PER_FRAME`] is refused on the
+/// way back in, because every method here assumes it cannot happen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "RawTiming")]
 pub struct Timing {
     /// Cycles since the start of the frame, always below [`CYCLES_PER_FRAME`].
     cycle: u32,

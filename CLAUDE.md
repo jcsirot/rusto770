@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 806 tests today, all must pass
+cargo test --all                              # 825 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -123,7 +123,8 @@ must consume the same decoder so they cannot diverge.
 sound comes from a 1-bit DAC toggled by the CPU: without cycle timestamps on
 writes, the waveform cannot be reconstructed.
 
-**No dependencies without asking.** `m6809` has zero, and that is a feature.
+**No dependencies without asking.** `m6809` has zero by default, and that is a
+feature.
 `asm6809` has exactly one, `logos`, for its lexer; it also dev-depends the
 other way round, which is a cycle Cargo allows and which is what keeps `m6809`
 itself clean.
@@ -140,8 +141,26 @@ build graph, so `m6809` itself still has none and
 quietly abandoned — it was applied to the one place where the corpus has to be
 read back.
 
-`to7-core` depends on `m6809` and nothing else. It is the machine, and it will
-be linked into a frontend one day: it stays as light as the CPU crate.
+`m6809` has an optional `serde` feature, for save states alone: it derives
+`Serialize`/`Deserialize` on `Cpu`, `CpuState` and `Ccr`, and nothing else.
+That is the asterisk on "zero", and it is recorded here rather than left to be
+discovered. It is **not in `default`**, and serde is taken without its own
+`std`, so `cargo check -p m6809 --no-default-features` still proves the core
+builds with no dependency at all — which is the property the rule protects.
+The derive lives in `m6809` rather than in a mirror struct elsewhere because
+three of `Cpu`'s fields are `pub(crate)`, and a save state that could not see
+the `NMI` latch would resume a different CPU.
+
+`to7-core` depends on `m6809` and **`serde`**, and nothing else. It is the
+machine, and it will be linked into a frontend one day: it stays as light as
+the CPU crate. `serde` arrived with save states, with its `derive` feature and
+for the derives alone: every piece of machine state is serialized by the type
+that owns it, private fields included, which no crate outside could do.
+**It takes no serialization *format*** — no `postcard`, no `bincode` — and
+must not: what a save file's bytes look like is `to7-files`' `savestate`, the
+same line that keeps the `.k7` layout out of `cassette.rs`. The ROMs and the
+cartridge image are never in a snapshot either; it names them by fingerprint,
+and `System::restore` takes them as bytes like construction does.
 
 `to7-files` is where the file handling lives, and it exists because two callers
 now need it: the boot comparator reads its ROMs out of a MAME romset zip, and

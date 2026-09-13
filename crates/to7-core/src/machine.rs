@@ -67,7 +67,7 @@
 //! `$E7E4-$E7E7` is now the one block in the map that takes a **write**: bit 0
 //! of the first register arms the pen. See [`crate::lightpen`].
 
-use m6809::Bus;
+use m6809::{Bus, Cpu};
 
 use crate::cartridge::Cartridge;
 use crate::cassette::{Cassette, Tape};
@@ -77,6 +77,7 @@ use crate::keyboard::{Key, Keyboard};
 use crate::lightpen::LightPen;
 use crate::mc6846::Mc6846;
 use crate::pia::{Pia, Pins, Reg};
+use crate::snapshot::{Fingerprint, Snapshot, SnapshotError};
 use crate::video::{self, Frame};
 
 /// The monitor ROM's size, `$F000-$FFFF`.
@@ -97,6 +98,11 @@ const RAM_LEN: usize = 0x2_0000;
 
 /// One banked RAM window.
 const BANK_LEN: usize = 0x4000;
+
+/// How many banks sit behind that window.
+const RAM_BANKS: usize = 6;
+
+const _: () = assert!(BANKED_RAM + RAM_BANKS * BANK_LEN == RAM_LEN);
 
 /// What the RAM holds at power-on.
 ///
@@ -371,6 +377,86 @@ impl Machine {
     #[must_use]
     pub const fn cassette(&self) -> Option<&Cassette> {
         self.cassette.as_ref()
+    }
+
+    /// Which ROMs and which cartridge this machine was built with, as a save
+    /// state names them.
+    #[must_use]
+    pub fn fingerprint(&self) -> Fingerprint {
+        Fingerprint::of(&self.monitor, &self.mc6846_rom, self.cartridge.as_ref())
+    }
+
+    /// Everything that changes while the machine runs, beside `cpu`.
+    ///
+    /// Here rather than in [`crate::snapshot`] because the fields are this
+    /// type's and private. The video page is not taken: see
+    /// [`Machine::apply`].
+    pub(crate) fn capture(&self, cpu: &Cpu) -> Snapshot {
+        Snapshot {
+            fingerprint: self.fingerprint(),
+            cpu: *cpu,
+            ram: self.ram.to_vec(),
+            mc6846: self.mc6846,
+            timing: self.timing,
+            sys_pia: self.sys_pia,
+            keyboard: self.keyboard,
+            light_pen: self.light_pen,
+            game_pia: self.game_pia,
+            cart_bank: self.cart_bank,
+            ram_bank: self.ram_bank as u8,
+            cassette: self.cassette.clone(),
+        }
+    }
+
+    /// Puts this machine in the state `snapshot` describes, and hands back the
+    /// CPU that goes with it.
+    ///
+    /// Everything is checked before anything is written, so a refusal leaves
+    /// the machine as it was built.
+    ///
+    /// The video page is recomputed from the MC6846's port rather than read
+    /// out of the snapshot, because it *is* the port: [`Machine::follow_the_port`]
+    /// runs after every write to the chip, and a snapshot that stored both
+    /// could hold a page and a port that disagree.
+    pub(crate) fn apply(&mut self, snapshot: Snapshot) -> Result<Cpu, SnapshotError> {
+        self.fingerprint().admits(&snapshot.fingerprint)?;
+        if snapshot.ram.len() != RAM_LEN {
+            return Err(SnapshotError::Inconsistent {
+                what: "the RAM is not the machine's 128 KB",
+            });
+        }
+        if usize::from(snapshot.ram_bank) >= RAM_BANKS {
+            return Err(SnapshotError::Inconsistent {
+                what: "a RAM bank the machine does not have",
+            });
+        }
+
+        let Snapshot {
+            fingerprint: _,
+            cpu,
+            ram,
+            mc6846,
+            timing,
+            sys_pia,
+            keyboard,
+            light_pen,
+            game_pia,
+            cart_bank,
+            ram_bank,
+            cassette,
+        } = snapshot;
+        self.ram = ram.into_boxed_slice();
+        self.mc6846 = mc6846;
+        self.timing = timing;
+        self.sys_pia = sys_pia;
+        self.keyboard = keyboard;
+        self.light_pen = light_pen;
+        self.game_pia = game_pia;
+        self.cart_bank = cart_bank;
+        self.ram_bank = usize::from(ram_bank);
+        self.cassette = cassette;
+        self.follow_the_port();
+        Ok(cpu)
     }
 
     /// What the outside world drives on the MC6846's port pins.

@@ -12,8 +12,16 @@ default = ["std"]
 # `std` is used only by the test and trace utilities.
 # The CPU core is `no_std` so it stays usable in wasm and on embedded targets.
 std = []
+# `Serialize`/`Deserialize` on the CPU's state — `Cpu`, `CpuState`, `Ccr` —
+# for the machine's save states. Off by default, so the core still builds with
+# no dependency at all: `cargo check -p m6809 --no-default-features` is what
+# proves it. See `CLAUDE.md`.
+serde = ["dep:serde"]
 
 [dependencies]
+# Only behind the `serde` feature, and without serde's own `std`: the derives
+# are all it takes, and they are as `no_std` as the CPU is.
+serde = { version = "1", default-features = false, features = ["derive"], optional = true }
 
 [dev-dependencies]
 # A dev-dependency cycle: `asm6809` depends on this crate. Cargo allows it --

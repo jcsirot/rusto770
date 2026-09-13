@@ -1764,6 +1764,7 @@ name = "m6809"
 version = "0.1.0"
 dependencies = [
  "asm6809",
+ "serde",
  "serde_json",
 ]
 
@@ -3088,6 +3089,7 @@ version = "0.1.0"
 dependencies = [
  "asm6809",
  "m6809",
+ "serde",
 ]
 
 [[package]]
