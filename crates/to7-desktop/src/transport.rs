@@ -23,6 +23,7 @@
 //! for what it is, and [`title`] labels it `tape` rather than `loading`.
 
 use to7_core::Machine;
+use to7_core::cassette::Tape;
 use to7_files::K7;
 
 /// The window's name with nothing in the reader.
@@ -125,15 +126,19 @@ pub const fn items(loaded: bool, motor: bool) -> Items {
 
 /// The frontend's half of the cassette reader.
 ///
-/// It holds the parsed `.k7` for the same reason `main` used to hold it in a
-/// field: a reset here is a cold start, and a cold start builds a fresh
-/// [`Machine`] that has to be given the tape again. Keeping the two in step is
-/// the whole job — a deck that let the machine and the host disagree about
-/// what was loaded would revert to the start-up tape at the next reset, which
-/// is exactly the bug this type exists to make impossible.
+/// It holds the tape for the same reason `main` used to hold it in a field: a
+/// reset here is a cold start, and a cold start builds a fresh [`Machine`]
+/// that has to be given the tape again. Keeping the two in step is the whole
+/// job — a deck that let the machine and the host disagree about what was
+/// loaded would revert to the start-up tape at the next reset, which is
+/// exactly the bug this type exists to make impossible.
+///
+/// It holds the **signal**, a [`Tape`], rather than the parsed `.k7`, because
+/// a tape can now arrive from a save state as well as from a file, and a save
+/// state carries the bits and no blocks. See [`Deck::adopt`].
 #[derive(Debug, Clone, Default)]
 pub struct Deck {
-    tape: Option<K7>,
+    tape: Option<Tape>,
     /// Derived once at insertion. [`K7::programs`] walks the blocks and
     /// allocates, and the title is rebuilt every frame.
     label: Option<String>,
@@ -142,15 +147,30 @@ pub struct Deck {
 impl Deck {
     /// A deck with `tape` in it, or empty.
     #[must_use]
-    pub fn new(tape: Option<K7>) -> Self {
-        let label = tape.as_ref().and_then(Self::name_of);
-        Self { tape, label }
+    pub fn new(tape: Option<&K7>) -> Self {
+        let label = tape.and_then(Self::name_of);
+        Self {
+            tape: tape.map(K7::tape),
+            label,
+        }
     }
 
     /// Puts a tape in, replacing whatever was there.
-    pub fn insert(&mut self, tape: K7) {
-        self.label = Self::name_of(&tape);
-        self.tape = Some(tape);
+    pub fn insert(&mut self, tape: &K7) {
+        self.label = Self::name_of(tape);
+        self.tape = Some(tape.tape());
+    }
+
+    /// Takes on the tape a loaded save state put in the machine's reader, and
+    /// the name it was saved under.
+    ///
+    /// Without this, loading a save state taken with another tape would leave
+    /// the deck holding the old one, and the next reset would put *that* back:
+    /// the bug this type exists to prevent, arriving by a new door. The name
+    /// goes only with a tape — an empty reader has nothing to be called.
+    pub fn adopt(&mut self, tape: Option<Tape>, label: Option<String>) {
+        self.label = tape.as_ref().and(label);
+        self.tape = tape;
     }
 
     /// Takes the tape out.
@@ -189,11 +209,11 @@ impl Deck {
     /// Makes `machine` agree with this deck.
     ///
     /// The one call both paths go through — building the machine at start-up
-    /// or at a reset, and swapping a tape while it runs. The signal is built
-    /// here, from the parsed blocks, and everything after it is the machine's.
+    /// or at a reset, and swapping a tape while it runs. The tape goes in
+    /// rewound, and everything after that is the machine's.
     pub fn fit(&self, machine: &mut Machine) {
         match &self.tape {
-            Some(tape) => machine.insert_cassette(tape.tape()),
+            Some(tape) => machine.insert_cassette(tape.clone()),
             None => machine.eject_cassette(),
         }
     }
@@ -323,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_tape_with_one_program_is_named_after_it() {
-        let deck = Deck::new(Some(tape_of(&["HELLO"])));
+        let deck = Deck::new(Some(&tape_of(&["HELLO"])));
         assert_eq!(deck.label(), Some("HELLO.BAS"));
     }
 
@@ -331,14 +351,14 @@ mod tests {
     fn a_tape_with_several_programs_is_not_named_at_all() {
         // Rather than the first one's name, which would be a guess about
         // where the head is. See `Deck::name_of`.
-        let deck = Deck::new(Some(tape_of(&["ONE", "TWO"])));
+        let deck = Deck::new(Some(&tape_of(&["ONE", "TWO"])));
         assert_eq!(deck.label(), None);
         assert!(deck.is_loaded());
     }
 
     #[test]
     fn an_ejected_deck_forgets_the_name_with_the_tape() {
-        let mut deck = Deck::new(Some(tape_of(&["HELLO"])));
+        let mut deck = Deck::new(Some(&tape_of(&["HELLO"])));
         deck.eject();
         assert!(!deck.is_loaded());
         assert_eq!(deck.label(), None);
@@ -346,8 +366,8 @@ mod tests {
 
     #[test]
     fn inserting_replaces_the_tape_and_its_name() {
-        let mut deck = Deck::new(Some(tape_of(&["FIRST"])));
-        deck.insert(tape_of(&["SECOND"]));
+        let mut deck = Deck::new(Some(&tape_of(&["FIRST"])));
+        deck.insert(&tape_of(&["SECOND"]));
         assert_eq!(deck.label(), Some("SECOND.BAS"));
     }
 
@@ -369,7 +389,7 @@ mod tests {
     #[test]
     fn fitting_an_empty_deck_empties_the_reader() {
         let mut machine = bare_machine();
-        Deck::new(Some(tape_of(&["HELLO"]))).fit(&mut machine);
+        Deck::new(Some(&tape_of(&["HELLO"]))).fit(&mut machine);
         assert!(in_the_reader(&machine).is_some());
 
         Deck::new(None).fit(&mut machine);
@@ -392,7 +412,7 @@ mod tests {
             "the two tapes must be distinguishable for this test to mean anything"
         );
 
-        let mut deck = Deck::new(Some(first.clone()));
+        let mut deck = Deck::new(Some(&first));
         let mut machine = bare_machine();
         deck.fit(&mut machine);
         assert_eq!(
@@ -401,7 +421,7 @@ mod tests {
         );
 
         // The swap, mid-run: one call, on the machine that is already there.
-        deck.insert(second.clone());
+        deck.insert(&second);
         deck.fit(&mut machine);
         assert_eq!(
             in_the_reader(&machine),
@@ -419,9 +439,34 @@ mod tests {
         );
     }
 
+    /// A save state puts its own tape in the reader, part-way through. The
+    /// deck takes it on, so the next reset puts back *that* tape — rewound,
+    /// because a reset is a cold start — and not the one the deck held before.
+    #[test]
+    fn a_tape_adopted_from_a_save_state_is_the_one_a_reset_puts_back() {
+        let saved = tape_of(&["SAVED", "TWICE"]).tape();
+        let mut deck = Deck::new(Some(&tape_of(&["BEFORE"])));
+        deck.adopt(Some(saved.clone()), Some(String::from("SAVED.BAS")));
+        assert_eq!(deck.label(), Some("SAVED.BAS"));
+
+        let mut restarted = bare_machine();
+        deck.fit(&mut restarted);
+        let cassette = restarted.cassette().expect("a tape");
+        assert_eq!(cassette.tape(), &saved);
+        assert_eq!(cassette.position_cycles(), 0, "rewound");
+    }
+
+    #[test]
+    fn adopting_an_empty_reader_empties_the_deck_and_drops_the_name() {
+        let mut deck = Deck::new(Some(&tape_of(&["BEFORE"])));
+        deck.adopt(None, Some(String::from("STALE.BAS")));
+        assert!(!deck.is_loaded());
+        assert_eq!(deck.label(), None);
+    }
+
     #[test]
     fn a_tape_ejected_mid_run_stays_ejected_across_a_reset() {
-        let mut deck = Deck::new(Some(tape_of(&["HELLO"])));
+        let mut deck = Deck::new(Some(&tape_of(&["HELLO"])));
         deck.eject();
 
         let mut restarted = bare_machine();

@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 844 tests today, all must pass
+cargo test --all                              # 854 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -187,7 +187,10 @@ dependencies freely: `serde`, `serde_json`, `clap`, and `to7-files` for
 everything that touches a path.
 
 `to7-desktop` is the frontend, so its dependencies are the window system's:
-`winit`, `pixels`, `clap`, plus `to7-core` and `to7-files`. Two of them are
+`winit`, `pixels`, `clap`, and `dirs` — which asks the platform where user
+data goes, so save states land in `$XDG_DATA_HOME`, `Application Support` or
+`AppData` rather than wherever the program was started; see `src/states.rs` —
+plus `to7-core` and `to7-files`. Two of them are
 **gated to macOS and Windows** — `muda` for the menu bar and `rfd` for the file
 dialog — because `muda`'s Linux backend attaches a menu to a GTK window and a
 `winit` window is not one. Gating them rather than carrying them keeps `gtk3`

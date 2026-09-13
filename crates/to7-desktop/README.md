@@ -55,6 +55,7 @@ first one on a tape of three would be a guess dressed up as a fact.
 | `--version` | the About box's text; `-V` gives the version alone |
 | `--cartridge <IMAGE>` | a `.m7` image for the slot |
 | `--cassette <IMAGE>` | a `.k7` image for the tape reader |
+| `--save-dir <DIR>` | where save states are kept, instead of the user's data directory — see "Save states" |
 | `--scale <N>` | the starting scale factor, 1 to 16, default 4 |
 
 ## The menus
@@ -94,6 +95,13 @@ A tape put in from the menu is the tape a later `Escape` rewinds and reloads:
 the reset is a cold start with **the current** tape, not the one the machine
 was launched with.
 
+### The state menu
+
+`State` holds two submenus, `Save State` and `Load State`, each with `Slot 1`
+to `Slot 9`: the same nine slots `Cmd`+digit reaches. Every `Save State` entry
+is usable; a `Load State` entry is greyed while its slot is empty. See "Save
+states" below.
+
 No menu entry anywhere carries a keyboard accelerator, the About included:
 where an entry also has a key — as the About does — the key is bound in
 `src/main.rs` with all the others. The shortcuts below are the whole of this
@@ -111,7 +119,70 @@ workspace on Ubuntu, and an emulator that grew a GTK dependency for a menu it
 cannot show would have acquired a second subject for nothing.
 
 `--cassette` still puts a tape in at start-up on every platform, `--version`
-prints the About box's own text, and no keyboard shortcut differs between them.
+prints the About box's own text, the save state slots are all on the keyboard,
+and no keyboard shortcut differs between them.
+
+## Save states
+
+Nine slots. `Cmd`+`1` to `Cmd`+`9` loads one; `Cmd`+`Option`+`1` to `9` —
+`Alt` rather than `Option` off a Mac — saves to it. On macOS and Windows the
+`State` menu does the same.
+
+A save state is **the whole machine**: the CPU to the cycle, all of RAM, both
+PIAs, the MC6846, the beam, which keys are down, where the light pen points,
+and the tape in the reader with its head where it was — a slot saved in the
+middle of a `LOAD` resumes in the middle of it. Loading one and carrying on is
+indistinguishable from never having stopped, and `to7-core`'s tests hold it to
+that step by step.
+
+It is **not** the ROMs or the cartridge. Those are named by a fingerprint
+instead, and a slot only loads into a machine built from the same ones: the
+wrong monitor or a different cartridge is refused with a message, never
+resumed. The running machine is left as it was whenever a load fails.
+
+After a load, the tape in the reader is the save state's, and it is the one a
+later `Escape` rewinds. The light pen follows the mouse again at once, as it
+does after a reset.
+
+### Where they are kept
+
+In the user's data directory, as the platform defines one:
+
+| platform | directory |
+|---|---|
+| Linux | `$XDG_DATA_HOME/rusto770/saves`, or `~/.local/share/rusto770/saves` |
+| macOS | `~/Library/Application Support/rusto770/saves` |
+| Windows | `%APPDATA%\rusto770\saves` — the roaming profile |
+
+`--save-dir` puts them anywhere else. The directory is created by the first
+save, and the one in use is printed at start-up. If the platform reports no
+data directory at all and no `--save-dir` was given, saving says so rather
+than writing into whatever directory the program was started from.
+
+### Which slots belong to what
+
+A slot file is named after the **configuration** it was saved with — the
+cartridge's file name, or `nocart`, then eight hex digits fingerprinting the
+ROMs and the cartridge:
+
+```
+basic-3fa2c91e-1.sav
+basic-3fa2c91e-2.sav
+nocart-8d04b7a1-1.sav
+```
+
+Only the running configuration's slots are offered, so starting with another
+cartridge shows another nine. The cassette is not part of the name: it goes in
+and out during a session, and it travels inside the save state.
+
+A save state is about 131 KB with the reader empty, plus about 1.4 bytes for
+each byte of tape — around 176 KB with a 32 KB game in the reader. The file
+format is `to7-files`' `savestate` module, which also refuses a file that is
+truncated, damaged, foreign, or from a newer version of this program.
+
+**Why `Option` and not `Shift`**: macOS takes `Cmd`+`Shift`+`3`, `4` and `5`
+for its screenshots before an application sees them, which would have left
+three slots that could not be saved from the keyboard.
 
 ## Where the ROMs go
 
@@ -177,6 +248,8 @@ The frontend keeps one key for itself and puts everything else behind the
 | `Cmd`+`F` | borderless fullscreen, on and off |
 | `Cmd`+`S` | screenshot, written as `to7-<seconds>.png` in the working directory |
 | `Cmd`+`A` | the About box — on Linux, the same text on the terminal |
+| `Cmd`+`1` … `9` | load that save state slot |
+| `Cmd`+`Option`+`1` … `9` | save to that slot (`Alt` rather than `Option` off a Mac) |
 
 Only `Escape` costs the machine a key, and a test keeps it out of the table.
 The TO7/70 has no key like the command modifier — its modifiers are shift and
