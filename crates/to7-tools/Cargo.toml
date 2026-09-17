@@ -30,6 +30,10 @@ serde_json = "1"
 # `to7-files` makes about `png` — so a crate reads it and `wav.rs` starts at
 # the samples.
 hound = "3.5"
+# Reading a PNG, a JPEG or a WebP, and scaling it down. The three formats are
+# the only features enabled: the rest of what `image` supports is not this
+# tool's business.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [lints]
 workspace = true

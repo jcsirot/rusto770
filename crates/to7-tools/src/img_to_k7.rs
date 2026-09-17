@@ -1,4 +1,22 @@
+use image::RgbImage;
 use to7_core::video::{HEIGHT, SCANNED_PER_PAGE, WIDTH};
+
+/// Where the loader and the two pages go.
+///
+/// Above `$65FB`, the highest byte BASIC and the ROM were seen to use for
+/// themselves while `LOADM` runs: a loader below that is overwritten while
+/// it is being read in. Measured by filling RAM with a marker and loading a
+/// tape over it.
+pub const LOAD: u16 = 0x6800;
+
+/// $65FB is the highest byte BASIC and the ROM were seen to use for
+/// themselves during a `LOADM`; a loader below it is overwritten while it
+/// arrives, a few bytes at a time, and runs into whatever is left.
+const _: () = assert!(LOAD > 0x65FB);
+
+/// Where each page waits before the loader copies it to the video window.
+const FORME: u16 = LOAD + 0x100;
+const COULEUR: u16 = FORME + SCANNED_PER_PAGE as u16;
 
 /// The couleur byte that makes a group show `foreground` on set bits and
 /// `background` on clear ones.
@@ -71,6 +89,142 @@ pub fn encode_picture(pixels: &[[u8; 3]]) -> Pages {
         couleur.push(c);
     }
     Pages { forme, couleur }
+}
+
+/// The 320 x 200 pixels of `source`, cropped from the middle to the screen's
+/// shape and scaled to it.
+///
+/// The screen is filled rather than fitted: what does not share its shape is
+/// cut off at the sides or at the top and bottom, whichever the picture has
+/// too much of, and nothing is stretched. The two are the same choice made
+/// twice — a picture the machine cannot show whole is better shown truthfully
+/// than distorted — and the cut is centred because a photograph's subject
+/// usually is.
+///
+/// The screen's shape here is 320 by 200 *square* pixels, which is what
+/// `to7-desktop` draws. A television of the period would have spread the same
+/// picture over a 4:3 tube and made it a little tall. That is the machine's
+/// doing, not this crate's, and the frontend is the one place where it could
+/// be answered.
+#[must_use]
+pub fn fitted(source: &RgbImage) -> Vec<[u8; 3]> {
+    // In 64 bits, and by cross-multiplying rather than dividing, so that the
+    // comparison is exact whatever the picture's size.
+    let (width, height) = (u64::from(source.width()), u64::from(source.height()));
+    let (keep_width, keep_height) = if width * HEIGHT as u64 > height * WIDTH as u64 {
+        (height * WIDTH as u64 / HEIGHT as u64, height)
+    } else {
+        (width, width * HEIGHT as u64 / WIDTH as u64)
+    };
+    // A picture small or narrow enough for the division to land on zero still
+    // has a pixel to scale up.
+    let keep_width = keep_width.max(1) as u32;
+    let keep_height = keep_height.max(1) as u32;
+
+    let cropped = image::imageops::crop_imm(
+        source,
+        (source.width() - keep_width) / 2,
+        (source.height() - keep_height) / 2,
+        keep_width,
+        keep_height,
+    )
+    .to_image();
+    // Lanczos3 rather than a cheaper filter: this runs once on one picture,
+    // and everything downstream of it — sixteen colours, two per eight
+    // pixels — loses quite enough on its own.
+    let scaled = image::imageops::resize(
+        &cropped,
+        WIDTH as u32,
+        HEIGHT as u32,
+        image::imageops::FilterType::Lanczos3,
+    );
+
+    scaled.pixels().map(|pixel| pixel.0).collect()
+}
+
+/// The 6809 loader: it picks each video page in turn and copies a page of
+/// bytes into the window at `$4000`, then loops for ever so that BASIC never
+/// prints over the picture.
+///
+/// A copy is needed because the two pages are never both reachable: the
+/// window at `$4000` shows one or the other, and bit 0 of the MC6846's port
+/// says which. So a tape cannot land its two pages on the screen by itself —
+/// nothing runs between one segment and the next to turn the page over.
+///
+/// The addresses come from the constants above rather than from the text, so
+/// that moving [`LOAD`] moves the `org`, the two sources and the tape's own
+/// header together. Assembling here rather than keeping the bytes means the
+/// instructions stay readable, which is the same argument
+/// `m6809`'s tests make about hex.
+///
+/// # Panics
+///
+/// If the source does not assemble, which would be a bug in this file rather
+/// than anything the caller did.
+fn loader() -> Vec<u8> {
+    let source = format!(
+        "
+        org   ${LOAD:04X}
+        lda   $E7C3       ; the port drives more than the page: read, change,
+        ora   #$01        ; and write back, or the border colour goes with it
+        sta   $E7C3       ; bit 0 set: the page at offset zero, the forme one
+        ldx   #${FORME:04X}
+        bsr   copy
+
+        lda   $E7C3
+        anda  #$FE        ; bit 0 clear: the couleur page
+        sta   $E7C3
+        ldx   #${COULEUR:04X}
+        bsr   copy
+
+stop:   bra   stop        ; the screen is ours: BASIC would print OK over it
+
+copy:   ldu   #$4000      ; the window, wherever the page bit left it
+        ldy   #{SCANNED_PER_PAGE}    ; what the screen reads of a page
+loop:   lda   ,x+
+        sta   ,u+
+        leay  -1,y        ; LEAY sets Z, so this counts the loop down
+        bne   loop
+        rts"
+    );
+    asm6809::assemble(&source)
+        .expect("the loader assembles")
+        .bytes()
+        .to_vec()
+}
+
+/// The `.k7` that shows `pages` when `LOADM"NAME",,R` reads it.
+///
+/// One segment holds the lot: the loader, zeros up to where it expects the
+/// first page, and the two pages one after the other, in the order it reads
+/// them. `SAVEM`
+/// writes a single segment and so does this — what `LOADM` does with several
+/// is read off its code and not established on the machine.
+///
+/// # Panics
+///
+/// If the loader does not fit before the first page, or if a page is not the
+/// [`SCANNED_PER_PAGE`] bytes the loader
+/// copies: both would put a picture on
+/// tape that draws something else.
+#[must_use]
+pub fn tape(name: &str, pages: &Pages) -> Vec<u8> {
+    assert_eq!(pages.forme.len(), SCANNED_PER_PAGE, "the forme page");
+    assert_eq!(pages.couleur.len(), SCANNED_PER_PAGE, "the couleur page");
+
+    let mut segment = loader();
+    let gap = usize::from(FORME - LOAD);
+    assert!(
+        segment.len() <= gap,
+        "the loader takes {} bytes, more than the {gap} before the first page",
+        segment.len()
+    );
+
+    segment.resize(gap, 0x00);
+    segment.extend(&pages.forme);
+    segment.extend(&pages.couleur);
+
+    to7_files::binary::save(name, LOAD, &segment, LOAD)
 }
 
 #[cfg(test)]
@@ -278,5 +432,94 @@ mod tests {
     fn a_picture_of_the_wrong_size_is_refused() {
         let pixels = vec![[0, 0, 0]; 320 * 199];
         let _ = encode_picture(&pixels);
+    }
+
+    /// A picture of one colour, `w` by `h`, with `bands` painted over it.
+    fn painted(
+        w: u32,
+        h: u32,
+        ground: [u8; 3],
+        bands: &[(u32, u32, u32, u32, [u8; 3])],
+    ) -> RgbImage {
+        RgbImage::from_fn(w, h, |x, y| {
+            for &(bx, by, bw, bh, colour) in bands {
+                if x >= bx && x < bx + bw && y >= by && y < by + bh {
+                    return image::Rgb(colour);
+                }
+            }
+            image::Rgb(ground)
+        })
+    }
+
+    const RED: [u8; 3] = [255, 0, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const WHITE: [u8; 3] = [255, 255, 255];
+
+    #[test]
+    fn a_picture_already_the_right_size_comes_back_pixel_for_pixel() {
+        let source = RgbImage::from_fn(WIDTH as u32, HEIGHT as u32, |x, y| {
+            image::Rgb([x as u8, y as u8, (x ^ y) as u8])
+        });
+
+        let fitted = fitted(&source);
+
+        assert_eq!(fitted.len(), WIDTH * HEIGHT);
+        for (i, pixel) in fitted.iter().enumerate() {
+            let (x, y) = (i % WIDTH, i / WIDTH);
+            assert_eq!(*pixel, source.get_pixel(x as u32, y as u32).0, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn a_tall_picture_keeps_its_middle_and_loses_the_top_and_bottom() {
+        // 400 x 400: the screen's shape needs 250 lines, so 75 go at each end.
+        let source = painted(
+            400,
+            400,
+            WHITE,
+            &[(0, 0, 400, 55, RED), (0, 345, 400, 55, BLUE)],
+        );
+
+        let fitted = fitted(&source);
+
+        assert!(!fitted.contains(&RED), "the top band is cropped away");
+        assert!(!fitted.contains(&BLUE), "the bottom band is cropped away");
+    }
+
+    #[test]
+    fn a_wide_picture_keeps_its_middle_and_loses_the_sides() {
+        // 1000 x 200: the screen's shape needs 320 columns, so 340 go at each side.
+        let source = painted(
+            1000,
+            200,
+            WHITE,
+            &[(0, 0, 320, 200, RED), (680, 0, 320, 200, BLUE)],
+        );
+
+        let fitted = fitted(&source);
+
+        assert!(!fitted.contains(&RED), "the left band is cropped away");
+        assert!(!fitted.contains(&BLUE), "the right band is cropped away");
+    }
+
+    #[test]
+    fn what_is_kept_stays_where_it_was() {
+        // A red square in the middle quarter of a square picture is in the
+        // middle of the screen, and the corners are not red.
+        let source = painted(400, 400, WHITE, &[(150, 150, 100, 100, RED)]);
+
+        let fitted = fitted(&source);
+        let at = |x: usize, y: usize| fitted[y * WIDTH + x];
+
+        assert_eq!(at(WIDTH / 2, HEIGHT / 2), RED, "the middle");
+        assert_eq!(at(4, 4), WHITE, "the top left corner");
+        assert_eq!(at(WIDTH - 5, HEIGHT - 5), WHITE, "the bottom right corner");
+    }
+
+    #[test]
+    fn a_picture_smaller_than_the_screen_is_blown_up_to_it() {
+        let source = painted(16, 10, WHITE, &[]);
+
+        assert_eq!(fitted(&source).len(), WIDTH * HEIGHT);
     }
 }
