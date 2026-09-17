@@ -516,6 +516,10 @@ pub const MAX_BLOCK_DATA: usize = 255;
 /// inside a tokenised program are absolute addresses, so `program` must
 /// already be laid out for that place.
 ///
+/// It belongs in [`basic`](crate::basic), next to `SAVE`, the way the binary
+/// stream lives in [`binary`](crate::binary): it was written here before
+/// either existed, and should move there in a change of its own.
+///
 /// # Panics
 ///
 /// If the program is 64 KB or more, which its length field cannot hold.
