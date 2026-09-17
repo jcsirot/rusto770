@@ -525,6 +525,18 @@ pub fn basic_program_blocks(program: &[u8]) -> Vec<Vec<u8>> {
     let mut stream = vec![0xFF];
     stream.extend(len.to_be_bytes());
     stream.extend_from_slice(program);
+    chunk_stream(&stream)
+}
+
+/// A file's stream cut into the data of the blocks that carry it: pieces of
+/// [`MAX_BLOCK_DATA`] bytes, the last one shorter.
+///
+/// It knows nothing of what the stream holds. What goes into it — a BASIC
+/// program's header or a binary file's segments — is the caller's, and a
+/// piece may end in the middle of a field: the reader joins the blocks back
+/// into the stream before it reads anything out of it.
+#[must_use]
+pub fn chunk_stream(stream: &[u8]) -> Vec<Vec<u8>> {
     stream.chunks(MAX_BLOCK_DATA).map(<[u8]>::to_vec).collect()
 }
 
