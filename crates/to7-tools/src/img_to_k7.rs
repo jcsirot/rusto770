@@ -1,3 +1,5 @@
+use to7_core::video::{HEIGHT, SCANNED_PER_PAGE, WIDTH};
+
 /// The couleur byte that makes a group show `foreground` on set bits and
 /// `background` on clear ones.
 #[must_use]
@@ -45,10 +47,36 @@ pub fn encode_group(pixels: &[[u8; 3]; 8]) -> (u8, u8) {
     (best.1, best.2)
 }
 
+/// The two video pages a picture becomes.
+#[derive(Debug)]
+pub struct Pages {
+    pub forme: Vec<u8>,
+    pub couleur: Vec<u8>,
+}
+
+/// The pages that come closest to a 320 x 200 picture, given line by line
+/// from the top.
+#[must_use]
+pub fn encode_picture(pixels: &[[u8; 3]]) -> Pages {
+    assert_eq!(
+        pixels.len(),
+        WIDTH * HEIGHT,
+        "a picture is {WIDTH}x{HEIGHT}"
+    );
+    let mut forme = Vec::with_capacity(SCANNED_PER_PAGE);
+    let mut couleur = Vec::with_capacity(SCANNED_PER_PAGE);
+    for chunk in pixels.chunks_exact(8) {
+        let (f, c) = encode_group(chunk.try_into().unwrap());
+        forme.push(f);
+        couleur.push(c);
+    }
+    Pages { forme, couleur }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use to7_core::video::gpl;
+    use to7_core::video::{Frame, HEIGHT, SCANNED_PER_PAGE, WIDTH, gpl};
 
     #[test]
     fn every_colour_pair_round_trips_through_gpl() {
@@ -169,5 +197,86 @@ mod tests {
             forme == 0b1000_0000 || forme == 0b0111_1111,
             "only the leftmost pixel differs, so bit 7 is alone: {forme:#010b}"
         );
+    }
+
+    /// What the screen shows for two pages, in RGB, line by line from the top.
+    fn shown_picture(pages: &Pages) -> Vec<[u8; 3]> {
+        let palette = to7_core::video::palette();
+        Frame::from_pages(&pages.forme, &pages.couleur, 0)
+            .pixels()
+            .iter()
+            .map(|&index| palette[usize::from(index)])
+            .collect()
+    }
+
+    /// A picture the screen can show exactly, whose groups change from one
+    /// to the next, so that a group put in the wrong place shows.
+    fn showable_picture() -> Vec<[u8; 3]> {
+        let palette = to7_core::video::palette();
+        let mut pixels = Vec::with_capacity(WIDTH * HEIGHT);
+        for group in 0..SCANNED_PER_PAGE {
+            let foreground = palette[group % 16];
+            let background = palette[(group / 7) % 16];
+            let pattern = (group * 37) as u8;
+            for i in 0..8 {
+                if pattern & (0x80 >> i) != 0 {
+                    pixels.push(foreground);
+                } else {
+                    pixels.push(background);
+                }
+            }
+        }
+        pixels
+    }
+
+    #[test]
+    fn both_pages_are_as_long_as_the_screen_reads() {
+        let pages = encode_picture(&showable_picture());
+
+        assert_eq!(pages.forme.len(), SCANNED_PER_PAGE);
+        assert_eq!(pages.couleur.len(), SCANNED_PER_PAGE);
+    }
+
+    #[test]
+    fn a_picture_the_screen_can_show_is_found_exactly() {
+        let pixels = showable_picture();
+        let pages = encode_picture(&pixels);
+
+        let shown = shown_picture(&pages);
+        for (i, (got, wanted)) in shown.iter().zip(&pixels).enumerate() {
+            assert_eq!(got, wanted, "pixel ({}, {})", i % WIDTH, i / WIDTH);
+        }
+    }
+
+    #[test]
+    fn the_first_byte_is_the_top_left_group_and_the_last_the_bottom_right() {
+        let palette = to7_core::video::palette();
+        let (black, white) = (palette[0], palette[7]);
+
+        let mut pixels = vec![black; WIDTH * HEIGHT];
+        pixels[0] = white;
+        let pages = encode_picture(&pixels);
+        assert_ne!(
+            (pages.forme[0], pages.couleur[0]),
+            (pages.forme[1], pages.couleur[1]),
+            "a white top left pixel changes the first byte"
+        );
+
+        let mut pixels = vec![black; WIDTH * HEIGHT];
+        pixels[WIDTH * HEIGHT - 1] = white;
+        let pages = encode_picture(&pixels);
+        let last = SCANNED_PER_PAGE - 1;
+        assert_ne!(
+            (pages.forme[last], pages.couleur[last]),
+            (pages.forme[last - 1], pages.couleur[last - 1]),
+            "a white bottom right pixel changes the last byte"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "320x200")]
+    fn a_picture_of_the_wrong_size_is_refused() {
+        let pixels = vec![[0, 0, 0]; 320 * 199];
+        let _ = encode_picture(&pixels);
     }
 }
