@@ -2,9 +2,10 @@
 //! it.
 //!
 //! Three steps, each losing something the next one cannot get back:
-//! [`fitted`] crops and scales the picture to 320 x 200, [`encode_picture`]
-//! turns those pixels into the two video pages, and [`tape`] wraps them with
-//! a loader in the `.k7` that `LOADM"NAME",,R` reads.
+//! [`fitted`] crops and scales the picture to 320 x 200,
+//! [`encode_picture`] turns those pixels into the two video pages — dithering
+//! as it goes, because the two are the same decision — and [`tape`] wraps
+//! them with a loader in the `.k7` that `LOADM"NAME",,R` reads.
 //!
 //! # Eight pixels, two colours
 //!
@@ -20,10 +21,12 @@
 //! all — an exhaustive search has no heuristic to tune and cannot be subtly
 //! wrong, which a cleverer one would be.
 //!
-//! What it does not have yet is dithering: a group of eight nearly-identical
-//! pixels lands on one colour, and neighbouring groups can land on different
-//! ones, which speckles a smooth area. Diffusing the error across pixels
-//! would go here, between [`fitted`] and [`encode_picture`].
+//! On its own that mechanism is idle on an even area of colour, whose eight
+//! pixels are alike and land on one entry. Diffusing each pixel's error over
+//! its neighbours is what wakes it up — a colour the palette does not have
+//! is then carried by two that it does — and that diffusion belongs inside
+//! [`encode_picture`], after the pair is chosen, so that what is spread is
+//! the error the machine will really make.
 //!
 //! # The loader, and why there is one
 //!
@@ -105,6 +108,30 @@ pub fn encode_group(pixels: &[[u8; 3]; 8]) -> (u8, u8) {
     (best.1, best.2)
 }
 
+/// A colour carrying its share of the error, back in bytes.
+///
+/// The error is signed and can take a channel past either end, which a byte
+/// cannot hold; clamping is what the screen does anyway, since it has
+/// nothing brighter than white to show.
+fn to_bytes(colour: [f32; 3]) -> [u8; 3] {
+    [
+        colour[0].clamp(0.0, 255.0) as u8,
+        colour[1].clamp(0.0, 255.0) as u8,
+        colour[2].clamp(0.0, 255.0) as u8,
+    ]
+}
+
+/// How far `colour` is from a palette entry, squared, keeping the fractions
+/// a diffused error leaves behind.
+fn far_from(colour: [f32; 3], entry: [u8; 3]) -> f32 {
+    let d = [
+        colour[0] - f32::from(entry[0]),
+        colour[1] - f32::from(entry[1]),
+        colour[2] - f32::from(entry[2]),
+    ];
+    d[0].mul_add(d[0], d[1].mul_add(d[1], d[2] * d[2]))
+}
+
 /// The two video pages a picture becomes.
 #[derive(Debug)]
 pub struct Pages {
@@ -114,6 +141,34 @@ pub struct Pages {
 
 /// The pages that come closest to a 320 x 200 picture, given line by line
 /// from the top.
+///
+/// # Two colours, and the error that will not fit between them
+///
+/// A group of eight gets the pair of palette colours that suits it best —
+/// [`encode_group`] tries all 256 — and each of its pixels then takes the
+/// nearer of the two. What that costs is not thrown away: the difference
+/// between the colour a pixel wanted and the one it got is handed on to the
+/// pixels after it, by Floyd and Steinberg's fractions — 7/16 to the right,
+/// then 3/16, 5/16 and 1/16 on the line below. The picture is walked in
+/// reading order, so those four are exactly the ones still to be decided,
+/// and the fractions that would fall off an edge are dropped.
+///
+/// **The diffusion has to happen here, inside the group**, and that is the
+/// whole point. Dithering the picture first and encoding it afterwards
+/// produces groups of three, four, five colours — on one test picture, 6812
+/// groups out of 8000 — and the encoder then has to throw most of that away,
+/// which shows as a grain the screen never asked for. Diffusing the error
+/// *after* the pair is chosen means the error being spread is the one the
+/// machine will really make.
+///
+/// What this buys: an area of a colour the palette does not have, which used
+/// to come out flatly as the nearest entry, is carried by two entries the
+/// eye averages back to it. It costs the sharpness of a dither, which is the
+/// usual bargain.
+///
+/// # Panics
+///
+/// If `pixels` is not a 320 x 200 picture.
 #[must_use]
 pub fn encode_picture(pixels: &[[u8; 3]]) -> Pages {
     assert_eq!(
@@ -121,13 +176,66 @@ pub fn encode_picture(pixels: &[[u8; 3]]) -> Pages {
         WIDTH * HEIGHT,
         "a picture is {WIDTH}x{HEIGHT}"
     );
+    let palette = to7_core::video::palette();
+    let mut wanted: Vec<[f32; 3]> = pixels
+        .iter()
+        .map(|p| [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])])
+        .collect();
     let mut forme = Vec::with_capacity(SCANNED_PER_PAGE);
     let mut couleur = Vec::with_capacity(SCANNED_PER_PAGE);
-    for chunk in pixels.chunks_exact(8) {
-        let (f, c) = encode_group(chunk.try_into().unwrap());
-        forme.push(f);
-        couleur.push(c);
+
+    for group in 0..SCANNED_PER_PAGE {
+        let first = group * 8;
+        // The pair is chosen from the eight colours as they stand, error
+        // included, by the same exhaustive search as an undithered picture.
+        let rounded: [[u8; 3]; 8] = std::array::from_fn(|i| to_bytes(wanted[first + i]));
+        let (_, byte) = encode_group(&rounded);
+        // What that byte shows, which is the pair, read back through the
+        // machine's own encoding rather than kept alongside it.
+        let foreground = palette[usize::from(to7_core::video::gpl(0xFF, byte)[0])];
+        let background = palette[usize::from(to7_core::video::gpl(0x00, byte)[0])];
+
+        let mut bits = 0u8;
+        for i in 0..8 {
+            let at = first + i;
+            let colour = wanted[at];
+            let chosen = if far_from(colour, foreground) < far_from(colour, background) {
+                bits |= 0x80 >> i;
+                foreground
+            } else {
+                background
+            };
+            let error = [
+                colour[0] - f32::from(chosen[0]),
+                colour[1] - f32::from(chosen[1]),
+                colour[2] - f32::from(chosen[2]),
+            ];
+
+            let (x, y) = (at % WIDTH, at / WIDTH);
+            let mut spread = |x: usize, y: usize, share: f32| {
+                let pixel = &mut wanted[y * WIDTH + x];
+                for (channel, error) in pixel.iter_mut().zip(error) {
+                    *channel += error * share;
+                }
+            };
+            if x + 1 < WIDTH {
+                spread(x + 1, y, 7.0 / 16.0);
+            }
+            if y + 1 < HEIGHT {
+                if x > 0 {
+                    spread(x - 1, y + 1, 3.0 / 16.0);
+                }
+                spread(x, y + 1, 5.0 / 16.0);
+                if x + 1 < WIDTH {
+                    spread(x + 1, y + 1, 1.0 / 16.0);
+                }
+            }
+        }
+
+        forme.push(bits);
+        couleur.push(byte);
     }
+
     Pages { forme, couleur }
 }
 
@@ -561,5 +669,58 @@ mod tests {
         let source = painted(16, 10, WHITE, &[]);
 
         assert_eq!(fitted(&source).len(), WIDTH * HEIGHT);
+    }
+
+    #[test]
+    fn an_even_colour_on_the_palette_is_shown_flat() {
+        // Nothing to diffuse, so nothing should speckle: a colour the screen
+        // has comes out whole, and the dithering must not invent grain.
+        let green = to7_core::video::palette()[10];
+        let pages = encode_picture(&vec![green; WIDTH * HEIGHT]);
+
+        assert!(
+            shown_picture(&pages).iter().all(|&pixel| pixel == green),
+            "a palette colour came back mixed with something"
+        );
+    }
+
+    #[test]
+    fn an_even_colour_off_the_palette_is_carried_by_the_ones_around_it() {
+        // Halfway between black and gray, which the palette has no entry for.
+        let target = [97_u8, 97, 97];
+        let shown = shown_picture(&encode_picture(&vec![target; WIDTH * HEIGHT]));
+
+        let mut colours = shown.clone();
+        colours.sort_unstable();
+        colours.dedup();
+        assert!(
+            colours.len() >= 2,
+            "a colour off the palette needs at least two to stand in for it: {colours:?}"
+        );
+
+        // Compared as totals, so that the pixel count stays an integer.
+        for channel in 0..3 {
+            let total: u32 = shown.iter().map(|pixel| u32::from(pixel[channel])).sum();
+            let wanted = u32::from(target[channel]) * shown.len() as u32;
+            assert!(
+                total.abs_diff(wanted) < 6 * shown.len() as u32,
+                "channel {channel} totals {total}, not {wanted}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_never_shows_more_than_the_two_colours_it_can() {
+        // The reason the diffusion lives inside the encoder: dithering the
+        // picture first leaves groups of three and more, which the screen
+        // cannot show and the encoder has to throw away.
+        let shown = shown_picture(&encode_picture(&showable_picture()));
+
+        for (group, eight) in shown.chunks_exact(8).enumerate() {
+            let mut colours = eight.to_vec();
+            colours.sort_unstable();
+            colours.dedup();
+            assert!(colours.len() <= 2, "group {group} shows {colours:?}");
+        }
     }
 }

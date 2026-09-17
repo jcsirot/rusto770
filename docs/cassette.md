@@ -712,7 +712,15 @@ Three steps, each of which loses something the next cannot get back:
    pairs is tried for each group, each pixel takes the nearer of the two by
    squared distance in RGB, and the pair with the smallest total wins.
    Sixteen colours make an exhaustive search cheap, so there is no heuristic
-   to tune. There is no dithering yet.
+   to tune.
+
+   What the pair costs each pixel is then handed on rather than dropped:
+   Floyd-Steinberg diffusion, 7/16 to the right and 3/16, 5/16, 1/16 on the
+   line below, so that an even area of a colour the palette does not have
+   comes out as a mix of two that it does rather than flatly the nearer. The
+   diffusion happens inside the group encoder, after the pair is picked —
+   dithering the picture first leaves groups of three colours and more,
+   which the screen cannot show.
 3. **The tape.** The two pages are 16 000 bytes, and `LOADM` cannot put them
    on the screen by itself: the window at `$4000` shows one page or the
    other, and nothing runs between one segment and the next to turn the page
