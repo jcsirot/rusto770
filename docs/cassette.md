@@ -465,6 +465,62 @@ filler bytes in front of it parses, and the filler count is kept as it is in
 the file (`Block::filler`), but BASIC's reader will not find that block on
 the rebuilt tape.
 
+### A binary file
+
+`SAVEM"NAME",start,end,exec` writes a stretch of memory rather than a
+program. **`LOADM` and `SAVEM` are not keywords**: the cartridge's keyword
+table has only `LOAD` and `SAVE`, and each reads the `M` after itself —
+`SAVE`'s test is at `$2CB3`, and it jumps to `$2D68`.
+
+The start block carries the extension **`BIN`**, file type **`$02`** and mode
+`$00`. The stream is one or more segments, then an end record naming the
+address to run from:
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | `$00`: a segment follows |
+| 1 | 2 | its length, most significant byte first |
+| 3 | 2 | the address to load it at |
+| 5 | length | the bytes |
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | `$FF`: no more segments |
+| 1 | 2 | `$0000` |
+| 3 | 2 | the address `,,R` runs from |
+
+It is cut into data blocks of 255 bytes exactly like a BASIC program's: the
+block layer knows nothing of what it carries, and a segment's fields may
+straddle a block boundary.
+
+Read out of BASIC 1.0's `SAVEM` at `$2D68`, which pushes its three
+arguments, refuses an end before the start, stores the type at `$63E5` and
+writes the fields in that order. `LOADM` at `$2F8A` reads them back: it
+**refuses a file whose type is not `$02` or whose mode is not `$00`** —
+that is the `?FM Error` a BASIC program gets from `LOADM` — then reads a
+mark, a length and an address, adding the offset argument at `$6418` to the
+address, and stops when the mark is not `$00`.
+
+**Only the single-segment case is established.** `SAVEM` never writes more
+than one, `LOADM`'s loop looks as though it would read several, and nothing
+here has put that to the machine.
+
+### Where a binary file can go
+
+A loader has to be out of the way of the program that is loading it. BASIC
+and the ROM write for themselves as high as **`$65FB`** while `LOADM` runs,
+so a file landing below that is partly overwritten as it arrives — the first
+bytes survive and the rest is replaced by BASIC's workspace, which looks
+exactly like a tape that loaded correctly and a program that crashes.
+
+Measured rather than reasoned out: fill RAM with a marker, `LOADM` a file
+over it, and read back which addresses changed. `img-to-k7` loads at
+`$6800`, and `crates/to7-tools/src/img_to_k7.rs` holds that to the
+measurement with a compile-time assertion.
+
+BASIC's own stack sits near `$DEBB`, which is the other end of the space a
+binary file may use.
+
 ## ROM routines
 
 ### Monitor: the byte-level BIOS
@@ -493,7 +549,9 @@ at `$3AA7` and stores data at **`$62B2`**. The cassette keywords are:
 | keyword | purpose |
 |---|---|
 | `LOAD` | load the next program; `LOAD"NAME"` searches for one by name |
+| `LOADM` | `LOAD` plus `M`: load a binary file; `,,R` runs it |
 | `SAVE` | write a program to tape |
+| `SAVEM` | `SAVE` plus `M`: write memory, from a start, an end and an entry point |
 | `SKIPF` | skip forward to a named program |
 | `MOTOR` | switch the motor on or off |
 
@@ -631,6 +689,51 @@ The output agrees with BASIC 1.0's own routines:
 * a program written from its text loads with `LOAD` into the bytes it was
   tokenised to.
 
+## Writing a picture as a `.k7`
+
+A PNG, a JPEG or a WebP can be written to a tape that draws it:
+
+```bash
+cargo run -p to7-tools -- img-to-k7 photo.jpg -o photo.k7 --name PHOTO
+```
+
+```
+LOADM"PHOTO",,R
+```
+
+Three steps, each of which loses something the next cannot get back:
+
+1. **The shape.** The picture is cropped from the middle to 320 by 200 and
+   scaled to it. The screen is filled rather than fitted: what does not
+   share its shape is cut off, and nothing is stretched.
+2. **The colours.** Eight pixels across share a byte of each page, and that
+   byte holds two colours out of sixteen — see
+   `crates/to7-core/src/video.rs` for the encoding. Every one of the 256
+   pairs is tried for each group, each pixel takes the nearer of the two by
+   squared distance in RGB, and the pair with the smallest total wins.
+   Sixteen colours make an exhaustive search cheap, so there is no heuristic
+   to tune. There is no dithering yet.
+3. **The tape.** The two pages are 16 000 bytes, and `LOADM` cannot put them
+   on the screen by itself: the window at `$4000` shows one page or the
+   other, and nothing runs between one segment and the next to turn the page
+   over. So the tape carries a loader ahead of them, which selects each page
+   in turn through bit 0 of `$E7C3` and copies 8 000 bytes into the window,
+   then loops for ever — otherwise BASIC prints `OK` over the picture.
+
+| option | effect |
+|---|---|
+| `-o` | the `.k7` to write; otherwise the picture's path with `.k7` |
+| `--name` | the name on the tape, the same rule as `bas-to-k7` |
+
+The file is binary: extension `BIN`, file type `$02`, mode `$00`, one
+segment of 16 128 bytes loaded at `$6800` and run from there. Reading it
+takes about four minutes at the speed of a real cassette.
+
+`crates/to7-tools/tests/picture_load.rs` is what says it works: it boots the
+machine with the BASIC cartridge, puts such a tape in the reader, types
+`LOADM` and then `EXEC`, and compares video RAM with the two pages the
+encoder produced.
+
 ## Implementation status
 
 | feature | status |
@@ -642,6 +745,8 @@ The output agrees with BASIC 1.0's own routines:
 | listing tokenised BASIC programs | implemented, `k7-to-bas` |
 | listing protected or ASCII-saved programs | not implemented; refused |
 | writing a `.k7` from a `.bas` | implemented, `bas-to-k7` |
+| writing a `.k7` from a picture | implemented, `img-to-k7` |
+| binary files (`LOADM`) | written, single segment; reading one back into a file is not implemented |
 | the MC6846 `CP2` buzzer | not implemented |
 
 Loading never bypasses the ROM: the bytes reach memory only through the
@@ -660,9 +765,12 @@ monitor's demodulation routine and BASIC's block reader.
 | `crates/to7-files/src/basic.rs` | the keyword tables; a tokenised program to text and back; the image `SAVE` writes |
 | `crates/to7-tools/src/k7_to_bas.rs` | which file each program on a tape is written to (`k7-to-bas`) |
 | `crates/to7-tools/src/bas_to_k7.rs` | the name a program goes under on the tape (`bas-to-k7`) |
+| `crates/to7-files/src/binary.rs` | the stream `SAVEM` writes, and the `.k7` around it |
+| `crates/to7-tools/src/img_to_k7.rs` | a picture to the two video pages, and the tape that draws it (`img-to-k7`) |
 | `crates/to7-files/tests/basic_tables.rs` | the keyword tables against the cartridge's, when it is present |
 | `crates/to7-tools/tests/k7_to_bas.rs` | `k7-to-bas` run on the fixtures |
 | `crates/to7-tools/tests/bas_to_k7.rs` | `bas-to-k7` run on the fixtures |
+| `crates/to7-tools/tests/picture_load.rs` | `LOADM` of a tape `img-to-k7` wrote, drawn by the machine itself |
 | `crates/to7-tools/tests/tokeniser_oracle.rs` | the tokeniser against the ROM's own routine at `$29A7`, on the emulated machine |
 | `crates/to7-core/tests/cassette.rs` | the wiring, driven through the register addresses |
 | `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading synthetic tapes and a tape BASIC saved |

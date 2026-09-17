@@ -1,3 +1,43 @@
+//! A picture, brought down to what a TO7/70 can show, on a tape that draws
+//! it.
+//!
+//! Three steps, each losing something the next one cannot get back:
+//! [`fitted`] crops and scales the picture to 320 x 200, [`encode_picture`]
+//! turns those pixels into the two video pages, and [`tape`] wraps them with
+//! a loader in the `.k7` that `LOADM"NAME",,R` reads.
+//!
+//! # Eight pixels, two colours
+//!
+//! The machine's constraint is not the palette — sixteen colours would be
+//! generous — but that **eight pixels across share one byte of each page**,
+//! and that byte holds two colours between them: a *forme* bit per pixel
+//! says which of the two it takes. [`to7_core::video::gpl`] is the encoding,
+//! read out of MAME, and [`couleur_byte`] is its inverse.
+//!
+//! So the picture is encoded a group of eight at a time, and each group is
+//! its own little problem: which two of the sixteen colours, and which
+//! pixels take which. Sixteen colours make 256 pairs, few enough to try them
+//! all — an exhaustive search has no heuristic to tune and cannot be subtly
+//! wrong, which a cleverer one would be.
+//!
+//! What it does not have yet is dithering: a group of eight nearly-identical
+//! pixels lands on one colour, and neighbouring groups can land on different
+//! ones, which speckles a smooth area. Diffusing the error across pixels
+//! would go here, between [`fitted`] and [`encode_picture`].
+//!
+//! # The loader, and why there is one
+//!
+//! The two pages live at the same address: the window at `$4000` shows the
+//! *forme* page or the *couleur* one, and bit 0 of the MC6846's port says
+//! which. A tape cannot fill both by itself, because nothing runs between
+//! one of its segments and the next to turn the page over. Hence the loader
+//! [`tape`] puts ahead of the pages: a few instructions that copy each page
+//! into the window in turn and then loop for ever, since returning to BASIC
+//! would mean `OK` printed across the picture.
+//!
+//! Where it loads is the one number here that was measured rather than
+//! reasoned out. See [`LOAD`].
+
 use image::RgbImage;
 use to7_core::video::{HEIGHT, SCANNED_PER_PAGE, WIDTH};
 
