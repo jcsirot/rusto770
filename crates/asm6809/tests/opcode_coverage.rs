@@ -5,8 +5,16 @@
 //! its mnemonic and a canonical operand for its addressing mode, and checks the
 //! bytes that come back start with that very opcode. Nothing is hand-listed, so
 //! nothing can be forgotten.
+//!
+//! The exception is an alias. `m6809::opcodes::ALIASES` holds eleven
+//! undocumented encodings of instructions the table already has — `$01` is
+//! `NEG` direct just as `$00` is — and an assembler that emitted one would be
+//! writing a program no datasheet describes. They are skipped here because
+//! they are skipped in `asm6809`'s reverse index, which is the decision; this
+//! file only declines to contradict it.
 
 use asm6809::assemble;
+use m6809::opcodes::ALIASES;
 use m6809::{AddrMode, OPCODES, OPCODES_PAGE2, OPCODES_PAGE3, OpInfo, Page, transfer};
 
 /// An operand of the right shape for a mode, chosen so it is always in range.
@@ -57,8 +65,10 @@ fn implemented() -> Vec<(Page, u8, OpInfo)> {
     let mut found = Vec::new();
     for (page, table) in pages {
         for (opcode, info) in table.iter().enumerate() {
-            if info.mnemonic.name().is_some() {
-                found.push((page, opcode as u8, *info));
+            let opcode = opcode as u8;
+            let aliased = page == Page::One && ALIASES.iter().any(|&(a, _)| a == opcode);
+            if info.mnemonic.name().is_some() && !aliased {
+                found.push((page, opcode, *info));
             }
         }
     }

@@ -448,9 +448,13 @@ fn neg_on_memory_negates_in_place() {
 
 #[test]
 fn the_undocumented_holes_in_the_block_still_trap() {
-    // $x1, $x2, $x5 and $xB are undocumented in all five forms. The bytes are
-    // the subject here, so they are written as bytes.
-    for low in [0x01u8, 0x02, 0x05, 0x0B] {
+    // $x2 and $xB are undocumented instructions of their own in all five
+    // forms — a NEG or a COM by the carry, and a DEC with a carry rule — and
+    // neither is implemented. The other two holes, $x1 and $x5, are exact
+    // aliases of $x0 and $x4 and do run; `m6809::opcodes::ALIASES` says why,
+    // and `tests/aliases.rs` is where they are pinned down. The bytes are the
+    // subject here, so they are written as bytes.
+    for low in [0x02u8, 0x0B] {
         for high in [0x00u8, 0x40, 0x50, 0x60, 0x70] {
             let opcode = high | low;
             let (mut cpu, mut bus) = load_hex(&[opcode, 0x00, 0x00]);

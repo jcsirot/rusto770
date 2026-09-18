@@ -6,6 +6,7 @@
 //! from them. That decides *what* is tested; every expectation still comes
 //! from MAME's trace.
 
+use m6809::opcodes::ALIASES;
 use m6809::{AddrMode, Mnemonic, OPCODES, OPCODES_PAGE2, OPCODES_PAGE3, OpInfo, Page};
 
 /// One opcode in scope, with everything the generator needs to build cases for
@@ -222,6 +223,16 @@ pub fn linear_opcodes() -> Vec<Op> {
             // undocumented opcodes trap in `m6809` by policy, so there is
             // nothing to compare them against.
             if !info.is_implemented() || mnemonic == Mnemonic::Prefix {
+                continue;
+            }
+            // An alias is out of scope, and not because it could not be
+            // harvested. A case is written as assembly, and `asm6809` emits
+            // the documented encoding for `NEG` — so a case for $01 would
+            // assemble to $00 and test $00 twice. Nor would a trace add
+            // anything: an alias is right exactly when it does what its twin
+            // does, the twin is in the sweep, and `m6809`'s `tests/aliases.rs`
+            // compares the two exhaustively rather than on sampled cases.
+            if page == Page::One && ALIASES.iter().any(|&(a, _)| a == opcode as u8) {
                 continue;
             }
             let name = mnemonic.name().expect("an implemented opcode has a name");

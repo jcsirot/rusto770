@@ -399,7 +399,9 @@ impl Cpu {
         self.cycles += u64::from(lookup(Page::One, opcode).cycles);
 
         match opcode {
-            0x12 => {} // NOP — the base cycles are the whole instruction
+            // NOP — the base cycles are the whole instruction. Two encodings:
+            // $1B is the same instruction, see `opcodes::ALIASES`.
+            0x12 | 0x1B => {}
 
             0x16 => self.long_branch_always(bus), // LBRA
 
@@ -591,11 +593,15 @@ impl Cpu {
             0xEF => self.st16(bus, MemMode::Indexed, Reg16::U),
             0xFF => self.st16(bus, MemMode::Extended, Reg16::U),
 
-            0x00 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Neg),
-            0x40 => self.rmw_reg(Reg8::A, RmwOp::Neg),
-            0x50 => self.rmw_reg(Reg8::B, RmwOp::Neg),
-            0x60 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Neg),
-            0x70 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Neg),
+            // NEG answers to two encodings per form: the decoder does not
+            // look at bit 0 of the opcode, so $x1 is $x0. The second byte is
+            // written out rather than masked, so both still grep.
+            // `opcodes::ALIASES` holds the list and the argument for it.
+            0x00 | 0x01 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Neg),
+            0x40 | 0x41 => self.rmw_reg(Reg8::A, RmwOp::Neg),
+            0x50 | 0x51 => self.rmw_reg(Reg8::B, RmwOp::Neg),
+            0x60 | 0x61 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Neg),
+            0x70 | 0x71 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Neg),
 
             0x03 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Com),
             0x43 => self.rmw_reg(Reg8::A, RmwOp::Com),
@@ -603,11 +609,12 @@ impl Cpu {
             0x63 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Com),
             0x73 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Com),
 
-            0x04 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Lsr),
-            0x44 => self.rmw_reg(Reg8::A, RmwOp::Lsr),
-            0x54 => self.rmw_reg(Reg8::B, RmwOp::Lsr),
-            0x64 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Lsr),
-            0x74 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Lsr),
+            // LSR is the other one whose bit 0 is not decoded.
+            0x04 | 0x05 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Lsr),
+            0x44 | 0x45 => self.rmw_reg(Reg8::A, RmwOp::Lsr),
+            0x54 | 0x55 => self.rmw_reg(Reg8::B, RmwOp::Lsr),
+            0x64 | 0x65 => self.rmw_mem(bus, MemMode::Indexed, RmwOp::Lsr),
+            0x74 | 0x75 => self.rmw_mem(bus, MemMode::Extended, RmwOp::Lsr),
 
             0x06 => self.rmw_mem(bus, MemMode::Direct, RmwOp::Ror),
             0x46 => self.rmw_reg(Reg8::A, RmwOp::Ror),

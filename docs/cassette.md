@@ -769,7 +769,7 @@ encoder produced.
 | feature | status |
 |---|---|
 | reading `.k7` files | implemented |
-| tapes whose game is in a loader's own format | the bytes are put back on the tape; the loaders themselves often use undocumented opcodes, which `m6809` refuses on purpose |
+| tapes whose game is in a loader's own format | the bytes are put back on the tape, and the eleven undocumented aliases such a loader tends to use now run — see `m6809::opcodes::ALIASES`; the undocumented opcodes that are not aliases still trap |
 | motor control through `CA2` | implemented |
 | writing to tape (`SAVE`) | not implemented; the MC6846 computes `CTO`, but nothing records it |
 | raw audio (`.wav`) tapes | not played directly; convert with `wav-to-k7` |
