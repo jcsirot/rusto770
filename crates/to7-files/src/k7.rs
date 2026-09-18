@@ -516,6 +516,10 @@ pub const MAX_BLOCK_DATA: usize = 255;
 /// inside a tokenised program are absolute addresses, so `program` must
 /// already be laid out for that place.
 ///
+/// It belongs in [`basic`](crate::basic), next to `SAVE`, the way the binary
+/// stream lives in [`binary`](crate::binary): it was written here before
+/// either existed, and should move there in a change of its own.
+///
 /// # Panics
 ///
 /// If the program is 64 KB or more, which its length field cannot hold.
@@ -525,6 +529,18 @@ pub fn basic_program_blocks(program: &[u8]) -> Vec<Vec<u8>> {
     let mut stream = vec![0xFF];
     stream.extend(len.to_be_bytes());
     stream.extend_from_slice(program);
+    chunk_stream(&stream)
+}
+
+/// A file's stream cut into the data of the blocks that carry it: pieces of
+/// [`MAX_BLOCK_DATA`] bytes, the last one shorter.
+///
+/// It knows nothing of what the stream holds. What goes into it — a BASIC
+/// program's header or a binary file's segments — is the caller's, and a
+/// piece may end in the middle of a field: the reader joins the blocks back
+/// into the stream before it reads anything out of it.
+#[must_use]
+pub fn chunk_stream(stream: &[u8]) -> Vec<Vec<u8>> {
     stream.chunks(MAX_BLOCK_DATA).map(<[u8]>::to_vec).collect()
 }
 

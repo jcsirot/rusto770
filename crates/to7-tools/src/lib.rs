@@ -125,6 +125,7 @@ pub mod config;
 pub mod corpus;
 pub mod coverage;
 pub mod harvest;
+pub mod img_to_k7;
 pub mod k7_to_bas;
 pub mod layout;
 pub mod pen;
