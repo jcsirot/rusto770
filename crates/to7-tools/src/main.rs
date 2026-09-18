@@ -1257,6 +1257,13 @@ fn k7_to_bas_files(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn st
             k7.irregular_filler
         );
     }
+    if !k7.raw.is_empty() {
+        println!(
+            "{}: {} byte(s) that are not blocks, which no BASIC program is in",
+            input.display(),
+            k7.raw_bytes()
+        );
+    }
     let outcomes = k7_to_bas::plan(&k7, input, output);
     if outcomes.is_empty() {
         return Err(format!("{}: no program on the tape", input.display()).into());
@@ -1358,10 +1365,11 @@ fn wav_to_k7(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn std::err
             program.name, program.extension, program.file_type, program.mode
         );
     }
-    if k7.trailing > 0 {
+    for run in &k7.raw {
         println!(
-            "  {} byte(s) after the last end block, ignored",
-            k7.trailing
+            "  ${:04X}  {} byte(s) that are not a block, kept as they are",
+            run.offset,
+            run.bytes.len()
         );
     }
     Ok(())

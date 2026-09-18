@@ -55,7 +55,7 @@ fn both_recordings_parse_as_one_program_each() {
             k7.blocks.iter().all(|b| b.filler == 10),
             "{name}: ten fillers"
         );
-        assert_eq!(k7.trailing, 0, "{name}");
+        assert!(k7.raw.is_empty(), "{name}");
     }
 }
 

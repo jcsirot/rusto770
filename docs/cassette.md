@@ -448,17 +448,13 @@ filler.
 | a filler byte other than `$FF` with at least five bits set | taken for filler; written to the tape as `$FF` | `K7::irregular_filler` |
 | a block whose checksum does not match | kept, and written to the tape with the file's checksum byte; BASIC reports an I/O error when it reads it | `Block::is_intact`, `K7::damaged`, `File::damaged` |
 | a last program with no end block | kept | `File::ended` |
-| bytes after the last end block that do not form a block | ignored | `K7::trailing` |
+| anything that is not a block — a wrong marker, an unknown type, a block the file cuts short, whatever follows the last end block | kept, and written to the tape byte for byte | `K7::raw`, `K7::raw_bytes` |
 
 A byte with five or more bits set is taken for filler; the block marker's
-`$01` has one bit set and is never taken for filler.
+`$01` has one bit set and is never taken for filler. Inside a raw run only a
+true `$FF` is filler, because there is no block there to find.
 
-The file is refused, with an error naming the offset, when:
-
-* a block does not start with `$01 $3C`;
-* a block has a type other than `$00`, `$01` or `$FF`;
-* the file ends inside a block;
-* the file holds no block.
+The file is refused only when it holds no block anywhere.
 
 The parser does not enforce the five-byte filler minimum. A block with fewer
 filler bytes in front of it parses, and the filler count is kept as it is in
@@ -520,6 +516,32 @@ measurement with a compile-time assertion.
 
 BASIC's own stack sits near `$DEBB`, which is the other end of the space a
 binary file may use.
+
+### Tapes that are not all blocks
+
+A commercial tape is usually a short binary file in the format above — a
+title screen and a loader — and then the whole game in a format only that
+loader knows. Its reader calls the monitor's `$E803` like everyone else, so
+the dump carries its bytes; what it does not carry is anything shaped like
+`$01 $3C`. `les-passagers-1a_to7.k7` is 52 140 bytes: 610 of blocks, 8 268
+of Infogrames' own framing, and then 175 more ordinary blocks with five more
+files on them.
+
+So a parser that stops at the first thing it does not recognise throws the
+program away, and this one does not. The rules for the stretches between
+blocks are MAME's `to7_k7_load`, its last third:
+
+| in a raw run | handling |
+|---|---|
+| any byte | written to the tape as it is |
+| five or more `$FF`, then `$01 $3C` and a start or data type | the run ends there and the block reader takes over, for the first nine runs |
+| five or more `$FF`, then `$01 $3D $00` or `$01 $57 $49` | 500 one-bits are written in front of the filler — `k7::SPECIAL_SYNC_BITS`, and MAME's comment names Infogrames |
+
+One departure, for termination rather than fidelity: a hidden block only
+ends a raw run if the whole block is in the file. MAME tests three bytes and
+pads a cut-short block with zeros; here a block that does not fit is raw
+data, so the tape gets the file's own bytes and the two readers cannot hand
+a cut-short tail back and forth for ever.
 
 ## ROM routines
 
@@ -747,6 +769,7 @@ encoder produced.
 | feature | status |
 |---|---|
 | reading `.k7` files | implemented |
+| tapes whose game is in a loader's own format | the bytes are put back on the tape; the loaders themselves often use undocumented opcodes, which `m6809` refuses on purpose |
 | motor control through `CA2` | implemented |
 | writing to tape (`SAVE`) | not implemented; the MC6846 computes `CTO`, but nothing records it |
 | raw audio (`.wav`) tapes | not played directly; convert with `wav-to-k7` |
@@ -767,7 +790,7 @@ monitor's demodulation routine and BASIC's block reader.
 | `crates/to7-core/src/cassette.rs` | `Tape`, `Cassette`: framing, encoding, demodulation, motor gating |
 | `crates/to7-core/src/machine.rs` | wiring: `CA2` to the motor, the level to bit 7 of `$E7C3`, advance on tick |
 | `crates/to7-core/src/pia.rs` | the level on `CA2`/`CB2` for each control register setting |
-| `crates/to7-files/src/k7.rs` | `.k7` parsing, errors, program names, and building the `Tape` |
+| `crates/to7-files/src/k7.rs` | `.k7` parsing, errors, program names, raw runs, and building the `Tape` |
 | `crates/to7-desktop/src/main.rs` | the `--cassette` option |
 | `crates/to7-tools/src/wav.rs` | decoding a `.wav` recording into a `.k7` (`wav-to-k7`) |
 | `crates/to7-files/src/basic.rs` | the keyword tables; a tokenised program to text and back; the image `SAVE` writes |
