@@ -345,9 +345,9 @@ loop:   lda   ,x+
 ///
 /// One segment holds the lot: the loader, zeros up to where it expects the
 /// first page, and the two pages one after the other, in the order it reads
-/// them. `SAVEM`
-/// writes a single segment and so does this — what `LOADM` does with several
-/// is read off its code and not established on the machine.
+/// them. `SAVEM` writes a single segment and so does this. `LOADM` reads
+/// several — a commercial tape was seen to load nine, see `docs/cassette.md` —
+/// but one is all a picture needs.
 ///
 /// # Panics
 ///

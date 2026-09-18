@@ -497,9 +497,27 @@ that is the `?FM Error` a BASIC program gets from `LOADM` — then reads a
 mark, a length and an address, adding the offset argument at `$6418` to the
 address, and stops when the mark is not `$00`.
 
-**Only the single-segment case is established.** `SAVEM` never writes more
-than one, `LOADM`'s loop looks as though it would read several, and nothing
-here has put that to the machine.
+**Several segments work, and the machine has been seen to load nine.**
+`SAVEM` never writes more than one, but `LOADM`'s loop reads until the mark is
+not `$00`, and a commercial tape uses that. The first file of
+`les-passagers-1a_to7.k7` is nine segments: one byte to the MC6846 port at
+`$E7C3`, 334 bytes of video RAM at `$4000`, a `JMP $4126` at `$5FF0`, and six
+single bytes or words in BASIC's workspace. Stopped at the moment the program
+starts, the emulated machine reads eight of the nine back as the file has
+them. The ninth, `$6019`, was written with the file's `$00` by `LOADM` at
+`$2FBD`, then had bit 3 set by the monitor (`ORA #$08` at `$FBAB`), which
+keeps a flag there: the write happened, and the byte is the monitor's.
+
+**One of those segments is `,,R`.** For every record, `LOADM` adds the offset
+to the address and stores it at `$623F` (`$2FA0`), so at the end record that
+is the run address. It then tests `$6415` (`$2FAF`): zero returns to the
+prompt, anything else jumps through `$623F` (`JMP [$623F]` at `$3797`).
+`$6415` is where `,,R` leaves its flag, and the tape writes `$34` there as one
+of its own segments, so a plain `LOADM` runs the program — an autostart that
+needs nothing from whoever typed the command.
+
+This rests on one tape run on this emulator, not on a test: the tape is not
+redistributable and is not in the repository.
 
 ### Where a binary file can go
 
