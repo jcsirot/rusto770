@@ -195,8 +195,10 @@ mod tests {
     /// A trapped step spends no cycles, so it ticks nothing.
     #[test]
     fn a_step_that_traps_ticks_nothing() {
-        // $01 is not an opcode.
-        let mut system = System::with_cpu(Cpu::new(), counting(&[0x01]));
+        // $02 is not an opcode this CPU runs: an undocumented NEG-or-COM by
+        // the carry, which `m6809` refuses. ($01 would not do — it is an
+        // exact alias of $00 and runs.)
+        let mut system = System::with_cpu(Cpu::new(), counting(&[0x02]));
         system.cpu.pc = 0x1000;
 
         assert!(system.step().is_err());

@@ -181,7 +181,13 @@ limitation rather than an oversight: the program lives at `$6000` and the
 window at `$7000`, four kilobytes apart and out of reach of a signed byte.
 
 Undocumented opcodes are absent by policy: they trap in `m6809`, so there is
-nothing to compare.
+nothing to compare. The eleven that do not trap are absent too, for a
+different reason. They are exact aliases — `$01` is `NEG` direct, the same
+instruction as `$00` — and a case here is written as assembly, which `asm6809`
+would spell with the documented encoding, so the sweep would test `$00` twice.
+A trace would add nothing either: an alias is right exactly when it does what
+its twin does, the twin is in the sweep, and `crates/m6809/tests/aliases.rs`
+compares the two over the whole input space rather than on sampled cases.
 
 ## What came out
 

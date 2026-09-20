@@ -131,6 +131,17 @@ fn report(k7: &to7_files::K7) {
             k7.leading, k7.irregular_filler
         );
     }
+    // Not a defect: a commercial tape is a loader in blocks and then the game
+    // in a format of its own. Said because it explains why the names above
+    // are not the whole tape.
+    if !k7.raw.is_empty() {
+        println!(
+            "cassette: {} byte(s) in {} stretch(es) that are not blocks, put on the \
+             tape as they are — a loader of the tape's own reads them",
+            k7.raw_bytes(),
+            k7.raw.len()
+        );
+    }
     let damaged = k7.damaged();
     if !damaged.is_empty() {
         eprintln!(

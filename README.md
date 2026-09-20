@@ -15,7 +15,10 @@ addressing modes; every branch, short and long; the whole stack group —
 `COM`, `LSR`, `ROR`, `ASR`, `ASL`, `ROL`, `DEC`, `INC`, `TST` and `CLR`, on
 either accumulator and on memory; and the transfers and odds and ends —
 `TFR`, `EXG`, `ANDCC`, `ORCC`, `ABX`, `MUL`, `SEX` and `DAA`. **268 opcodes**
-across the three opcode pages. Everything else is undocumented, and traps.
+across the three opcode pages, plus **eleven undocumented encodings that are
+exact aliases** of instructions already in that list — the silicon ignores bit
+0 of a `NEG` or an `LSR` opcode, and `$1B` is a second `NOP`. Everything else
+is undocumented, and traps.
 
 `NMI`, `FIRQ` and `IRQ` reach the CPU through the `Bus`, are sampled between
 instructions, and carry their three different sequences: twelve bytes and E set
@@ -600,6 +603,17 @@ datasheet calls V undefined after `DAA` and cleared after `SEX`, and both are
 implemented as the silicon computes them, because there the notes say what the
 hardware does. Where nobody knows, we refuse; where somebody measured, we
 follow.
+
+**An alias is not a behaviour, and the eleven of them run.** `$01` is `NEG`
+direct because the decoder never looks at bit 0 of a `NEG` opcode, and there
+is nothing to approximate: it is the same instruction reached by a second
+encoding. `m6809::opcodes::ALIASES` lists them with the argument, and
+`crates/m6809/tests/aliases.rs` proves each one leaves the machine exactly as
+its documented twin does, over every operand byte and every condition code.
+Refusing them was not free — commercial cassettes sprinkle them through their
+loaders as cheap protection against an emulator that decodes only the
+datasheet, and *Les Passagers du Vent* trapped on the first instruction of
+its own.
 
 **A round-trip test cannot check a stacking order.** `PSHS` and `PULS` share a
 register order, and so do the interrupt sequence and `RTI`: two mistakes that
