@@ -18,7 +18,9 @@ use to7_core::{Machine, System};
 use to7_desktop::keymap::{self, Host, Modifier, Named};
 use to7_desktop::pace::{self, Pace};
 use to7_desktop::scale;
+use to7_desktop::states::{self, Shelf};
 use to7_desktop::transport::{self, Deck};
+use to7_files::savestate::{self, SaveState, Slot};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
@@ -64,6 +66,15 @@ struct Options {
     #[arg(long, value_name = "IMAGE")]
     cassette: Option<PathBuf>,
 
+    /// Where save states are kept, instead of the user's data directory.
+    ///
+    /// By default they go in `rusto770/saves` inside the platform's own data
+    /// directory — see this crate's `README.md`. Slots belong to a
+    /// configuration, so one directory can hold several ROM and cartridge
+    /// pairs' slots side by side.
+    #[arg(long, value_name = "DIR")]
+    save_dir: Option<PathBuf>,
+
     /// The starting scale factor. The window is resizable and refits itself
     /// whatever this is.
     #[arg(long, default_value_t = DEFAULT_SCALE, value_parser = clap::value_parser!(u32).range(1..=16))]
@@ -94,6 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(k7) = &cassette {
         report(k7);
     }
+    let save_dir = states::save_dir(options.save_dir.as_deref(), dirs::data_dir());
 
     let event_loop = EventLoop::new()?;
     // `Poll` rather than `Wait`: the machine has somewhere to be every 19.968
@@ -103,7 +115,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run_app(&mut Emulator::new(
         roms,
         cartridge,
-        Deck::new(cassette),
+        Deck::new(cassette.as_ref()),
+        save_dir,
         options.scale,
     ))?;
     Ok(())
@@ -187,6 +200,10 @@ enum Command {
     Screenshot,
     /// Say what this program is, and which version of it this is.
     About,
+    /// Freeze the machine into a numbered slot of this configuration.
+    SaveState(Slot),
+    /// Put the machine back as a slot of this configuration froze it.
+    LoadState(Slot),
 }
 
 /// What a bare host key does, if it is one of ours.
@@ -218,14 +235,35 @@ const fn command(host: Host) -> Option<Command> {
 /// not exist.
 const COMMAND_MODIFIER: ModifiersState = ModifiersState::SUPER;
 
-/// What a key held with [`COMMAND_MODIFIER`] does.
+/// Whether a key pressed with `modifiers` down is the frontend's rather than
+/// the machine's.
+///
+/// All of it, whatever else is held: this is what stops `Cmd`+`1` loading a
+/// slot *and* typing a `1`, since the digits the slots are on are the
+/// machine's digits too.
+const fn for_the_frontend(modifiers: ModifiersState) -> bool {
+    modifiers.contains(COMMAND_MODIFIER)
+}
+
+/// The modifier that, added to [`COMMAND_MODIFIER`], makes a digit save its
+/// slot instead of loading it.
+///
+/// `Option` on a Mac, `Alt` elsewhere — **not shift**, which is what saving
+/// was first going to be on. macOS takes `Cmd`+`Shift`+`3`, `4` and `5` for
+/// its screenshots before an application ever sees them, so three slots out of
+/// nine could not have been saved from the keyboard: the same wall the
+/// function keys ran into.
+const SAVE_MODIFIER: ModifiersState = ModifiersState::ALT;
+
+/// What a key held with [`COMMAND_MODIFIER`] does, given everything else that
+/// is held.
 ///
 /// Matched on where the key **is** rather than on what it produces. A
 /// character is a meaning and belongs to the layout; a shortcut is a place on
 /// the keyboard, and holding a modifier changes what a key produces on most
 /// layouts anyway — on a French Mac the letter under `S` stops being `s` the
-/// moment a modifier is down.
-const fn shortcut(code: KeyCode) -> Option<Command> {
+/// moment a modifier is down, and the digit row gives `&é"'` without shift.
+const fn shortcut(code: KeyCode, modifiers: ModifiersState) -> Option<Command> {
     match code {
         KeyCode::KeyF => Some(Command::Fullscreen),
         KeyCode::KeyS => Some(Command::Screenshot),
@@ -235,8 +273,31 @@ const fn shortcut(code: KeyCode) -> Option<Command> {
         // no menu, and a frontend where a feature exists on two platforms out
         // of three is a frontend with two behaviours to remember.
         KeyCode::KeyA => Some(Command::About),
-        _ => None,
+        _ => match slot_of(code) {
+            Some(slot) if modifiers.contains(SAVE_MODIFIER) => Some(Command::SaveState(slot)),
+            Some(slot) => Some(Command::LoadState(slot)),
+            None => None,
+        },
     }
+}
+
+/// The slot a key of the digit row names, if it is one. The keypad is not
+/// included: plenty of keyboards have none, and a shortcut that exists on some
+/// of them is a shortcut to remember twice.
+const fn slot_of(code: KeyCode) -> Option<Slot> {
+    let number = match code {
+        KeyCode::Digit1 => 1,
+        KeyCode::Digit2 => 2,
+        KeyCode::Digit3 => 3,
+        KeyCode::Digit4 => 4,
+        KeyCode::Digit5 => 5,
+        KeyCode::Digit6 => 6,
+        KeyCode::Digit7 => 7,
+        KeyCode::Digit8 => 8,
+        KeyCode::Digit9 => 9,
+        _ => return None,
+    };
+    Slot::new(number)
 }
 
 /// `winit`'s idea of a key, as the table's.
@@ -302,11 +363,13 @@ const fn named_host(named: NamedKey) -> Option<Host> {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod menu {
     use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+    use to7_desktop::states::{self, SLOTS};
     use to7_desktop::transport::Items;
+    use to7_files::savestate::Slot;
 
     /// What a click on the menu asked for.
     ///
-    /// Three, because only three do anything. `Play` is the mode the deck is
+    /// Only the entries that do something. `Play` is the mode the deck is
     /// always in and `Record` is disabled, so neither can ask for a change.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Action {
@@ -316,6 +379,10 @@ mod menu {
         Eject,
         /// Say what this program is.
         About,
+        /// Freeze the machine into a slot.
+        SaveState(Slot),
+        /// Put the machine back as a slot froze it.
+        LoadState(Slot),
     }
 
     /// The menu bar, and the items whose state has to be kept up.
@@ -329,9 +396,16 @@ mod menu {
         eject: MenuItem,
         play: CheckMenuItem,
         record: CheckMenuItem,
+        /// `State` → `Save State` → one entry per slot, always usable.
+        save: [MenuItem; SLOTS],
+        /// `State` → `Load State` → one entry per slot, usable when the slot
+        /// holds something.
+        load: [MenuItem; SLOTS],
         /// What was last pushed to the items, so that fifty frames a second do
         /// not become fifty rounds of `set_enabled` a second.
         shown: Option<Items>,
+        /// The same, for the `Load State` entries.
+        shown_slots: Option<[bool; SLOTS]>,
     }
 
     impl std::fmt::Debug for Bar {
@@ -380,6 +454,26 @@ mod menu {
                 ])
                 .ok()?;
 
+            // Named by number and nothing else. What is *in* a slot is not
+            // known without reading nine files, and the configuration it
+            // belongs to is the running one: the slots of any other are not
+            // offered at all.
+            let slot_items = |enabled: bool| -> [MenuItem; SLOTS] {
+                std::array::from_fn(|i| MenuItem::new(format!("Slot {}", i + 1), enabled, None))
+            };
+            let save = slot_items(true);
+            let load = slot_items(false);
+            let save_menu = Submenu::new("Save State", true);
+            for item in &save {
+                save_menu.append(item).ok()?;
+            }
+            let load_menu = Submenu::new("Load State", true);
+            for item in &load {
+                load_menu.append(item).ok()?;
+            }
+            let state = Submenu::new("State", true);
+            state.append_items(&[&save_menu, &load_menu]).ok()?;
+
             let root = Menu::new();
             // On macOS the **first** submenu is the application menu, whatever
             // it is called — so without one here, `Cassette` would become it
@@ -402,6 +496,7 @@ mod menu {
                 root.append(&app).ok()?;
             }
             root.append(&cassette).ok()?;
+            root.append(&state).ok()?;
             // Windows has no application menu, so the About goes where a
             // Windows program keeps it: last, under `Help`.
             #[cfg(target_os = "windows")]
@@ -418,7 +513,10 @@ mod menu {
                 eject,
                 play,
                 record,
+                save,
+                load,
                 shown: None,
+                shown_slots: None,
             })
         }
 
@@ -458,6 +556,20 @@ mod menu {
             self.shown = Some(items);
         }
 
+        /// Greys every `Load State` entry whose slot is empty.
+        ///
+        /// The rule is `states::Shelf::occupied`, which is tested; this pushes
+        /// it into the window system.
+        pub fn refresh_slots(&mut self, occupied: [bool; SLOTS]) {
+            if self.shown_slots == Some(occupied) {
+                return;
+            }
+            for (item, &full) in self.load.iter().zip(&occupied) {
+                item.set_enabled(full);
+            }
+            self.shown_slots = Some(occupied);
+        }
+
         /// What was clicked since the last look, if anything.
         ///
         /// `muda` delivers on a channel of its own rather than through
@@ -477,6 +589,14 @@ mod menu {
             }
             if id == self.eject.id() {
                 return Some(Action::Eject);
+            }
+            for slot in Slot::all() {
+                if id == self.save[states::index(slot)].id() {
+                    return Some(Action::SaveState(slot));
+                }
+                if id == self.load[states::index(slot)].id() {
+                    return Some(Action::LoadState(slot));
+                }
             }
             if id == self.play.id() {
                 // A check item toggles itself when clicked, and Play is not a
@@ -504,6 +624,16 @@ struct Emulator {
     /// machine runs, when a tape is swapped. Everything about keeping it and
     /// the machine in step is [`Deck`]'s.
     deck: Deck,
+    /// Where this configuration's save state slots are kept, and what they
+    /// are called.
+    shelf: Shelf,
+    /// Which of those slots hold something.
+    ///
+    /// Looked up at start-up and after every save rather than every frame:
+    /// nine file-system calls fifty times a second buy nothing a greyed menu
+    /// entry needs, and loading a slot emptied behind the program's back says
+    /// so anyway.
+    occupied: [bool; states::SLOTS],
     /// Set once the event loop has come up. `winit` will not create a window
     /// before that, and on some platforms may tear one down and ask again.
     window: Option<Arc<Window>>,
@@ -579,13 +709,34 @@ impl Emulator {
         roms: to7_files::Roms,
         cartridge: Option<to7_files::Image>,
         deck: Deck,
+        save_dir: Option<PathBuf>,
         scale: u32,
     ) -> Self {
+        let system = System::new(build(&roms, cartridge.as_ref(), &deck));
+        let shelf = Shelf::new(
+            save_dir,
+            &system.bus().fingerprint(),
+            cartridge.as_ref().map(|image| image.file.as_str()),
+        );
+        // Said once, at start-up, so that which configuration the slots
+        // belong to is on the terminal before any of them is used.
+        match shelf.dir() {
+            Some(dir) => println!(
+                "save states: slots of {} in {}",
+                shelf.configuration(),
+                dir.display()
+            ),
+            None => eprintln!("{}", states::NoSaveDir),
+        }
+        let occupied = shelf.occupied();
+
         Self {
-            system: System::new(build(&roms, cartridge.as_ref(), &deck)),
+            system,
             roms,
             cartridge,
             deck,
+            shelf,
+            occupied,
             window: None,
             pixels: None,
             scale,
@@ -627,7 +778,7 @@ impl Emulator {
         match to7_files::k7::load(&path) {
             Ok(k7) => {
                 report(&k7);
-                self.deck.insert(k7);
+                self.deck.insert(&k7);
                 self.deck.fit(self.system.bus_mut());
             }
             Err(e) => {
@@ -667,6 +818,8 @@ impl Emulator {
             menu::Action::Insert => self.choose_cassette(),
             menu::Action::Eject => self.eject_cassette(),
             menu::Action::About => self.show_about(),
+            menu::Action::SaveState(slot) => self.save_state(slot),
+            menu::Action::LoadState(slot) => self.load_state(slot),
         }
         self.start = Instant::now();
         self.frame = 0;
@@ -769,6 +922,7 @@ impl Emulator {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(bar) = self.menu.as_mut() {
             bar.refresh(transport::items(self.deck.is_loaded(), motor));
+            bar.refresh_slots(self.occupied);
         }
     }
 
@@ -861,6 +1015,149 @@ impl Emulator {
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.
         self.aim_the_pen();
+    }
+
+    /// Does what a key or a menu entry asked for. One place, so the two
+    /// cannot come to mean different things.
+    fn run(&mut self, command: Command) {
+        match command {
+            Command::Reset => self.reset(),
+            Command::Fullscreen => self.toggle_fullscreen(),
+            Command::Screenshot => self.screenshot(),
+            Command::About => self.show_about(),
+            Command::SaveState(slot) => self.save_state(slot),
+            Command::LoadState(slot) => self.load_state(slot),
+        }
+    }
+
+    /// Freezes the machine into `slot` of this configuration.
+    ///
+    /// The tape's name goes along with the snapshot so that loading the slot
+    /// can put the same name back on the window; the tape itself is in the
+    /// snapshot. Writing a slot that holds something replaces it — the file is
+    /// finished before it takes the slot's name, so a failed write leaves the
+    /// old one there.
+    fn save_state(&mut self, slot: Slot) {
+        let path = match self.shelf.path(slot) {
+            Ok(path) => path,
+            Err(e) => {
+                self.complain("No save state was written", &e.to_string());
+                return;
+            }
+        };
+        let state = SaveState {
+            tape_label: self.deck.label().map(String::from),
+            snapshot: self.system.snapshot(),
+        };
+        match savestate::save(&path, &state) {
+            Ok(()) => {
+                eprintln!(
+                    "saved slot {} of {} to {}",
+                    slot.number(),
+                    self.shelf.configuration(),
+                    path.display()
+                );
+                self.occupied = self.shelf.occupied();
+            }
+            Err(e) => self.complain("No save state was written", &e.to_string()),
+        }
+    }
+
+    /// Puts the machine back as `slot` of this configuration froze it.
+    ///
+    /// Rebuilt from **this session's** ROMs and cartridge, never from anything
+    /// in the file: `System::restore` checks them against the snapshot's
+    /// fingerprint and refuses a mismatch, which the slot's name should
+    /// already have made impossible. Whatever goes wrong, the running machine
+    /// is left exactly as it was.
+    ///
+    /// Two things are then taken from the host rather than from the file. The
+    /// deck takes on the snapshot's tape, so a later reset rewinds *that* tape
+    /// and not the one the session started with. And the pen is aimed where
+    /// the mouse is now, as a reset does: the mouse is live input, and a pen
+    /// left where it was when the slot was saved would point somewhere the
+    /// cursor is not. Keys are left as the snapshot has them — which, from
+    /// this frontend, is all up, since holding the command modifier releases
+    /// every key.
+    fn load_state(&mut self, slot: Slot) {
+        let path = match self.shelf.path(slot) {
+            Ok(path) => path,
+            Err(e) => {
+                self.complain("No save state was loaded", &e.to_string());
+                return;
+            }
+        };
+        if !path.is_file() {
+            eprintln!(
+                "slot {} of {} is empty",
+                slot.number(),
+                self.shelf.configuration()
+            );
+            self.occupied = self.shelf.occupied();
+            return;
+        }
+        let state = match savestate::load(&path) {
+            Ok(state) => state,
+            Err(e) => {
+                self.complain("That save state cannot be loaded", &e.to_string());
+                return;
+            }
+        };
+        let restored = System::restore(
+            &self.roms.monitor,
+            &self.roms.mc6846,
+            self.cartridge.as_ref().map(to7_files::Image::cartridge),
+            state.snapshot,
+        );
+        match restored {
+            Ok(system) => {
+                self.system = system;
+                let tape = self.system.bus().cassette().map(|c| c.tape().clone());
+                self.deck.adopt(tape, state.tape_label);
+                // A machine that had trapped is running again: the slot is
+                // from before it did.
+                self.stopped = false;
+                self.aim_the_pen();
+                eprintln!(
+                    "loaded slot {} of {} from {}",
+                    slot.number(),
+                    self.shelf.configuration(),
+                    path.display()
+                );
+                self.feedback();
+            }
+            Err(e) => self.complain(
+                "That save state cannot be loaded",
+                &format!("{}: {e}", path.display()),
+            ),
+        }
+    }
+
+    /// Says that something went wrong: on stderr, and in a dialog where there
+    /// is one.
+    ///
+    /// A key press whose only visible effect is a line on a terminal that may
+    /// not be on screen looks like a bug in the emulator — `choose_cassette`
+    /// makes the same argument. The dialog is modal, so the clock is
+    /// re-origined afterwards, for the reason `show_about` gives.
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows")),
+        allow(clippy::unused_self)
+    )]
+    fn complain(&mut self, title: &str, message: &str) {
+        eprintln!("{message}");
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title(title)
+                .set_description(message)
+                .show();
+            self.start = Instant::now();
+            self.frame = 0;
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = title;
     }
 
     /// Writes the frame as a PNG beside wherever the program was run.
@@ -1036,23 +1333,18 @@ impl ApplicationHandler for Emulator {
                 self.modifiers = modifiers.state();
                 // Nothing reaches the machine while the command modifier is
                 // down, so anything held when it goes down would stay held.
-                if self.modifiers.contains(COMMAND_MODIFIER) {
+                if for_the_frontend(self.modifiers) {
                     self.release_everything();
                 }
             }
-            WindowEvent::KeyboardInput { event, .. }
-                if self.modifiers.contains(COMMAND_MODIFIER) =>
-            {
+            WindowEvent::KeyboardInput { event, .. } if for_the_frontend(self.modifiers) => {
                 // A shortcut, or nothing. The machine hears none of it: the
                 // TO7/70 has no key like this modifier, so a character typed
                 // with it down was not meant for the machine.
                 if event.state == ElementState::Pressed && !event.repeat {
                     if let PhysicalKey::Code(code) = event.physical_key {
-                        match shortcut(code) {
-                            Some(Command::Fullscreen) => self.toggle_fullscreen(),
-                            Some(Command::Screenshot) => self.screenshot(),
-                            Some(Command::About) => self.show_about(),
-                            Some(Command::Reset) | None => {}
+                        if let Some(command) = shortcut(code, self.modifiers) {
+                            self.run(command);
                         }
                     }
                 }
@@ -1065,12 +1357,7 @@ impl ApplicationHandler for Emulator {
                     // On the way down only: a command that fired again on the
                     // way up would reset twice and screenshot twice.
                     Some(command) if event.state == ElementState::Pressed && !event.repeat => {
-                        match command {
-                            Command::Reset => self.reset(),
-                            Command::Fullscreen => self.toggle_fullscreen(),
-                            Command::Screenshot => self.screenshot(),
-                            Command::About => self.show_about(),
-                        }
+                        self.run(command);
                     }
                     Some(_) => {}
                     None => self.key(host, &event),
@@ -1179,22 +1466,102 @@ mod tests {
             .into_iter()
             .filter_map(|named| command(Host::Named(named)))
             .collect();
-        let combos: Vec<Command> = [KeyCode::KeyF, KeyCode::KeyS, KeyCode::KeyA]
+        let mut combos: Vec<Command> = Vec::new();
+        for code in [KeyCode::KeyF, KeyCode::KeyS, KeyCode::KeyA]
             .into_iter()
-            .filter_map(shortcut)
-            .collect();
+            .chain(DIGITS)
+        {
+            for modifiers in [COMMAND_MODIFIER, COMMAND_MODIFIER | SAVE_MODIFIER] {
+                combos.extend(shortcut(code, modifiers));
+            }
+        }
 
-        for wanted in [
+        let mut wanted = vec![
             Command::Reset,
             Command::Fullscreen,
             Command::Screenshot,
             Command::About,
-        ] {
+        ];
+        wanted.extend(
+            Slot::all().flat_map(|slot| [Command::SaveState(slot), Command::LoadState(slot)]),
+        );
+        for wanted in wanted {
             assert!(
                 bare.contains(&wanted) || combos.contains(&wanted),
                 "{wanted:?} cannot be reached from any key"
             );
         }
+    }
+
+    /// The digit row, in order.
+    const DIGITS: [KeyCode; 9] = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ];
+
+    /// Each digit is its own slot: it loads it, and saves to it with the save
+    /// modifier added.
+    #[test]
+    fn a_digit_loads_its_own_slot_and_saves_to_it_with_the_save_modifier() {
+        for (code, number) in DIGITS.into_iter().zip(1..) {
+            let slot = Slot::new(number).expect("a slot");
+            assert_eq!(
+                shortcut(code, COMMAND_MODIFIER),
+                Some(Command::LoadState(slot))
+            );
+            assert_eq!(
+                shortcut(code, COMMAND_MODIFIER | SAVE_MODIFIER),
+                Some(Command::SaveState(slot))
+            );
+        }
+        assert_eq!(
+            shortcut(KeyCode::Digit0, COMMAND_MODIFIER),
+            None,
+            "no slot 0"
+        );
+    }
+
+    /// Not shift: `Cmd`+`Shift`+`3`, `4` and `5` are the Mac's screenshots and
+    /// never reach the window. Shift changes nothing about a slot key, so no
+    /// slot depends on a chord the host may eat.
+    #[test]
+    fn no_slot_shortcut_depends_on_shift() {
+        assert!(!SAVE_MODIFIER.contains(ModifiersState::SHIFT));
+        for code in DIGITS {
+            for modifiers in [COMMAND_MODIFIER, COMMAND_MODIFIER | SAVE_MODIFIER] {
+                assert_eq!(
+                    shortcut(code, modifiers | ModifiersState::SHIFT),
+                    shortcut(code, modifiers),
+                    "{code:?}"
+                );
+            }
+        }
+    }
+
+    /// The digits are the machine's keys too. What keeps a slot shortcut from
+    /// also typing its digit is that the command modifier takes the whole key
+    /// for the frontend, whatever is held with it — while the save modifier
+    /// alone takes nothing away from the machine.
+    #[test]
+    fn a_slot_shortcut_never_reaches_the_machine_as_a_digit() {
+        for modifiers in [
+            COMMAND_MODIFIER,
+            COMMAND_MODIFIER | SAVE_MODIFIER,
+            COMMAND_MODIFIER | ModifiersState::SHIFT,
+        ] {
+            assert!(for_the_frontend(modifiers), "{modifiers:?}");
+        }
+        assert!(!for_the_frontend(SAVE_MODIFIER));
+        assert!(!for_the_frontend(ModifiersState::empty()));
+        // And the digits really are machine keys, which is why that matters.
+        assert!(keymap::lookup(Host::Char('1')).is_some());
     }
 
     /// And nothing else is a command: a key that both typed a character and

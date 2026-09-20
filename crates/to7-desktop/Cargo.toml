@@ -36,6 +36,14 @@ pixels = "0.15"
 # line. The cassette is also the one thing that can be changed afterwards,
 # through the menu below; everything else is settled before the window opens.
 clap = { version = "4", features = ["derive"] }
+# Where save states are kept: the user's data directory as each platform
+# defines one — `$XDG_DATA_HOME` or `~/.local/share` on Linux, `Application
+# Support` on macOS, the roaming `AppData` known folder on Windows. Asking the
+# platform is not this project's subject, and doing it by hand gets the edges
+# wrong: a relative `XDG_DATA_HOME` the spec says to ignore, a missing `$HOME`,
+# a Windows folder that is a system call rather than an environment variable.
+# See `src/states.rs`. Version 6 builds on the pinned 1.85.
+dirs = "6"
 
 # The native menu bar and the native file dialog, on the two platforms where a
 # `winit` window can carry one.

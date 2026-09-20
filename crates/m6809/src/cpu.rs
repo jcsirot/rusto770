@@ -28,6 +28,7 @@ pub mod vectors {
 /// line. That is where the "≥" in the datasheet's `≥20` for `CWAI` and `≥4`
 /// for `SYNC` goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CpuState {
     /// Fetching and executing normally.
     #[default]
@@ -54,7 +55,12 @@ pub enum CpuState {
 /// A and B are stored separately rather than as a 16-bit D: 8-bit accesses
 /// dominate by far in real code, and recomposing D in the rare instructions
 /// that need it costs one shift.
+///
+/// With the `serde` feature it serializes whole, the three `NMI` fields that
+/// are not `pub` included: a save state that dropped a latched edge or the
+/// inhibit RESET put up would resume a different CPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Cpu {
     /// Accumulator A (high byte of D).
     pub a: u8,

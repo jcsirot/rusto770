@@ -17,6 +17,7 @@
 ///   └───────────────────────────── Entire (the full state was pushed)
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[repr(transparent)]
 pub struct Ccr(pub u8);
 

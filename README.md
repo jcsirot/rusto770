@@ -409,7 +409,8 @@ Still absent, and deliberately: sound, the extension I/O, and writing to tape.
 | Cassette | ✅ `.k7` in, the signal rebuilt and demodulated as MAME does, the motor on `CA2`; **256 of 256 samples agree with MAME away from a transition**, and BASIC's `LOAD` reads a tape we built. Read-only: no `SAVE` to tape |
 | Cassette tools | ✅ `wav-to-k7`: an audio recording into a `.k7`; `k7-to-bas`: tokenised BASIC programs into `.bas` text; `bas-to-k7`: `.bas` text into a `.k7`, as `SAVE` writes it |
 | Sound | ⬜ |
-| Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, reset, fullscreen, screenshot; a cassette in at start-up or swapped from a native `Cassette` menu (macOS and Windows — `muda` needs a GTK window on Linux), with the motor shown on the cursor and the tape's progress in the title; no sound |
+| Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, reset, fullscreen, screenshot; a cassette in at start-up or swapped from a native `Cassette` menu (macOS and Windows — `muda` needs a GTK window on Linux), with the motor shown on the cursor and the tape's progress in the title; nine save state slots on the keyboard and in a `State` menu; no sound |
+| Save states | ✅ the whole machine — CPU, RAM, every chip, held keys, the light pen, the tape and where its head is — in a `.sav` of about 131 KB, plus about 1.4 bytes per byte of tape; ROMs and cartridge named by fingerprint and never copied, and a mismatch refused. A resumed machine steps identically to one never interrupted. Kept in the platform's user data directory |
 
 ## Layout
 
@@ -629,6 +630,9 @@ the stack. It is the only thing standing between us and a symmetric bug.
 - [The cassette](docs/cassette.md) — technical reference: the signal
   encoding, the demodulated input pin, the motor line, the `.k7` block format
   and checksum, and the ROM routines that read a tape.
+- [Save states](docs/savestate.md) — technical reference: what a save state
+  holds and leaves out, the file layout byte for byte, every refusal, the
+  versioning rule, and how slots are named and where they are kept.
 
 ## References
 

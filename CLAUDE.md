@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 842 tests today, all must pass
+cargo test --all                              # 891 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -123,7 +123,8 @@ must consume the same decoder so they cannot diverge.
 sound comes from a 1-bit DAC toggled by the CPU: without cycle timestamps on
 writes, the waveform cannot be reconstructed.
 
-**No dependencies without asking.** `m6809` has zero, and that is a feature.
+**No dependencies without asking.** `m6809` has zero by default, and that is a
+feature.
 `asm6809` has exactly one, `logos`, for its lexer; it also dev-depends the
 other way round, which is a cycle Cargo allows and which is what keeps `m6809`
 itself clean.
@@ -140,8 +141,26 @@ build graph, so `m6809` itself still has none and
 quietly abandoned — it was applied to the one place where the corpus has to be
 read back.
 
-`to7-core` depends on `m6809` and nothing else. It is the machine, and it will
-be linked into a frontend one day: it stays as light as the CPU crate.
+`m6809` has an optional `serde` feature, for save states alone: it derives
+`Serialize`/`Deserialize` on `Cpu`, `CpuState` and `Ccr`, and nothing else.
+That is the asterisk on "zero", and it is recorded here rather than left to be
+discovered. It is **not in `default`**, and serde is taken without its own
+`std`, so `cargo check -p m6809 --no-default-features` still proves the core
+builds with no dependency at all — which is the property the rule protects.
+The derive lives in `m6809` rather than in a mirror struct elsewhere because
+three of `Cpu`'s fields are `pub(crate)`, and a save state that could not see
+the `NMI` latch would resume a different CPU.
+
+`to7-core` depends on `m6809` and **`serde`**, and nothing else. It is the
+machine, and it will be linked into a frontend one day: it stays as light as
+the CPU crate. `serde` arrived with save states, with its `derive` feature and
+for the derives alone: every piece of machine state is serialized by the type
+that owns it, private fields included, which no crate outside could do.
+**It takes no serialization *format*** — no `postcard`, no `bincode` — and
+must not: what a save file's bytes look like is `to7-files`' `savestate`, the
+same line that keeps the `.k7` layout out of `cassette.rs`. The ROMs and the
+cartridge image are never in a snapshot either; it names them by fingerprint,
+and `System::restore` takes them as bytes like construction does.
 
 `to7-files` is where the file handling lives, and it exists because two callers
 now need it: the boot comparator reads its ROMs out of a MAME romset zip, and
@@ -150,6 +169,16 @@ depends on `to7-core` — the sizes and the legality checks are the machine's �
 plus `zip` with `flate2` behind it, because a romset's entries are deflated and
 hand-writing an inflate here would be absurd, and `png`. `zip` is pinned to 7.x
 because `rust-toolchain.toml` pins 1.85 and `zip` 8 wants 1.88.
+
+It also takes `postcard`, for save states: the format `to7-core` deliberately
+does not have. `savestate` puts a header in front of it — magic, version,
+length, FNV-1a checksum — because `postcard` is not self-describing and would
+decode a damaged or older file as a different machine rather than fail. The
+payload's layout is pinned by a test hashing a known encoding; **when that test
+fails, bump `savestate::VERSION` before updating the hash**, so that files in
+the old layout are refused rather than misread. `docs/savestate.md` documents
+the layout field by field, and a second test walks a real save state by those
+tables, so a layout change means updating that document too.
 
 **The reader must not be duplicated and must not move into `to7-core`**, whose
 purity — `m6809` and nothing else — has survived every milestone. Reading files
@@ -160,7 +189,10 @@ dependencies freely: `serde`, `serde_json`, `clap`, and `to7-files` for
 everything that touches a path.
 
 `to7-desktop` is the frontend, so its dependencies are the window system's:
-`winit`, `pixels`, `clap`, plus `to7-core` and `to7-files`. Two of them are
+`winit`, `pixels`, `clap`, and `dirs` — which asks the platform where user
+data goes, so save states land in `$XDG_DATA_HOME`, `Application Support` or
+`AppData` rather than wherever the program was started; see `src/states.rs` —
+plus `to7-core` and `to7-files`. Two of them are
 **gated to macOS and Windows** — `muda` for the menu bar and `rfd` for the file
 dialog — because `muda`'s Linux backend attaches a menu to a GTK window and a
 `winit` window is not one. Gating them rather than carrying them keeps `gtk3`

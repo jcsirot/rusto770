@@ -88,7 +88,7 @@
 /// mode. Packing them into a byte would hide what they are, so clippy's
 /// preference for a state machine is declined here as it is in `pia`.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Mc6846 {
     /// Combination status register: bit 0 the timer's flag, bits 1 and 2
     /// `CP1`'s and `CP2`'s. Bit 7, the composite flag, is derived rather than

@@ -152,6 +152,21 @@ impl Cartridge {
         Ok(Self { rom, banks })
     }
 
+    /// A 64-bit FNV-1a over what the slot holds, for a save state to say which
+    /// cartridge it was taken with — see [`crate::snapshot`].
+    ///
+    /// Taken over the bank count and the whole 64 KB region, which is what the
+    /// machine can see, rather than over the file: two images that differ only
+    /// in trailing filler are the same cartridge to the CPU, and one image
+    /// under two names is the same cartridge too.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        let mut hash = crate::snapshot::Fnv1a::new();
+        hash.write(&(self.banks as u64).to_le_bytes());
+        hash.write(&self.rom);
+        hash.finish()
+    }
+
     /// How many 16 KB banks the image's length gave it.
     #[must_use]
     pub const fn banks(&self) -> usize {

@@ -136,9 +136,67 @@ pub const BITS_PER_BYTE: usize = 11;
 /// decides where those runs go is the file's block structure, which lives in
 /// `to7-files` — this type is the seam between the two, the way
 /// [`crate::Cartridge`] is for a `.m7`.
-#[derive(Clone, Default, PartialEq, Eq)]
+///
+/// A save state carries it packed eight bits to a byte, low bit first, after a
+/// count of bits — rather than one `bool` per bit, which is what a derive
+/// would have written: the
+/// tape is by far the largest thing a snapshot can hold, and a format is not
+/// guaranteed to spend one bit on a `bool`.
+#[derive(Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(try_from = "Packed")]
 pub struct Tape {
     bits: Vec<bool>,
+}
+
+/// A [`Tape`] as it is serialized: how many bits, then the bits packed low bit
+/// first, bit `i` being bit `i % 8` of byte `i / 8`.
+///
+/// The count is needed because the last byte is usually not full. Written for
+/// serde's data model and nothing narrower, so it says nothing about a file's
+/// layout — that is still `to7-files`' business.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Packed {
+    bits: u64,
+    bytes: Vec<u8>,
+}
+
+impl From<&Tape> for Packed {
+    fn from(tape: &Tape) -> Self {
+        let mut bytes = vec![0u8; tape.bits.len().div_ceil(8)];
+        for (index, &bit) in tape.bits.iter().enumerate() {
+            if bit {
+                bytes[index / 8] |= 1 << (index % 8);
+            }
+        }
+        Self {
+            bits: tape.bits.len() as u64,
+            bytes,
+        }
+    }
+}
+
+impl TryFrom<Packed> for Tape {
+    type Error = &'static str;
+
+    /// Unpacks, refusing a count that the bytes cannot hold or that leaves a
+    /// whole byte unused: either one is a damaged tape, not a short one.
+    fn try_from(packed: Packed) -> Result<Self, Self::Error> {
+        let bits = usize::try_from(packed.bits).map_err(|_| "a tape too long to hold")?;
+        if bits.div_ceil(8) != packed.bytes.len() {
+            return Err("a tape whose bit count does not match its bytes");
+        }
+        Ok(Self {
+            bits: (0..bits)
+                .map(|index| (packed.bytes[index / 8] >> (index % 8)) & 1 != 0)
+                .collect(),
+        })
+    }
+}
+
+impl serde::Serialize for Tape {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Packed::from(self).serialize(serializer)
+    }
 }
 
 impl fmt::Debug for Tape {
@@ -220,7 +278,10 @@ impl Tape {
 /// A tape in the machine, with a motor and a head over it.
 ///
 /// The head only moves while the motor is on: see [`Cassette::advance`].
-#[derive(Debug, Clone)]
+///
+/// All three fields go into a save state, the head's position included: a
+/// snapshot taken mid-`LOAD` resumes mid-`LOAD`, not at the tape's start.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cassette {
     tape: Tape,
     /// Where the head is, in [`UNITS_PER_SECOND`]ths of a second from the
@@ -379,6 +440,46 @@ mod tests {
                 true, true, // two stops
             ]
         );
+    }
+
+    /// Packing puts bit `i` at bit `i % 8` of byte `i / 8`, written out for one
+    /// tape rather than recomputed: nine bits, the first and the ninth set.
+    #[test]
+    fn a_packed_tape_puts_each_bit_at_its_index_low_bit_first() {
+        let mut tape = Tape::new();
+        tape.bits = vec![true, false, false, false, false, false, false, false, true];
+        let packed = Packed::from(&tape);
+        assert_eq!(packed.bits, 9);
+        assert_eq!(packed.bytes, vec![0x01, 0x01]);
+    }
+
+    /// Every length from empty to past two bytes, so a partial last byte and an
+    /// exactly full one are both crossed.
+    #[test]
+    fn a_tape_unpacks_to_the_bits_it_was_packed_from() {
+        for len in 0..=17 {
+            let mut tape = Tape::new();
+            // Not periodic in eight, so a bit landing in the wrong slot of its
+            // byte would not land on an equal one.
+            tape.bits = (0..len).map(|i| (i * i + 1) % 3 == 0).collect();
+            assert_eq!(Tape::try_from(Packed::from(&tape)), Ok(tape), "{len} bits");
+        }
+    }
+
+    /// A count the bytes cannot hold, and one that leaves a byte unused, are
+    /// both damage.
+    #[test]
+    fn a_packed_tape_whose_count_disagrees_with_its_bytes_is_refused() {
+        let short = Packed {
+            bits: 9,
+            bytes: vec![0xFF],
+        };
+        assert!(Tape::try_from(short).is_err());
+        let long = Packed {
+            bits: 8,
+            bytes: vec![0xFF, 0x00],
+        };
+        assert!(Tape::try_from(long).is_err());
     }
 
     /// A synchronisation gap is nothing but 1 bits.

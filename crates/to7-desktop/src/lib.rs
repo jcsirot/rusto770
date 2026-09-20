@@ -11,7 +11,9 @@
 //! What that leaves is genuinely small: fit a picture into a window, decide
 //! when the next frame is due, and turn a host key into a matrix key. All
 //! three are arithmetic or data, and all three are tested here — see
-//! [`scale`], [`pace`] and [`keymap`].
+//! [`scale`], [`pace`] and [`keymap`]. So are the two pieces of bookkeeping
+//! that came after them: the cassette deck, [`transport`], and where save
+//! states are kept and which slots hold one, [`states`].
 //!
 //! # What is not tested, and why
 //!
@@ -25,4 +27,5 @@ pub mod about;
 pub mod keymap;
 pub mod pace;
 pub mod scale;
+pub mod states;
 pub mod transport;

@@ -273,7 +273,7 @@ impl Key {
 /// so a read is a lookup and nothing has to be recomputed. The inversion
 /// between the selection and the row lives in [`Keyboard::row`] and nowhere
 /// else.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Keyboard {
     rows: [u8; ROWS],
 }

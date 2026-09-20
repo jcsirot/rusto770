@@ -45,6 +45,14 @@
 //! beam: nothing in the boot waits for the screen, and the beam counter the
 //! gate array reports is a position, not a picture. See [`video`].
 //!
+//! # Save states
+//!
+//! [`System::snapshot`] freezes a running machine into a [`Snapshot`] and
+//! [`System::restore`] puts one back, given the same ROMs and cartridge — the
+//! snapshot names those by [`Fingerprint`] and never carries them. `serde`'s
+//! derives are all this crate contributes; the file is `to7-files`'. See
+//! [`snapshot`].
+//!
 //! The gaps are not hidden. Reads of an unbuilt peripheral return zero, and
 //! `crates/to7-tools`'s boot comparator stops at the first place where that
 //! answer differs from MAME's — which names the next thing to build instead of
@@ -60,6 +68,7 @@ pub mod machine;
 pub mod mc6846;
 pub mod pia;
 pub mod regions;
+pub mod snapshot;
 pub mod video;
 
 pub use cartridge::{Cartridge, CartridgeError};
@@ -72,4 +81,5 @@ pub use machine::{MC6846_ROM_LEN, MONITOR_LEN, Machine};
 pub use mc6846::Mc6846;
 pub use pia::Pia;
 pub use regions::{REGIONS, Region, region_of};
+pub use snapshot::{Fingerprint, Snapshot, SnapshotError};
 pub use video::{Frame, HEIGHT, WIDTH};
