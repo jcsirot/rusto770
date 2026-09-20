@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 855 tests today, all must pass
+cargo test --all                              # 891 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -298,7 +298,22 @@ tests are the only safety net. Treat them accordingly.
   interrupt sequence and `RTI` — a round-trip test proves nothing, because two
   matching mistakes cancel. Always add one test that reads the raw bytes off
   the stack with every register holding a distinguishable value.
-- Undocumented opcodes are not implemented. Trap and log them.
+- Undocumented opcodes are not implemented. Trap and log them. **The one
+  exception is an exact alias**: eleven encodings that the silicon decodes as
+  an instruction the CPU already has, because it does not look at bit 0 of a
+  `NEG` or an `LSR` opcode, and because `$1B` is a second `NOP`. Those run,
+  and `m6809::opcodes::ALIASES` is the list, the argument and what the tests
+  walk. The bar for adding to it is that the 6809Decoder notes call the
+  encoding an alias and nothing more: an opcode with behaviour of its own —
+  `$x2`, `$xB`, `$4E`, the store-immediates — is a separate decision and stays
+  refused. Commercial tapes lean on the aliases as cheap anti-emulator
+  protection, which is what brought this up.
+- An alias has no spelling. `asm6809` skips them when it reads the table
+  backwards, so the assembler emits the documented encoding and only that; the
+  disassembler still reads `$01` back as `NEG`. The MAME sweep skips them too,
+  and `crates/m6809/tests/aliases.rs` says why: an alias is right exactly when
+  it matches its twin, the twin is already in the corpus, and that test
+  compares the two over the whole input space.
 - ROMs are not redistributable and are never committed. They go in `roms/`,
   which is gitignored.
 

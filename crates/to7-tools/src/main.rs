@@ -48,7 +48,7 @@ use to7_files::romset;
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
 use to7_tools::config::{Configuration, Fingerprint};
 use to7_tools::{
-    bas_to_k7, batch, boot, corpus, coverage, harvest, k7_to_bas, pen, probe, video, wav,
+    bas_to_k7, batch, boot, corpus, coverage, harvest, img_to_k7, k7_to_bas, pen, probe, video, wav,
 };
 
 #[derive(Debug, Parser)]
@@ -281,6 +281,22 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Writes a picture to a `.k7` that draws it on the screen.
+    ///
+    /// The picture is cropped from the middle to the screen's shape, scaled
+    /// to 320 x 200 and brought down to what the machine can show: two
+    /// colours for every eight pixels across. `LOADM"NAME",,R` draws it.
+    ImgToK7 {
+        /// The picture: PNG, JPEG or WebP.
+        image: PathBuf,
+        /// Where the `.k7` goes. Defaults to the picture's name with `.k7`.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// The name on the tape, up to eight characters. Defaults to the
+        /// file's name in upper case.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Lists the BASIC programs on a `.k7` into `.bas` files.
     ///
     /// One program: the file `--output` names, or the tape's name with
@@ -329,6 +345,10 @@ fn main() -> ExitCode {
     }
 }
 
+/// One arm per subcommand, each a call. It passed a hundred lines when
+/// `img-to-k7` was added, and cutting it in two would only mean choosing
+/// which half of an alphabetical list to look in.
+#[allow(clippy::too_many_lines)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     match Cli::parse().command {
         Command::Generate {
@@ -415,6 +435,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::BasToK7 { bas, output, name } => {
             bas_to_k7_file(&bas, output.as_deref(), name.as_deref())
         }
+        Command::ImgToK7 {
+            image,
+            output,
+            name,
+        } => img_to_k7_file(&image, output.as_deref(), name.as_deref()),
         Command::K7ToBas { k7, output } => k7_to_bas_files(&k7, output.as_deref()),
         Command::WavToK7 { wav, output } => wav_to_k7(&wav, output.as_deref()),
         Command::Boot {
@@ -1175,6 +1200,42 @@ fn bas_to_k7_file(
     Ok(())
 }
 
+/// Brings a picture down to what the screen can show, and writes the tape
+/// that draws it.
+fn img_to_k7_file(
+    input: &Path,
+    output: Option<&Path>,
+    name: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let output = &output.map_or_else(|| input.with_extension("k7"), Path::to_path_buf);
+    // The name goes under the same rule as a BASIC program's, because it is
+    // the same field on the tape and the same thing to type at the prompt.
+    let name = match name {
+        Some(name) => bas_to_k7::checked_name(name)?,
+        None => bas_to_k7::default_name(input),
+    };
+    let picture = image::open(input)
+        .map_err(|e| format!("{}: {e}", input.display()))?
+        .to_rgb8();
+    let (width, height) = picture.dimensions();
+
+    let pages = img_to_k7::encode_picture(&img_to_k7::fitted(&picture));
+    let tape = img_to_k7::tape(&name, &pages);
+    std::fs::write(output, &tape).map_err(|e| format!("{}: {e}", output.display()))?;
+
+    println!(
+        "{name}.BIN: {width}x{height} -> {}x{}, {} bytes of tape -> {}",
+        to7_core::video::WIDTH,
+        to7_core::video::HEIGHT,
+        tape.len(),
+        output.display()
+    );
+    // A tape has no directory, so the name is the only way to ask for it, and
+    // the two commas are what a reader of this line will get wrong first.
+    println!("draw it with: LOADM\"{name}\",,R");
+    Ok(())
+}
+
 /// Lists the programs on a tape into `.bas` files, and says what became of
 /// each.
 ///
@@ -1194,6 +1255,13 @@ fn k7_to_bas_files(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn st
             "{}: {} filler byte(s) other than $FF, taken for filler",
             input.display(),
             k7.irregular_filler
+        );
+    }
+    if !k7.raw.is_empty() {
+        println!(
+            "{}: {} byte(s) that are not blocks, which no BASIC program is in",
+            input.display(),
+            k7.raw_bytes()
         );
     }
     let outcomes = k7_to_bas::plan(&k7, input, output);
@@ -1297,10 +1365,11 @@ fn wav_to_k7(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn std::err
             program.name, program.extension, program.file_type, program.mode
         );
     }
-    if k7.trailing > 0 {
+    for run in &k7.raw {
         println!(
-            "  {} byte(s) after the last end block, ignored",
-            k7.trailing
+            "  ${:04X}  {} byte(s) that are not a block, kept as they are",
+            run.offset,
+            run.bytes.len()
         );
     }
     Ok(())

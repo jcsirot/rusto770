@@ -1,10 +1,328 @@
 # The cassette
 
 A technical reference for the TO7/70 cassette interface as this emulator
-implements it: the signal on the tape, the lines it uses on the machine, the
-`.k7` file format, and the routines in ROM that read it.
+implements it. It starts with what is on a tape — the `.k7` file format, and
+how a BASIC program and a binary program are laid out in it — and then follows
+a tape through the emulator: the parser, the signal, the lines it uses on the
+machine, and the routines in ROM that read it. The tools that read and write
+`.k7` files come last.
 
-## Overview
+## The `.k7` file format
+
+A `.k7` file is a sequence of blocks separated by filler bytes.
+
+```
+$FF × n   $01 $3C   <type>   <size>   <size data bytes>   <checksum>
+```
+
+| field | size | value |
+|---|---|---|
+| filler | n ≥ 5 | `$FF` |
+| marker | 2 | `$01 $3C` |
+| type | 1 | `$00` start, `$01` data, `$FF` end |
+| size | 1 | number of data bytes, 0–255 |
+| data | size | payload |
+| checksum | 1 | see below |
+
+A program on tape is one start block, any number of data blocks, and one end
+block. A tape may carry several programs one after another.
+
+### Filler
+
+The block reader requires **at least five consecutive `$FF` bytes** before a
+marker. It counts them, restarting from zero at any other byte:
+
+```
+3AAB: LDB  #$05       ; five
+3AAD: BSR  $3AEE      ; read a byte
+3AAF: COMA
+3AB0: BNE  $3AAB      ; not $FF: start counting again
+3AB2: DECB
+3AB3: BNE  $3AAD
+3AB5: BSR  $3AEE      ; further $FF bytes are skipped
+3AB7: CMPA #$FF
+3AB9: BEQ  $3AB5
+3ABB: DECA            ; then $01 ...
+3ABC: BNE  $3AAB
+3ABE: BSR  $3AEE
+3AC0: CMPA #$3C       ; ... and $3C
+```
+
+A block with fewer than five filler bytes in front of it is never found.
+
+### Checksum
+
+The checksum byte equals the low byte of **type + size + the sum of the data
+bytes**. BASIC 1.0 computes it while reading and compares it for equality:
+
+```
+3AC4: BSR  $3AEE      ; type
+3AC6: STA  $62A9
+3AC9: BSR  $3AEE      ; size
+3ACB: STA  $62AA
+3ACE: TFR  A,B        ; B counts the data bytes
+3AD0: ADDA $62A9      ; sum = size + type
+3AD3: STA  ,-S
+3AD8: BSR  $3AEE      ; each data byte ...
+3ADA: STA  ,X+        ; ... stored at $62B2 onwards
+3ADC: ADDA ,S         ; ... and added to the sum
+3AE3: BSR  $3AEE      ; the checksum byte
+3AE5: SUBA ,S         ; must equal the sum
+3AE7: BNE  $3B1A      ; otherwise: I/O error
+```
+
+For example, a data block of size 3 holding `$01 $02 $03` has checksum
+`$01 + $03 + $01 + $02 + $03 = $0A`.
+
+### Start block
+
+The start block's data identifies the program. It is the only catalogue a
+tape has: `LOAD"NAME"` and `SKIPF"NAME"` read start blocks in order and
+compare names.
+
+`SAVE` writes it with 20 bytes of data:
+
+| offset | size | field |
+|---|---|---|
+| 0 | 8 | name, space-padded |
+| 8 | 3 | extension, space-padded (`BAS` for a BASIC program) |
+| 11 | 1 | file type: `$00` BASIC, `$01` data, `$02` binary |
+| 12 | 1 | mode: `$00` for a tokenised program |
+| 13 | 7 | zero in a tokenised BASIC program |
+
+### Stretches that are not blocks
+
+A commercial tape is usually a short binary file — a title screen and a
+loader, laid out as [A binary program on tape](#a-binary-program-on-tape)
+describes — and then the whole game in a format only that loader knows. Its
+reader calls the monitor's `$E803` like everyone else, so the dump carries
+its bytes; what it does not carry is anything shaped like `$01 $3C`.
+`les-passagers-1a_to7.k7` is 52 140 bytes: 610 of blocks, 8 268 of
+Infogrames' own framing, and then 175 more ordinary blocks with five more
+files on them.
+
+A parser that stopped at the first thing it does not recognise would throw the
+game away. These stretches are part of the tape and go back on it byte for
+byte; [Raw runs](#raw-runs) gives the rules.
+
+## A BASIC program on tape
+
+What `SAVE"NAME"` writes and `LOAD` reads: the start block names the program
+with file type `$00` and mode `$00`, and the data blocks carry one stream.
+
+### The program stream
+
+`SAVE"NAME"` writes a program in the form BASIC holds it in memory. The
+program goes on tape as one stream:
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | `$FF` |
+| 1 | 2 | length of the program in bytes, most significant byte first |
+| 3 | length | the tokenised program |
+
+The stream is cut into data blocks of 255 bytes, the last one shorter. Only
+the first block carries the header; each following block continues the
+stream where the previous one stopped. A 23-byte program is one data block of
+26 bytes; a 390-byte program is a block of 255 (the header and 252 bytes of
+program) followed by a block of 138.
+
+`LOAD` copies the program verbatim to where BASIC 1.0 keeps its program,
+**`$65F5`** (the start pointer at `$611C`).
+
+### Lines
+
+Each line of a tokenised program is:
+
+| size | field |
+|---|---|
+| 2 | absolute address of the next line, most significant byte first |
+| 2 | line number, most significant byte first |
+| n | the text of the line, tokenised |
+| 1 | `$00` |
+
+and the program ends with two more `$00` bytes, where the next line's link
+would be. Because the links are absolute, a program on tape is laid out for
+`$65F5`.
+
+### Tokens
+
+Keywords are replaced by tokens; everything else — variable names, numbers,
+punctuation and spaces — is stored as typed, in ASCII.
+
+* **Statements and operators** take one byte, `$80` onwards, in the order of
+  BASIC's first keyword table (at offset `$0092` of the cartridge).
+* **Functions** take two bytes, `$FF` then `$80` onwards, in the order of the
+  second table (at offset `$01CF`).
+* **`GOTO` and `GOSUB` are two tokens each**: the table has `GO`, `TO` and
+  `SUB`, so `GOTO` is `$87 $BB` and `GOSUB` is `$87 $BC`.
+* **`ELSE` is stored with a colon in front of it**: `ELSE` typed after a
+  statement becomes `: $8F`. `LIST` does not show the colon.
+* Nothing is tokenised after `REM`, after `DATA`, or between double quotes.
+
+Statements and operators:
+
+| | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | A | B | C | D | E | F |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `$8x` | END | FOR | NEXT | DATA | DIM | READ | LET | GO | RUN | IF | RESTORE | RETURN | REM | `'` | STOP | ELSE |
+| `$9x` | TRON | TROFF | DEFSTR | DEFINT | DEFSNG | DEFDBL | ON | WAIT | ERROR | RESUME | AUTO | DELETE | LOCATE | CLS | CONSOLE | PSET |
+| `$Ax` | MOTOR | SKIPF | EXEC | BEEP | COLOR | LINE | BOX | UNMASK | ATTRB | DEF | POKE | PRINT | CONT | LIST | CLEAR | WHILE |
+| `$Bx` | WEND | NEW | SAVE | LOAD | MERGE | OPEN | CLOSE | INPEN | PEN | PLAY | `TAB(` | TO | SUB | FN | `SPC(` | USING |
+| `$Cx` | USR | ERL | ERR | OFF | THEN | NOT | STEP | `+` | `-` | `*` | `/` | `^` | AND | OR | XOR | EQV |
+| `$Dx` | IMP | MOD | `@` | `>` | `=` | `<` | | | | | | | | | | |
+
+Functions, after `$FF`:
+
+| | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | A | B | C | D | E | F |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `$8x` | SGN | INT | ABS | FRE | SQR | LOG | EXP | COS | SIN | TAN | PEEK | LEN | `STR$` | VAL | ASC | `CHR$` |
+| `$9x` | EOF | CINT | CSNG | CDBL | FIX | `HEX$` | `OCT$` | STICK | STRIG | `GR$` | `LEFT$` | `RIGHT$` | `MID$` | INSTR | VARPTR | RND |
+| `$Ax` | `INKEY$` | INPUT | CSRLIN | POINT | SCREEN | POS | PTRIG | | | | | | | | | |
+
+The codes follow from the order of the two tables. Twenty-four of them were
+checked against programs written by `SAVE`: `END`, `FOR`, `DATA`, `READ`,
+`GO`, `IF`, `RETURN`, `REM`, `ELSE`, `CLS`, `PRINT`, `TO`, `SUB`, `THEN`,
+`STEP`, `+`, `*`, `/`, `>`, `=`, `INT`, `LEN`, `CHR$` and `LEFT$`.
+
+### Examples
+
+`10 PRINT "HELLO, WORLD"`, one data block of 26 bytes:
+
+```
+FF 00 17                                   header: $FF, 23 bytes follow
+66 0A                                      next line at $660A
+00 0A                                      line 10
+AB 20 22 48 45 4C 4C 4F 2C 20 57 4F 52     PRINT "HELLO, WOR
+4C 44 22                                   LD"
+00                                         end of line
+00 00                                      end of program
+```
+
+Some lines of a longer program, as `SAVE` wrote them:
+
+```
+60 FOR I=1 TO 9 STEP 2
+   66 BE 00 3C  81 20 49 D4 31 20 BB 20 39 20 C6 20 32  00
+                FOR    I  =  1     TO     9     STEP   2
+
+70 PRINT I;I*I,INT(I/2)
+   66 D2 00 46  AB 20 49 3B 49 C9 49 2C FF 81 28 49 CA 32 29  00
+                PRINT  I  ;  I  *  I  ,  INT   (  I  /  2  )
+
+110 IF N>5 THEN GOSUB 1000 ELSE PRINT "COURT"
+   67 2A 00 6E  89 20 4E D3 35 20 C4 20 87 BC 20 31 30 30 30 20 3A 8F 20 AB 20 22 43 4F 55 52 54 22  00
+                IF    N  >  5     THEN   GO SUB   1  0  0  0     :  ELSE   PRINT  "  C  O  U  R  T  "
+
+1000 PRINT "SOUS-PROGRAMME":RETURN
+   67 6B 03 E8  AB 20 22 53 4F 55 53 2D 50 52 4F 47 52 41 4D 4D 45 22 3A 8B  00
+                PRINT  "  S  O  U  S  -  P  R  O  G  R  A  M  M  E  "  :  RETURN
+```
+
+### Protected programs
+
+`SAVE"NAME",P` writes the header byte **`$FE`** instead of `$FF`, and the
+program scrambled byte by byte. Two counters run alongside the bytes, *c₁*
+from 11 down to 1 and *c₂* from 13 down to 1, each starting again when it
+reaches zero; with *K₁* and *K₂* two key tables in the cartridge, read at
+`$19C3 + c₁` and `$2709 + c₂`:
+
+| | transformation of each byte *b* |
+|---|---|
+| `SAVE"NAME",P` | ((*b* − *c₁*) ⊕ *K₁*\[*c₁*\] ⊕ *K₂*\[*c₂*\]) + *c₂* |
+| `LOAD` | ((*b* − *c₂*) ⊕ *K₂*\[*c₂*\] ⊕ *K₁*\[*c₁*\]) + *c₁* |
+
+with subtraction and addition modulo 256. `LOAD` restores the program and
+sets a flag that makes `LIST` and `SAVE` refuse it.
+
+### Loading
+
+`LOAD` reads the header byte, then the length, and uses the length only to
+check that the program fits in memory; the program itself is read until the
+end of the file.
+
+## A binary program on tape
+
+What `SAVEM` writes and `LOADM` reads. Like a BASIC program, it is one
+stream cut into data blocks; unlike one, the stream is a list of places in
+memory and what goes there.
+
+### Segments and the end record
+
+`SAVEM"NAME",start,end,exec` writes a stretch of memory rather than a
+program. **`LOADM` and `SAVEM` are not keywords**: the cartridge's keyword
+table has only `LOAD` and `SAVE`, and each reads the `M` after itself —
+`SAVE`'s test is at `$2CB3`, and it jumps to `$2D68`.
+
+The start block carries the extension **`BIN`**, file type **`$02`** and mode
+`$00`. The stream is one or more segments, then an end record naming the
+address to run from:
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | `$00`: a segment follows |
+| 1 | 2 | its length, most significant byte first |
+| 3 | 2 | the address to load it at |
+| 5 | length | the bytes |
+
+| offset | size | field |
+|---|---|---|
+| 0 | 1 | `$FF`: no more segments |
+| 1 | 2 | `$0000` |
+| 3 | 2 | the address `,,R` runs from |
+
+It is cut into data blocks of 255 bytes exactly like a BASIC program's: the
+block layer knows nothing of what it carries, and a segment's fields may
+straddle a block boundary.
+
+Read out of BASIC 1.0's `SAVEM` at `$2D68`, which pushes its three
+arguments, refuses an end before the start, stores the type at `$63E5` and
+writes the fields in that order. `LOADM` at `$2F8A` reads them back: it
+**refuses a file whose type is not `$02` or whose mode is not `$00`** —
+that is the `?FM Error` a BASIC program gets from `LOADM` — then reads a
+mark, a length and an address, adding the offset argument at `$6418` to the
+address, and stops when the mark is not `$00`.
+
+### Several segments, and an autostart
+
+**Several segments work, and the machine has been seen to load nine.**
+`SAVEM` never writes more than one, but `LOADM`'s loop reads until the mark is
+not `$00`, and a commercial tape uses that. The first file of
+`les-passagers-1a_to7.k7` is nine segments: one byte to the MC6846 port at
+`$E7C3`, 334 bytes of video RAM at `$4000`, a `JMP $4126` at `$5FF0`, and six
+single bytes or words in BASIC's workspace. Stopped at the moment the program
+starts, the emulated machine reads eight of the nine back as the file has
+them. The ninth, `$6019`, was written with the file's `$00` by `LOADM` at
+`$2FBD`, then had bit 3 set by the monitor (`ORA #$08` at `$FBAB`), which
+keeps a flag there: the write happened, and the byte is the monitor's.
+
+**One of those segments is `,,R`.** For every record, `LOADM` adds the offset
+to the address and stores it at `$623F` (`$2FA0`), so at the end record that
+is the run address. It then tests `$6415` (`$2FAF`): zero returns to the
+prompt, anything else jumps through `$623F` (`JMP [$623F]` at `$3797`).
+`$6415` is where `,,R` leaves its flag, and the tape writes `$34` there as one
+of its own segments, so a plain `LOADM` runs the program — an autostart that
+needs nothing from whoever typed the command.
+
+This rests on one tape run on this emulator, not on a test: the tape is not
+redistributable and is not in the repository.
+
+### Where a binary file can go
+
+A loader has to be out of the way of the program that is loading it. BASIC
+and the ROM write for themselves as high as **`$65FB`** while `LOADM` runs,
+so a file landing below that is partly overwritten as it arrives — the first
+bytes survive and the rest is replaced by BASIC's workspace, which looks
+exactly like a tape that loaded correctly and a program that crashes.
+
+Measured rather than reasoned out: fill RAM with a marker, `LOADM` a file
+over it, and read back which addresses changed. `img-to-k7` loads at
+`$6800`, and `crates/to7-tools/src/img_to_k7.rs` holds that to the
+measurement with a compile-time assertion.
+
+BASIC's own stack sits near `$DEBB`, which is the other end of the space a
+binary file may use.
+
+## From file to signal
 
 The TO7/70 stores programs on audio cassette. The tape carries a
 frequency-modulated tone; the tape recorder demodulates it into a single
@@ -32,6 +350,54 @@ by cycle. The ROM's own routines then read it unmodified.
 `to7-files` parses the file and builds a `Tape`; `to7-core` turns the tape
 into a signal and wires it to the machine. `to7-core` opens no files and
 knows nothing of blocks; `to7-files` knows nothing of time.
+
+## Reading a `.k7`
+
+`to7-files::k7::parse` turns a file into blocks and raw runs, and
+`K7::tape` turns those into the `Tape` the machine plays.
+
+### Parser rules
+
+`to7-files::k7::parse` reads a file as a sequence of blocks separated by
+filler.
+
+| in the file | handling | reported as |
+|---|---|---|
+| bytes before the first filler byte or block | skipped | `K7::leading` |
+| a filler byte other than `$FF` with at least five bits set | taken for filler; written to the tape as `$FF` | `K7::irregular_filler` |
+| a block whose checksum does not match | kept, and written to the tape with the file's checksum byte; BASIC reports an I/O error when it reads it | `Block::is_intact`, `K7::damaged`, `File::damaged` |
+| a last program with no end block | kept | `File::ended` |
+| anything that is not a block — a wrong marker, an unknown type, a block the file cuts short, whatever follows the last end block | kept, and written to the tape byte for byte | `K7::raw`, `K7::raw_bytes` |
+
+A byte with five or more bits set is taken for filler; the block marker's
+`$01` has one bit set and is never taken for filler. Inside a raw run only a
+true `$FF` is filler, because there is no block there to find.
+
+The file is refused only when it holds no block anywhere.
+
+The parser does not enforce the five-byte filler minimum. A block with fewer
+filler bytes in front of it parses, and the filler count is kept as it is in
+the file (`Block::filler`), but BASIC's reader will not find that block on
+the rebuilt tape.
+
+### Raw runs
+
+What is not a block is kept as a raw run and written to the tape as it is —
+see [Stretches that are not blocks](#stretches-that-are-not-blocks) for why a
+tape has any. The rules for where a run ends are MAME's `to7_k7_load`, its
+last third:
+
+| in a raw run | handling |
+|---|---|
+| any byte | written to the tape as it is |
+| five or more `$FF`, then `$01 $3C` and a start or data type | the run ends there and the block reader takes over, for the first nine runs |
+| five or more `$FF`, then `$01 $3D $00` or `$01 $57 $49` | 500 one-bits are written in front of the filler — `k7::SPECIAL_SYNC_BITS`, and MAME's comment names Infogrames |
+
+One departure, for termination rather than fidelity: a hidden block only
+ends a raw run if the whole block is in the file. MAME tests three bytes and
+pads a cut-short block with zeros; here a block that does not fit is raw
+data, so the tape gets the file's own bytes and the two readers cannot hand
+a cut-short tail back and forth for ever.
 
 ## Signal encoding
 
@@ -145,196 +511,51 @@ therefore still at its first bit when a program first starts the motor.
 The machine samples `CA2` once per instruction, when it advances its
 peripherals: the motor is a level, not an event.
 
-## The `.k7` file format
+## ROM routines
 
-A `.k7` file is a sequence of blocks separated by filler bytes.
+### Monitor: the byte-level BIOS
 
-```
-$FF × n   $01 $3C   <type>   <size>   <size data bytes>   <checksum>
-```
+The monitor exposes the cassette through the entry point **`$E815`**, which
+jumps to `$F07C`. The operation code is passed in `$6029`; the routine uses
+`U = $E7C0` as a base pointer, so `$3,U` is the MC6846 port (`$E7C3`), `$5,U`
+and `$6,U` the timer (`$E7C5`, `$E7C6`), and `$A,U` the system PIA's `CRA`
+(`$E7CA`).
 
-| field | size | value |
+| routine | address | how it works |
 |---|---|---|
-| filler | n ≥ 5 | `$FF` |
-| marker | 2 | `$01 $3C` |
-| type | 1 | `$00` start, `$01` data, `$FF` end |
-| size | 1 | number of data bytes, 0–255 |
-| data | size | payload |
-| checksum | 1 | see below |
+| motor | `$F0C7` | clears bit 3 of `CRA` to start the motor, sets it to stop it |
+| timer | `$F0E9` | before writing, saves the timer and programs it for output; afterwards, restores it |
+| read a byte | `$F15C` | waits for the start bit on bit 7 of `$E7C3`, then samples eight bits with a `DECB`/`BNE` delay loop between samples, shifting each into the byte with `RORA` (least significant bit first) |
+| write a byte | `$F116` | drives the timer's `CTO` output: reloads the counter with `$6E` (111 µs, a 4.5 kHz half-period) or `$4E` (79 µs, a 6.3 kHz half-period) and waits on the timer flag in the status register for each |
 
-A program on tape is one start block, any number of data blocks, and one end
-block. A tape may carry several programs one after another.
+Reading is timed by software loops; the MC6846 timer is used only for
+writing.
 
-### Filler
+### BASIC 1.0: blocks and files
 
-The block reader requires **at least five consecutive `$FF` bytes** before a
-marker. It counts them, restarting from zero at any other byte:
+BASIC implements the block layer on top of the BIOS. Its block reader starts
+at `$3AA7` and stores data at **`$62B2`**. The cassette keywords are:
 
-```
-3AAB: LDB  #$05       ; five
-3AAD: BSR  $3AEE      ; read a byte
-3AAF: COMA
-3AB0: BNE  $3AAB      ; not $FF: start counting again
-3AB2: DECB
-3AB3: BNE  $3AAD
-3AB5: BSR  $3AEE      ; further $FF bytes are skipped
-3AB7: CMPA #$FF
-3AB9: BEQ  $3AB5
-3ABB: DECA            ; then $01 ...
-3ABC: BNE  $3AAB
-3ABE: BSR  $3AEE
-3AC0: CMPA #$3C       ; ... and $3C
-```
-
-A block with fewer than five filler bytes in front of it is never found.
-
-### Checksum
-
-The checksum byte equals the low byte of **type + size + the sum of the data
-bytes**. BASIC 1.0 computes it while reading and compares it for equality:
-
-```
-3AC4: BSR  $3AEE      ; type
-3AC6: STA  $62A9
-3AC9: BSR  $3AEE      ; size
-3ACB: STA  $62AA
-3ACE: TFR  A,B        ; B counts the data bytes
-3AD0: ADDA $62A9      ; sum = size + type
-3AD3: STA  ,-S
-3AD8: BSR  $3AEE      ; each data byte ...
-3ADA: STA  ,X+        ; ... stored at $62B2 onwards
-3ADC: ADDA ,S         ; ... and added to the sum
-3AE3: BSR  $3AEE      ; the checksum byte
-3AE5: SUBA ,S         ; must equal the sum
-3AE7: BNE  $3B1A      ; otherwise: I/O error
-```
-
-For example, a data block of size 3 holding `$01 $02 $03` has checksum
-`$01 + $03 + $01 + $02 + $03 = $0A`.
-
-### Start block
-
-The start block's data identifies the program. It is the only catalogue a
-tape has: `LOAD"NAME"` and `SKIPF"NAME"` read start blocks in order and
-compare names.
-
-`SAVE` writes it with 20 bytes of data:
-
-| offset | size | field |
-|---|---|---|
-| 0 | 8 | name, space-padded |
-| 8 | 3 | extension, space-padded (`BAS` for a BASIC program) |
-| 11 | 1 | file type: `$00` BASIC, `$01` data, `$02` binary |
-| 12 | 1 | mode: `$00` for a tokenised program |
-| 13 | 7 | zero in a tokenised BASIC program |
-
-### A tokenised BASIC program
-
-`SAVE"NAME"` writes a program in the form BASIC holds it in memory. The
-program goes on tape as one stream:
-
-| offset | size | field |
-|---|---|---|
-| 0 | 1 | `$FF` |
-| 1 | 2 | length of the program in bytes, most significant byte first |
-| 3 | length | the tokenised program |
-
-The stream is cut into data blocks of 255 bytes, the last one shorter. Only
-the first block carries the header; each following block continues the
-stream where the previous one stopped. A 23-byte program is one data block of
-26 bytes; a 390-byte program is a block of 255 (the header and 252 bytes of
-program) followed by a block of 138.
-
-`LOAD` copies the program verbatim to where BASIC 1.0 keeps its program,
-**`$65F5`** (the start pointer at `$611C`).
-
-### Lines
-
-Each line of a tokenised program is:
-
-| size | field |
+| keyword | purpose |
 |---|---|
-| 2 | absolute address of the next line, most significant byte first |
-| 2 | line number, most significant byte first |
-| n | the text of the line, tokenised |
-| 1 | `$00` |
+| `LOAD` | load the next program; `LOAD"NAME"` searches for one by name |
+| `LOADM` | `LOAD` plus `M`: load a binary file; `,,R` runs it |
+| `SAVE` | write a program to tape |
+| `SAVEM` | `SAVE` plus `M`: write memory, from a start, an end and an entry point |
+| `SKIPF` | skip forward to a named program |
+| `MOTOR` | switch the motor on or off |
 
-and the program ends with two more `$00` bytes, where the next line's link
-would be. Because the links are absolute, a program on tape is laid out for
-`$65F5`.
+A successful `LOAD` prints `Searching`, then `Found:` with the name and
+extension from the start block, and returns to the prompt when the end block
+is read.
 
-### Tokens
+![LOAD, LIST and RUN of a synthetic tape carrying 10 PRINT "HI"](to770-cassette-load.png)
 
-Keywords are replaced by tokens; everything else — variable names, numbers,
-punctuation and spaces — is stored as typed, in ASCII.
+## BASIC's line editor
 
-* **Statements and operators** take one byte, `$80` onwards, in the order of
-  BASIC's first keyword table (at offset `$0092` of the cartridge).
-* **Functions** take two bytes, `$FF` then `$80` onwards, in the order of the
-  second table (at offset `$01CF`).
-* **`GOTO` and `GOSUB` are two tokens each**: the table has `GO`, `TO` and
-  `SUB`, so `GOTO` is `$87 $BB` and `GOSUB` is `$87 $BC`.
-* **`ELSE` is stored with a colon in front of it**: `ELSE` typed after a
-  statement becomes `: $8F`. `LIST` does not show the colon.
-* Nothing is tokenised after `REM`, after `DATA`, or between double quotes.
-
-Statements and operators:
-
-| | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | A | B | C | D | E | F |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `$8x` | END | FOR | NEXT | DATA | DIM | READ | LET | GO | RUN | IF | RESTORE | RETURN | REM | `'` | STOP | ELSE |
-| `$9x` | TRON | TROFF | DEFSTR | DEFINT | DEFSNG | DEFDBL | ON | WAIT | ERROR | RESUME | AUTO | DELETE | LOCATE | CLS | CONSOLE | PSET |
-| `$Ax` | MOTOR | SKIPF | EXEC | BEEP | COLOR | LINE | BOX | UNMASK | ATTRB | DEF | POKE | PRINT | CONT | LIST | CLEAR | WHILE |
-| `$Bx` | WEND | NEW | SAVE | LOAD | MERGE | OPEN | CLOSE | INPEN | PEN | PLAY | `TAB(` | TO | SUB | FN | `SPC(` | USING |
-| `$Cx` | USR | ERL | ERR | OFF | THEN | NOT | STEP | `+` | `-` | `*` | `/` | `^` | AND | OR | XOR | EQV |
-| `$Dx` | IMP | MOD | `@` | `>` | `=` | `<` | | | | | | | | | | |
-
-Functions, after `$FF`:
-
-| | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | A | B | C | D | E | F |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `$8x` | SGN | INT | ABS | FRE | SQR | LOG | EXP | COS | SIN | TAN | PEEK | LEN | `STR$` | VAL | ASC | `CHR$` |
-| `$9x` | EOF | CINT | CSNG | CDBL | FIX | `HEX$` | `OCT$` | STICK | STRIG | `GR$` | `LEFT$` | `RIGHT$` | `MID$` | INSTR | VARPTR | RND |
-| `$Ax` | `INKEY$` | INPUT | CSRLIN | POINT | SCREEN | POS | PTRIG | | | | | | | | | |
-
-The codes follow from the order of the two tables. Twenty-four of them were
-checked against programs written by `SAVE`: `END`, `FOR`, `DATA`, `READ`,
-`GO`, `IF`, `RETURN`, `REM`, `ELSE`, `CLS`, `PRINT`, `TO`, `SUB`, `THEN`,
-`STEP`, `+`, `*`, `/`, `>`, `=`, `INT`, `LEN`, `CHR$` and `LEFT$`.
-
-### Examples
-
-`10 PRINT "HELLO, WORLD"`, one data block of 26 bytes:
-
-```
-FF 00 17                                   header: $FF, 23 bytes follow
-66 0A                                      next line at $660A
-00 0A                                      line 10
-AB 20 22 48 45 4C 4C 4F 2C 20 57 4F 52     PRINT "HELLO, WOR
-4C 44 22                                   LD"
-00                                         end of line
-00 00                                      end of program
-```
-
-Some lines of a longer program, as `SAVE` wrote them:
-
-```
-60 FOR I=1 TO 9 STEP 2
-   66 BE 00 3C  81 20 49 D4 31 20 BB 20 39 20 C6 20 32  00
-                FOR    I  =  1     TO     9     STEP   2
-
-70 PRINT I;I*I,INT(I/2)
-   66 D2 00 46  AB 20 49 3B 49 C9 49 2C FF 81 28 49 CA 32 29  00
-                PRINT  I  ;  I  *  I  ,  INT   (  I  /  2  )
-
-110 IF N>5 THEN GOSUB 1000 ELSE PRINT "COURT"
-   67 2A 00 6E  89 20 4E D3 35 20 C4 20 87 BC 20 31 30 30 30 20 3A 8F 20 AB 20 22 43 4F 55 52 54 22  00
-                IF    N  >  5     THEN   GO SUB   1  0  0  0     :  ELSE   PRINT  "  C  O  U  R  T  "
-
-1000 PRINT "SOUS-PROGRAMME":RETURN
-   67 6B 03 E8  AB 20 22 53 4F 55 53 2D 50 52 4F 47 52 41 4D 4D 45 22 3A 8B  00
-                PRINT  "  S  O  U  S  -  P  R  O  G  R  A  M  M  E  "  :  RETURN
-```
+How BASIC 1.0 turns a typed line into the stored form of
+[A BASIC program on tape](#a-basic-program-on-tape), and back. `bas-to-k7` and
+`k7-to-bas` follow these rules.
 
 ### Entering a line
 
@@ -414,94 +635,6 @@ byte, a pointer to the words, and a pointer to the handlers, per table:
 An index beyond a table's count moves on to the next descriptor ten bytes
 further; BASIC 1.0 on its own leaves those empty, and a token that reaches
 one prints as `!`. Text beyond 255 characters in a line is cut.
-
-### Protected programs
-
-`SAVE"NAME",P` writes the header byte **`$FE`** instead of `$FF`, and the
-program scrambled byte by byte. Two counters run alongside the bytes, *c₁*
-from 11 down to 1 and *c₂* from 13 down to 1, each starting again when it
-reaches zero; with *K₁* and *K₂* two key tables in the cartridge, read at
-`$19C3 + c₁` and `$2709 + c₂`:
-
-| | transformation of each byte *b* |
-|---|---|
-| `SAVE"NAME",P` | ((*b* − *c₁*) ⊕ *K₁*\[*c₁*\] ⊕ *K₂*\[*c₂*\]) + *c₂* |
-| `LOAD` | ((*b* − *c₂*) ⊕ *K₂*\[*c₂*\] ⊕ *K₁*\[*c₁*\]) + *c₁* |
-
-with subtraction and addition modulo 256. `LOAD` restores the program and
-sets a flag that makes `LIST` and `SAVE` refuse it.
-
-### Loading
-
-`LOAD` reads the header byte, then the length, and uses the length only to
-check that the program fits in memory; the program itself is read until the
-end of the file.
-
-### Parser rules
-
-`to7-files::k7::parse` reads a file as a sequence of blocks separated by
-filler.
-
-| in the file | handling | reported as |
-|---|---|---|
-| bytes before the first filler byte or block | skipped | `K7::leading` |
-| a filler byte other than `$FF` with at least five bits set | taken for filler; written to the tape as `$FF` | `K7::irregular_filler` |
-| a block whose checksum does not match | kept, and written to the tape with the file's checksum byte; BASIC reports an I/O error when it reads it | `Block::is_intact`, `K7::damaged`, `File::damaged` |
-| a last program with no end block | kept | `File::ended` |
-| bytes after the last end block that do not form a block | ignored | `K7::trailing` |
-
-A byte with five or more bits set is taken for filler; the block marker's
-`$01` has one bit set and is never taken for filler.
-
-The file is refused, with an error naming the offset, when:
-
-* a block does not start with `$01 $3C`;
-* a block has a type other than `$00`, `$01` or `$FF`;
-* the file ends inside a block;
-* the file holds no block.
-
-The parser does not enforce the five-byte filler minimum. A block with fewer
-filler bytes in front of it parses, and the filler count is kept as it is in
-the file (`Block::filler`), but BASIC's reader will not find that block on
-the rebuilt tape.
-
-## ROM routines
-
-### Monitor: the byte-level BIOS
-
-The monitor exposes the cassette through the entry point **`$E815`**, which
-jumps to `$F07C`. The operation code is passed in `$6029`; the routine uses
-`U = $E7C0` as a base pointer, so `$3,U` is the MC6846 port (`$E7C3`), `$5,U`
-and `$6,U` the timer (`$E7C5`, `$E7C6`), and `$A,U` the system PIA's `CRA`
-(`$E7CA`).
-
-| routine | address | how it works |
-|---|---|---|
-| motor | `$F0C7` | clears bit 3 of `CRA` to start the motor, sets it to stop it |
-| timer | `$F0E9` | before writing, saves the timer and programs it for output; afterwards, restores it |
-| read a byte | `$F15C` | waits for the start bit on bit 7 of `$E7C3`, then samples eight bits with a `DECB`/`BNE` delay loop between samples, shifting each into the byte with `RORA` (least significant bit first) |
-| write a byte | `$F116` | drives the timer's `CTO` output: reloads the counter with `$6E` (111 µs, a 4.5 kHz half-period) or `$4E` (79 µs, a 6.3 kHz half-period) and waits on the timer flag in the status register for each |
-
-Reading is timed by software loops; the MC6846 timer is used only for
-writing.
-
-### BASIC 1.0: blocks and files
-
-BASIC implements the block layer on top of the BIOS. Its block reader starts
-at `$3AA7` and stores data at **`$62B2`**. The cassette keywords are:
-
-| keyword | purpose |
-|---|---|
-| `LOAD` | load the next program; `LOAD"NAME"` searches for one by name |
-| `SAVE` | write a program to tape |
-| `SKIPF` | skip forward to a named program |
-| `MOTOR` | switch the motor on or off |
-
-A successful `LOAD` prints `Searching`, then `Found:` with the name and
-extension from the start block, and returns to the prompt when the end block
-is read.
-
-![LOAD, LIST and RUN of a synthetic tape carrying 10 PRINT "HI"](to770-cassette-load.png)
 
 ## Converting a recording to `.k7`
 
@@ -631,17 +764,73 @@ The output agrees with BASIC 1.0's own routines:
 * a program written from its text loads with `LOAD` into the bytes it was
   tokenised to.
 
+## Writing a picture as a `.k7`
+
+A PNG, a JPEG or a WebP can be written to a tape that draws it:
+
+```bash
+cargo run -p to7-tools -- img-to-k7 photo.jpg -o photo.k7 --name PHOTO
+```
+
+```
+LOADM"PHOTO",,R
+```
+
+Three steps, each of which loses something the next cannot get back:
+
+1. **The shape.** The picture is cropped from the middle to 320 by 200 and
+   scaled to it. The screen is filled rather than fitted: what does not
+   share its shape is cut off, and nothing is stretched.
+2. **The colours.** Eight pixels across share a byte of each page, and that
+   byte holds two colours out of sixteen — see
+   `crates/to7-core/src/video.rs` for the encoding. Every one of the 256
+   pairs is tried for each group, each pixel takes the nearer of the two by
+   squared distance in RGB, and the pair with the smallest total wins.
+   Sixteen colours make an exhaustive search cheap, so there is no heuristic
+   to tune.
+
+   What the pair costs each pixel is then handed on rather than dropped:
+   Floyd-Steinberg diffusion, 7/16 to the right and 3/16, 5/16, 1/16 on the
+   line below, so that an even area of a colour the palette does not have
+   comes out as a mix of two that it does rather than flatly the nearer. The
+   diffusion happens inside the group encoder, after the pair is picked —
+   dithering the picture first leaves groups of three colours and more,
+   which the screen cannot show.
+3. **The tape.** The two pages are 16 000 bytes, and `LOADM` cannot put them
+   on the screen by itself: the window at `$4000` shows one page or the
+   other, and nothing runs between one segment and the next to turn the page
+   over. So the tape carries a loader ahead of them, which selects each page
+   in turn through bit 0 of `$E7C3` and copies 8 000 bytes into the window,
+   then loops for ever — otherwise BASIC prints `OK` over the picture.
+
+| option | effect |
+|---|---|
+| `-o` | the `.k7` to write; otherwise the picture's path with `.k7` |
+| `--name` | the name on the tape, the same rule as `bas-to-k7` |
+
+The file is binary: extension `BIN`, file type `$02`, mode `$00`, one
+segment of 16 128 bytes loaded at `$6800` and run from there. Reading it
+takes about four minutes at the speed of a real cassette.
+
+`crates/to7-tools/tests/picture_load.rs` is what says it works: it boots the
+machine with the BASIC cartridge, puts such a tape in the reader, types
+`LOADM` and then `EXEC`, and compares video RAM with the two pages the
+encoder produced.
+
 ## Implementation status
 
 | feature | status |
 |---|---|
 | reading `.k7` files | implemented |
+| tapes whose game is in a loader's own format | the bytes are put back on the tape, and the eleven undocumented aliases such a loader tends to use now run — see `m6809::opcodes::ALIASES`; the undocumented opcodes that are not aliases still trap |
 | motor control through `CA2` | implemented |
 | writing to tape (`SAVE`) | not implemented; the MC6846 computes `CTO`, but nothing records it |
 | raw audio (`.wav`) tapes | not played directly; convert with `wav-to-k7` |
 | listing tokenised BASIC programs | implemented, `k7-to-bas` |
 | listing protected or ASCII-saved programs | not implemented; refused |
 | writing a `.k7` from a `.bas` | implemented, `bas-to-k7` |
+| writing a `.k7` from a picture | implemented, `img-to-k7` |
+| binary files (`LOADM`) | written, single segment; reading one back into a file is not implemented |
 | the MC6846 `CP2` buzzer | not implemented |
 
 Loading never bypasses the ROM: the bytes reach memory only through the
@@ -654,15 +843,18 @@ monitor's demodulation routine and BASIC's block reader.
 | `crates/to7-core/src/cassette.rs` | `Tape`, `Cassette`: framing, encoding, demodulation, motor gating |
 | `crates/to7-core/src/machine.rs` | wiring: `CA2` to the motor, the level to bit 7 of `$E7C3`, advance on tick |
 | `crates/to7-core/src/pia.rs` | the level on `CA2`/`CB2` for each control register setting |
-| `crates/to7-files/src/k7.rs` | `.k7` parsing, errors, program names, and building the `Tape` |
+| `crates/to7-files/src/k7.rs` | `.k7` parsing, errors, program names, raw runs, and building the `Tape` |
 | `crates/to7-desktop/src/main.rs` | the `--cassette` option |
 | `crates/to7-tools/src/wav.rs` | decoding a `.wav` recording into a `.k7` (`wav-to-k7`) |
 | `crates/to7-files/src/basic.rs` | the keyword tables; a tokenised program to text and back; the image `SAVE` writes |
 | `crates/to7-tools/src/k7_to_bas.rs` | which file each program on a tape is written to (`k7-to-bas`) |
 | `crates/to7-tools/src/bas_to_k7.rs` | the name a program goes under on the tape (`bas-to-k7`) |
+| `crates/to7-files/src/binary.rs` | the stream `SAVEM` writes, and the `.k7` around it |
+| `crates/to7-tools/src/img_to_k7.rs` | a picture to the two video pages, and the tape that draws it (`img-to-k7`) |
 | `crates/to7-files/tests/basic_tables.rs` | the keyword tables against the cartridge's, when it is present |
 | `crates/to7-tools/tests/k7_to_bas.rs` | `k7-to-bas` run on the fixtures |
 | `crates/to7-tools/tests/bas_to_k7.rs` | `bas-to-k7` run on the fixtures |
+| `crates/to7-tools/tests/picture_load.rs` | `LOADM` of a tape `img-to-k7` wrote, drawn by the machine itself |
 | `crates/to7-tools/tests/tokeniser_oracle.rs` | the tokeniser against the ROM's own routine at `$29A7`, on the emulated machine |
 | `crates/to7-core/tests/cassette.rs` | the wiring, driven through the register addresses |
 | `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading synthetic tapes and a tape BASIC saved |

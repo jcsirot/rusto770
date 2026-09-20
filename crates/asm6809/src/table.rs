@@ -10,10 +10,21 @@
 //! reaches the dispatcher the assembler gains it for free — which is how the
 //! 16-bit block, the read-modify-write block and `MUL` all arrived here
 //! without a line of this file changing.
+//!
+//! The one thing that does not come across is an **alias**. `m6809` runs
+//! eleven undocumented encodings of instructions it already has — `$01` is
+//! `NEG` direct, the same as `$00`, and `m6809::opcodes::ALIASES` says why.
+//! Read backwards they would make the index ambiguous: two opcodes for one
+//! (mnemonic, mode), and whichever the loop met last would be what `NEG <$20`
+//! assembled to. They are skipped, so **the assembler emits the documented
+//! encoding and only that**. It is the right way round — an assembler exists
+//! to write ordinary programs, and a disassembler still reads `$01` back as
+//! `NEG` because that is the entry `m6809`'s table carries.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use m6809::opcodes::ALIASES;
 use m6809::{AddrMode, Mnemonic, OPCODES, OPCODES_PAGE2, OPCODES_PAGE3, Page};
 
 /// Where an instruction lives: which page, and the opcode within it.
@@ -77,6 +88,9 @@ impl Table {
                     continue; // Illegal and Prefix are not instructions.
                 };
                 let opcode = opcode as u8;
+                if page == Page::One && ALIASES.iter().any(|&(alias, _)| alias == opcode) {
+                    continue; // A second encoding of something already here.
+                }
                 by_name.insert(name, info.mnemonic);
                 encodings.insert((name, mode_key(info.mode)), Encoding { page, opcode });
                 modes.entry(name).or_default().push(info.mode);
@@ -173,6 +187,11 @@ mod tests {
         ] {
             for (opcode, info) in table.iter().enumerate() {
                 if info.mnemonic.name().is_none() {
+                    continue;
+                }
+                // An alias has no encoding of its own here, on purpose: see
+                // the module documentation. The assembler emits its twin.
+                if page == Page::One && ALIASES.iter().any(|&(a, _)| a == opcode as u8) {
                     continue;
                 }
                 let found = t

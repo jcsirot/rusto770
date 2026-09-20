@@ -49,6 +49,7 @@
 //! and the tape.
 
 pub mod basic;
+pub mod binary;
 pub mod cartridge;
 pub mod k7;
 pub mod romset;

@@ -94,14 +94,42 @@
 //!   through a program, and the programs before it are whole.
 //!   [`File::ended`] says which file that is.
 //!
-//! What cannot be read as blocks at all is still an error, naming its
-//! offset: a marker that is not `$01 $3C`, an unknown block type, a block
-//! cut short, and a file with no block.
+//! # Not everything on a tape is a block
 //!
-//! **Trailing bytes after the last end block are tolerated**, because
-//! cassette dumps really are careless about them — an image is the end of a
-//! tape and a tape has whatever was on it before. They are counted, not
-//! interpreted, and [`K7::trailing`] reports how many.
+//! A commercial tape is very often a short binary file in the format above —
+//! a title screen and a loader — followed by the whole game in a format only
+//! that loader knows. The game's reader calls the monitor's byte routine at
+//! `$E803` like everyone else, so the dump holds its bytes too; what it does
+//! not hold is anything that looks like `$01 $3C`. `les-passagers-1a_to7.k7`
+//! is 52 140 bytes: 610 of blocks, then 8 268 of Infogrames' own framing,
+//! then 175 more ordinary blocks carrying five more files.
+//!
+//! So **bytes that are not a block are not an error and are not dropped**:
+//! they go on the tape exactly as the file has them, and [`K7::raw`] says
+//! where. That is MAME's `to7_k7_load` again, its last third, and there is
+//! no other way to read such a tape — a parser that stops at the first thing
+//! it does not recognise throws away the program.
+//!
+//! Two details of that fallback are MAME's and are not guesses:
+//!
+//! * **A block hidden in raw data brings the block reader back.** Five or
+//!   more `$FF`, then `$01 $3C` and a start or data type, and the run of raw
+//!   bytes ends there. It is how the tape above returns to ordinary blocks
+//!   after the protected part. MAME gives up looking after ten runs, and so
+//!   does this.
+//! * **`$01 $3D $00` and `$01 $57 $49` get [`SPECIAL_SYNC_BITS`] of ones in
+//!   front of them.** MAME's comment names Infogrames, and `$01 $57 $49` is
+//!   what the tape above uses: a reader that finds its own rhythm needs a run
+//!   of ones to find it in, and the dump does not record one.
+//!
+//! One departure, for termination rather than fidelity: a hidden block only
+//! ends a raw run if the *whole* block is in the file. MAME tests three bytes
+//! and lets a cut-short block be read back with zeros for what the file does
+//! not have; here a block that does not fit is raw data, so the bytes on the
+//! tape are the file's and the reader cannot bounce between the two loops
+//! forever.
+//!
+//! What is left is one error: a file with nothing in it at all.
 
 use std::fmt;
 
@@ -128,6 +156,31 @@ pub const SAVE_FILLER: usize = 10;
 /// between files, and a long run of ones is what lets the reader find the
 /// rhythm again when it starts.
 pub const SYNC_BITS: usize = 1000;
+
+/// How many one-bits go in front of the two markers MAME calls Infogrames':
+/// `K7_FILL_1(500)`, half a [`SYNC_BITS`] run.
+///
+/// See the module documentation: a loader of its own reads these, and the
+/// run of ones it synchronises on is not in the dump.
+pub const SPECIAL_SYNC_BITS: usize = 500;
+
+/// The markers that get [`SPECIAL_SYNC_BITS`] in front of them, each the
+/// three bytes that follow a run of filler.
+///
+/// MAME's list, unchanged. `$01 $57 $49` is the one a real tape was seen to
+/// use; `$01 $3D $00` is here because MAME has it and nothing here can say
+/// which tape it came from.
+pub const SPECIAL_MARKERS: [[u8; 3]; 2] = [[0x01, 0x3D, 0x00], [0x01, 0x57, 0x49]];
+
+/// How much filler a hidden block or a special marker must have in front of
+/// it before a raw run will stop for it: MAME's `sz > 4`, which is BASIC's
+/// own five-bit minimum written the other way round.
+const RAW_FILLER_MINIMUM: usize = 5;
+
+/// How many raw runs will look for a block hidden in them: MAME's
+/// `invalid < 10`, counting from one. A file that has needed nine is not one
+/// whose structure is going to be recovered by a tenth guess.
+const RAW_RUNS_THAT_LOOK_FOR_BLOCKS: usize = 9;
 
 /// The three block types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,18 +346,39 @@ pub struct File {
     pub ended: bool,
 }
 
+/// A run of bytes that are not blocks, kept as the file has them.
+///
+/// See the module documentation: this is a protected loader's own framing,
+/// and the only thing to be done with it is to put it back on the tape byte
+/// for byte and let the program that wrote it read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Raw {
+    /// Where the run starts in the file. No block overlaps it, and blocks
+    /// and runs together cover the file from [`K7::leading`] on.
+    pub offset: usize,
+    /// The bytes, verbatim. Filler inside a run is `$FF` and stays `$FF`:
+    /// the five-bit rule is the block reader's, and there is no block here.
+    pub bytes: Vec<u8>,
+    /// Where a [`SPECIAL_SYNC_BITS`] run of ones goes, as indices into
+    /// [`Raw::bytes`]: in front of the filler that precedes one of
+    /// [`SPECIAL_MARKERS`].
+    pub syncs: Vec<usize>,
+}
+
 /// Everything a `.k7` file holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct K7 {
     /// The blocks, in the order the tape carries them.
     pub blocks: Vec<Block>,
+    /// The runs of bytes between them that are not blocks, in the same
+    /// order. Empty for a tape that BASIC wrote.
+    pub raw: Vec<Raw>,
     /// How many bytes came before the first filler byte or block, and were
     /// skipped.
     pub leading: usize,
     /// How many filler bytes were not `$FF`, and were taken for filler.
+    /// Counted in front of blocks only: inside a raw run a byte is a byte.
     pub irregular_filler: usize,
-    /// How many bytes were left over after the last end block.
-    pub trailing: usize,
 }
 
 impl K7 {
@@ -372,26 +446,69 @@ impl K7 {
         files
     }
 
+    /// How many bytes of the file were not blocks.
+    #[must_use]
+    pub fn raw_bytes(&self) -> usize {
+        self.raw.iter().map(|r| r.bytes.len()).sum()
+    }
+
+    /// How many bytes of the file were read as blocks, the filler in front
+    /// of each counted with it.
+    ///
+    /// With [`K7::raw_bytes`] and [`K7::leading`] it comes to the whole
+    /// file: every byte is skipped, in a block, or raw.
+    #[must_use]
+    pub fn blocks_bytes(&self) -> usize {
+        self.blocks
+            .iter()
+            .map(|b| b.filler + b.data.len() + 5)
+            .sum()
+    }
+
     /// The tape this file describes.
     ///
     /// The filler policy is MAME's `to7_k7_load`, transcribed: the `$FF`
     /// bytes that separated the blocks in the file go back between them, and
     /// a block that begins or ends a program is wrapped in [`SYNC_BITS`] of
-    /// ones on both sides.
+    /// ones on both sides. A [`Raw`] run goes on as it is, with
+    /// [`SPECIAL_SYNC_BITS`] of ones where it asks for them.
+    ///
+    /// Blocks and runs are interleaved by their offsets, which is the order
+    /// they were read in and the order the tape had them.
     #[must_use]
     pub fn tape(&self) -> Tape {
         let mut tape = Tape::new();
-        for block in &self.blocks {
-            let wrapped = matches!(block.kind, Kind::Start | Kind::End);
-            if wrapped {
-                tape.push_sync(SYNC_BITS);
-            }
-            for _ in 0..block.filler {
-                tape.push_byte(FILLER);
-            }
-            tape.push_bytes(&block.bytes());
-            if wrapped {
-                tape.push_sync(SYNC_BITS);
+        let mut blocks = self.blocks.iter().peekable();
+        let mut raw = self.raw.iter().peekable();
+        loop {
+            let block_first = match (blocks.peek(), raw.peek()) {
+                (Some(b), Some(r)) => b.offset < r.offset,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            if block_first {
+                let block = blocks.next().expect("peeked");
+                let wrapped = matches!(block.kind, Kind::Start | Kind::End);
+                if wrapped {
+                    tape.push_sync(SYNC_BITS);
+                }
+                for _ in 0..block.filler {
+                    tape.push_byte(FILLER);
+                }
+                tape.push_bytes(&block.bytes());
+                if wrapped {
+                    tape.push_sync(SYNC_BITS);
+                }
+            } else {
+                let run = raw.next().expect("peeked");
+                let mut syncs = run.syncs.iter().peekable();
+                for (i, &byte) in run.bytes.iter().enumerate() {
+                    if syncs.next_if(|&&at| at == i).is_some() {
+                        tape.push_sync(SPECIAL_SYNC_BITS);
+                    }
+                    tape.push_byte(byte);
+                }
             }
         }
         tape
@@ -400,46 +517,20 @@ impl K7 {
 
 /// Why a `.k7` file was refused.
 ///
-/// Every one of these names where in the file it went wrong. The path is not
-/// among them: it belongs to whoever opened the file, the same division
-/// [`crate::cartridge`] makes.
+/// One case, since a byte that is not part of a block is part of the tape
+/// all the same — see the module documentation. A file with no byte on it
+/// is the one thing that cannot be a cassette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum K7Error {
-    /// Nothing in the file, or nothing but filler.
+    /// No block anywhere in the file: an empty image, one of nothing but
+    /// filler, or something that is not a TO7 cassette at all.
     Empty,
-    /// The bytes at this offset are not a block header.
-    NotABlock { offset: usize, found: [u8; 2] },
-    /// A type byte that is none of the three.
-    UnknownKind { offset: usize, found: u8 },
-    /// The file ends inside a block.
-    Truncated {
-        offset: usize,
-        wanted: usize,
-        found: usize,
-    },
 }
 
 impl fmt::Display for K7Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => write!(f, "no blocks: an empty cassette image"),
-            Self::NotABlock { offset, found } => write!(
-                f,
-                "offset ${offset:04X}: expected the block marker $01 $3C, found ${:02X} ${:02X}",
-                found[0], found[1]
-            ),
-            Self::UnknownKind { offset, found } => write!(
-                f,
-                "offset ${offset:04X}: ${found:02X} is not a block type ($00 start, $01 data, $FF end)"
-            ),
-            Self::Truncated {
-                offset,
-                wanted,
-                found,
-            } => write!(
-                f,
-                "offset ${offset:04X}: the block wants {wanted} bytes and the file has {found} left"
-            ),
+            Self::Empty => write!(f, "no block anywhere: not a TO7 cassette image"),
         }
     }
 }
@@ -516,6 +607,10 @@ pub const MAX_BLOCK_DATA: usize = 255;
 /// inside a tokenised program are absolute addresses, so `program` must
 /// already be laid out for that place.
 ///
+/// It belongs in [`basic`](crate::basic), next to `SAVE`, the way the binary
+/// stream lives in [`binary`](crate::binary): it was written here before
+/// either existed, and should move there in a change of its own.
+///
 /// # Panics
 ///
 /// If the program is 64 KB or more, which its length field cannot hold.
@@ -525,6 +620,18 @@ pub fn basic_program_blocks(program: &[u8]) -> Vec<Vec<u8>> {
     let mut stream = vec![0xFF];
     stream.extend(len.to_be_bytes());
     stream.extend_from_slice(program);
+    chunk_stream(&stream)
+}
+
+/// A file's stream cut into the data of the blocks that carry it: pieces of
+/// [`MAX_BLOCK_DATA`] bytes, the last one shorter.
+///
+/// It knows nothing of what the stream holds. What goes into it — a BASIC
+/// program's header or a binary file's segments — is the caller's, and a
+/// piece may end in the middle of a field: the reader joins the blocks back
+/// into the stream before it reads anything out of it.
+#[must_use]
+pub fn chunk_stream(stream: &[u8]) -> Vec<Vec<u8>> {
     stream.chunks(MAX_BLOCK_DATA).map(<[u8]>::to_vec).collect()
 }
 
@@ -538,96 +645,115 @@ pub const fn is_filler(byte: u8) -> bool {
     byte.count_ones() >= 5
 }
 
-/// Whether `bytes` opens with something that claims to be a block.
+/// Whether `bytes` opens with a whole block, and how many bytes it takes.
 ///
-/// Only used to decide where a file stops: after the last end block, bytes
-/// that do not claim to be a block are the rest of the tape rather than an
-/// error, and bytes that do are the next program.
-fn starts_a_block(bytes: &[u8]) -> bool {
-    bytes.len() >= 5 && bytes[..2] == MARKER && Kind::from_byte(bytes[2]).is_some()
+/// `None` for anything else: the wrong marker, a type that is none of the
+/// three, or a block whose data the file does not all have. The last of
+/// those is what stops a cut-short tail from bouncing between the block
+/// reader and the raw reader for ever — see the module documentation.
+fn block_at(bytes: &[u8]) -> Option<(Kind, usize)> {
+    if bytes.len() < 5 || bytes[..2] != MARKER {
+        return None;
+    }
+    let kind = Kind::from_byte(bytes[2])?;
+    // The header, the data, and the checksum byte after it.
+    let wanted = 4 + bytes[3] as usize + 1;
+    (bytes.len() >= wanted).then_some((kind, wanted))
+}
+
+/// How far the filler in front of a block runs, and how much of it was not
+/// `$FF`.
+fn filler_run(bytes: &[u8]) -> (usize, usize) {
+    let end = bytes
+        .iter()
+        .position(|&b| !is_filler(b))
+        .unwrap_or(bytes.len());
+    (end, bytes[..end].iter().filter(|&&b| b != FILLER).count())
 }
 
 /// Reads a `.k7` image.
 ///
+/// Blocks where there are blocks and [`Raw`] runs where there are not, in
+/// the order the file has them — MAME's `to7_k7_load`, whose two loops this
+/// is. See the module documentation for what each tolerates.
+///
 /// # Errors
 ///
-/// [`K7Error`], which names the offset it stopped at and why. A file is
-/// either wholly accepted or refused: nothing here returns the blocks it
-/// managed to read before giving up, because a half-read tape is a tape that
-/// will fail somewhere unpredictable instead of here.
+/// [`K7Error::Empty`], and nothing else: every other byte in the file
+/// belongs to the tape one way or the other.
 pub fn parse(bytes: &[u8]) -> Result<K7, K7Error> {
-    let mut blocks: Vec<Block> = Vec::new();
     // What comes before the first filler byte or block is not part of the
     // tape.
     let Some(leading) =
-        (0..bytes.len()).find(|&i| is_filler(bytes[i]) || starts_a_block(&bytes[i..]))
+        (0..bytes.len()).find(|&i| is_filler(bytes[i]) || block_at(&bytes[i..]).is_some())
     else {
         return Err(K7Error::Empty);
     };
     let mut pos = leading;
     let mut irregular_filler = 0;
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut raw: Vec<Raw> = Vec::new();
+    let mut runs = 0;
 
-    loop {
-        let filler_start = pos;
-        while pos < bytes.len() && is_filler(bytes[pos]) {
-            if bytes[pos] != FILLER {
-                irregular_filler += 1;
-            }
-            pos += 1;
+    while pos < bytes.len() {
+        // The blocks, as far as they go.
+        loop {
+            let (filler, irregular) = filler_run(&bytes[pos..]);
+            let Some((kind, wanted)) = block_at(&bytes[pos + filler..]) else {
+                // The filler goes back: whatever follows it is raw, and the
+                // raw reader puts the filler on the tape itself.
+                break;
+            };
+            irregular_filler += irregular;
+            let offset = pos + filler;
+            let size = bytes[offset + 3] as usize;
+            blocks.push(Block {
+                kind,
+                data: bytes[offset + 4..offset + 4 + size].to_vec(),
+                checksum: bytes[offset + 4 + size],
+                filler,
+                offset,
+            });
+            pos = offset + wanted;
         }
-        let filler = pos - filler_start;
         if pos >= bytes.len() {
             break;
         }
-        // Past the last end block, whatever is left is the rest of the tape
-        // and not this file's business — unless it is another block, because
-        // a tape with several programs on it is the normal case.
-        if blocks.last().is_some_and(|b| b.kind == Kind::End) && !starts_a_block(&bytes[pos..]) {
-            break;
-        }
 
-        let offset = pos;
-        let remaining = bytes.len() - pos;
-        if remaining < 4 {
-            return Err(K7Error::Truncated {
-                offset,
-                wanted: 4,
-                found: remaining,
+        // Everything that is not a block, until one shows up again.
+        let start = pos;
+        let mut syncs = Vec::new();
+        runs += 1;
+        let looks_for_blocks = runs <= RAW_RUNS_THAT_LOOK_FOR_BLOCKS;
+        while pos < bytes.len() {
+            let run = pos;
+            while pos < bytes.len() && bytes[pos] == FILLER {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                break;
+            }
+            let after = &bytes[pos..];
+            if looks_for_blocks && pos - run >= RAW_FILLER_MINIMUM {
+                if block_at(after).is_some_and(|(kind, _)| kind != Kind::End) {
+                    // A block hidden in the raw data: the run stops in front
+                    // of its filler and the block reader takes it.
+                    pos = run;
+                    break;
+                }
+                if after.len() >= 4 && SPECIAL_MARKERS.contains(&[after[0], after[1], after[2]]) {
+                    syncs.push(run - start);
+                }
+            }
+            pos += 1;
+        }
+        if pos > start {
+            raw.push(Raw {
+                offset: start,
+                bytes: bytes[start..pos].to_vec(),
+                syncs,
             });
         }
-        if bytes[pos..pos + 2] != MARKER {
-            return Err(K7Error::NotABlock {
-                offset,
-                found: [bytes[pos], bytes[pos + 1]],
-            });
-        }
-        let Some(kind) = Kind::from_byte(bytes[pos + 2]) else {
-            return Err(K7Error::UnknownKind {
-                offset,
-                found: bytes[pos + 2],
-            });
-        };
-        let size = bytes[pos + 3] as usize;
-        // The header, the data, and the checksum byte after it.
-        let wanted = 4 + size + 1;
-        if remaining < wanted {
-            return Err(K7Error::Truncated {
-                offset,
-                wanted,
-                found: remaining,
-            });
-        }
-        let data = bytes[pos + 4..pos + 4 + size].to_vec();
-        let checksum = bytes[pos + 4 + size];
-        pos += wanted;
-
-        blocks.push(Block {
-            kind,
-            data,
-            checksum,
-            filler,
-            offset,
-        });
     }
 
     if blocks.is_empty() {
@@ -635,9 +761,9 @@ pub fn parse(bytes: &[u8]) -> Result<K7, K7Error> {
     }
     Ok(K7 {
         blocks,
+        raw,
         leading,
         irregular_filler,
-        trailing: bytes.len() - pos,
     })
 }
 
@@ -727,7 +853,7 @@ mod tests {
         assert_eq!(k7.blocks[1].kind, Kind::Data);
         assert_eq!(k7.blocks[1].data, payload);
         assert_eq!(k7.blocks[2].kind, Kind::End);
-        assert_eq!(k7.trailing, 0);
+        assert!(k7.raw.is_empty());
         // The filler that separated them is kept, because the tape wants it
         // back.
         assert_eq!(k7.blocks[0].filler, 10);
@@ -842,12 +968,26 @@ mod tests {
         assert!(!is_filler(MARKER[1]));
     }
 
+    /// A block the file stops in the middle of is raw data: its bytes go on
+    /// the tape as they are rather than being padded out into a block that
+    /// was never recorded.
     #[test]
-    fn a_truncated_block_is_refused() {
-        let mut file = program("HELLO", &[0x10, 0x20, 0x30]);
+    fn a_block_the_file_cuts_short_becomes_raw_data() {
+        let whole = program("HELLO", &[0x10, 0x20, 0x30]);
+        let mut file = whole.clone();
         file.truncate(file.len() - 12);
 
-        assert!(matches!(parse(&file), Err(K7Error::Truncated { .. })));
+        let k7 = parse(&file).expect("a cut-short block is not an error");
+        assert_eq!(k7.blocks.len(), 1, "the start block, and then the cut");
+        assert_eq!(k7.raw.len(), 1);
+        assert_eq!(k7.raw[0].bytes, file[k7.raw[0].offset..]);
+        assert!(k7.raw[0].syncs.is_empty());
+        assert_eq!(k7.raw_bytes() + k7.blocks_bytes(), file.len());
+        assert_eq!(
+            parse(&whole).expect("whole").blocks.len(),
+            3,
+            "the same file whole is three blocks and no raw data"
+        );
     }
 
     /// A dump that stops part-way through its last program is read: the
@@ -869,21 +1009,43 @@ mod tests {
         assert_eq!(files[1].data, [0x42]);
     }
 
+    /// A marker that is not `$01 $3C`, and a type that is none of the three:
+    /// neither is a block, so both are raw data, and the tape keeps them.
     #[test]
-    fn a_block_that_is_not_one_is_refused_by_its_marker_or_its_type() {
-        let mut file = program("HELLO", &[0x42]);
-        file[10] = 0x02;
-        assert!(matches!(parse(&file), Err(K7Error::NotABlock { .. })));
+    fn what_is_not_a_block_by_its_marker_or_its_type_is_raw_data() {
+        // Ten filler bytes in front of every block, so that the raw reader
+        // can find the ones that are still blocks: it wants five.
+        let mut whole = vec![FILLER; 10];
+        whole.extend(block(Kind::Start, &named("HELLO", "BAS", 0, 0)));
+        whole.extend(vec![FILLER; 10]);
+        whole.extend(block(Kind::Data, &[0x42]));
+        whole.extend(vec![FILLER; 10]);
+        whole.extend(block(Kind::End, &[]));
 
-        let mut file = program("HELLO", &[0x42]);
-        file[12] = 0x7F;
-        assert!(matches!(parse(&file), Err(K7Error::UnknownKind { .. })));
+        for spoil in [(10, 0x02), (12, 0x7F)] {
+            let mut file = whole.clone();
+            file[spoil.0] = spoil.1;
+
+            let k7 = parse(&file).expect("not an error, only not a block");
+            assert!(
+                k7.blocks.iter().all(|b| b.offset > spoil.0),
+                "nothing was read as a block at the spoilt marker"
+            );
+            assert_eq!(k7.raw[0].offset, 0, "the filler in front of it is raw too");
+            assert_eq!(
+                k7.blocks.len(),
+                2,
+                "the data block and the end block are found again"
+            );
+            assert_eq!(k7.raw_bytes() + k7.blocks_bytes(), file.len());
+        }
     }
 
     #[test]
-    fn an_empty_file_and_a_file_of_nothing_but_filler_are_both_refused() {
+    fn a_file_with_no_block_anywhere_is_refused() {
         assert_eq!(parse(&[]), Err(K7Error::Empty));
         assert_eq!(parse(&[FILLER; 32]), Err(K7Error::Empty));
+        assert_eq!(parse(&[0x12; 32]), Err(K7Error::Empty));
     }
 
     /// The names are the only catalogue a tape has, and they come back in the
@@ -920,16 +1082,119 @@ mod tests {
         assert_eq!(programs[0].file_type, 0x02);
     }
 
-    /// Trailing junk is what a real dump has and what a real reader never
-    /// reaches: the end block came first.
+    /// What follows the last end block is on the tape too, and goes back on
+    /// it: a reader that stops at the end block never reaches it, and a
+    /// loader of its own may be waiting there.
     #[test]
-    fn trailing_junk_after_the_last_end_block_is_counted_and_ignored() {
+    fn what_follows_the_last_end_block_is_kept_as_raw_data() {
+        let tail = [0xFF, 0xFF, 0x00, 0x12, 0x34];
         let mut file = program("HELLO", &[0x42]);
-        file.extend([0xFF, 0xFF, 0x00, 0x12, 0x34]);
+        file.extend(tail);
 
-        let k7 = parse(&file).expect("the junk is past the end");
+        let k7 = parse(&file).expect("past the end is not an error");
         assert_eq!(k7.blocks.len(), 3);
-        assert_eq!(k7.trailing, 3, "the two fillers are not junk, the rest is");
+        assert_eq!(k7.raw.len(), 1);
+        assert_eq!(k7.raw[0].bytes, tail, "the filler is part of the run");
+        assert_eq!(k7.raw_bytes(), tail.len());
+    }
+
+    /// A commercial tape in miniature: a loader in blocks, the game in a
+    /// format of its own, and more blocks after it. All three come back, in
+    /// that order, which is the shape `les-passagers-1a_to7.k7` has.
+    #[test]
+    fn a_protected_tape_keeps_its_own_framing_between_its_blocks() {
+        let protected = [0x01, 0x57, 0x49, 0x12, 0x34, 0x56, 0x78];
+        let mut file = program("LOADER", &[0x42]);
+        let raw_at = file.len();
+        file.extend([FILLER; 8]);
+        file.extend(protected);
+        file.extend(program("EPISODE", &[0x43]));
+
+        let k7 = parse(&file).expect("a protected tape is not an error");
+        assert_eq!(k7.blocks.len(), 6, "three blocks, then three more");
+        assert_eq!(k7.programs().len(), 2);
+        assert_eq!(k7.raw.len(), 1);
+        assert_eq!(k7.raw[0].offset, raw_at);
+        assert_eq!(k7.raw[0].bytes, [&[FILLER; 8][..], &protected[..]].concat());
+        assert_eq!(
+            k7.raw[0].syncs,
+            [0],
+            "$01 $57 $49 asks for ones in front of the filler that precedes it"
+        );
+        assert_eq!(k7.raw_bytes() + k7.blocks_bytes(), file.len());
+    }
+
+    /// The whole of a raw run goes on the tape, byte for byte, with its
+    /// synchronisation run in front: the loader that wrote it is the only
+    /// thing that can read it, and it is owed what it recorded.
+    #[test]
+    fn a_raw_run_goes_on_the_tape_as_it_is_behind_its_sync() {
+        let protected = [0x01, 0x3D, 0x00, 0xAB, 0xCD];
+        let mut file = program("LOADER", &[0x42]);
+        file.extend([FILLER; 6]);
+        file.extend(protected);
+
+        let k7 = parse(&file).expect("well-formed up to the raw run");
+        let tape = k7.tape();
+        let bytes = tape_bytes(&tape);
+        assert!(
+            bytes
+                .windows(protected.len())
+                .any(|w| w == protected.as_slice()),
+            "the run is on the tape"
+        );
+
+        // Its ones are where the run starts, after the end block's own.
+        let blocks: usize = k7
+            .blocks
+            .iter()
+            .map(|b| b.filler + b.bytes().len())
+            .sum::<usize>()
+            * to7_core::cassette::BITS_PER_BYTE;
+        let start = blocks + 4 * SYNC_BITS;
+        assert!((start..start + SPECIAL_SYNC_BITS).all(|i| tape.bit(i) == Some(true)));
+        assert_eq!(
+            tape.bits(),
+            start + SPECIAL_SYNC_BITS + (6 + protected.len()) * to7_core::cassette::BITS_PER_BYTE
+        );
+    }
+
+    /// Five bytes of filler and a start or a data block: that is what brings
+    /// the block reader back, and four bytes of filler is not enough.
+    #[test]
+    fn a_block_hidden_in_raw_data_is_found_again_behind_five_filler_bytes() {
+        let hidden = |filler: usize| {
+            let mut file = program("LOADER", &[0x42]);
+            file.extend([0x11, 0x22, 0x33]);
+            file.extend(vec![FILLER; filler]);
+            file.extend(block(Kind::Start, &named("NEXT", "BAS", 0, 0)));
+            file.extend(vec![FILLER; 10]);
+            file.extend(block(Kind::End, &[]));
+            parse(&file).expect("not an error either way")
+        };
+
+        let found = hidden(RAW_FILLER_MINIMUM);
+        assert_eq!(found.programs().len(), 2);
+        assert_eq!(found.blocks.len(), 5);
+
+        let missed = hidden(RAW_FILLER_MINIMUM - 1);
+        assert_eq!(missed.programs().len(), 1, "too little filler to find it");
+        assert_eq!(missed.blocks.len(), 3);
+    }
+
+    /// An end block hidden in raw data does not bring the reader back:
+    /// MAME's test is for a start or a data block, and a tape that ends its
+    /// protected part with nothing else is not one this can help.
+    #[test]
+    fn a_hidden_end_block_does_not_bring_the_block_reader_back() {
+        let mut file = program("LOADER", &[0x42]);
+        file.extend([0x11, 0x22, 0x33]);
+        file.extend([FILLER; 10]);
+        file.extend(block(Kind::End, &[]));
+
+        let k7 = parse(&file).expect("not an error");
+        assert_eq!(k7.blocks.len(), 3, "the loader's three, and no more");
+        assert_eq!(k7.raw.len(), 1);
     }
 
     /// The tape a file describes: the blocks in order, the filler back where

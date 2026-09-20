@@ -482,6 +482,53 @@ pub const fn lookup(page: Page, opcode: u8) -> OpInfo {
     }
 }
 
+/// The undocumented opcodes this CPU runs, each paired with the documented
+/// opcode it is an exact alias of.
+///
+/// # Why these eleven and not the rest
+///
+/// Undocumented opcodes are not implemented here, and the reason is in
+/// [`crate::exec::Trap::IllegalOpcode`]: seeing one usually means the CPU
+/// went astray earlier, and a loud failure beats a plausible one. These
+/// eleven are the exception, because they are not behaviour anyone had to
+/// work out — they are the *same instruction*, reached by a second encoding.
+/// The 6809Decoder notes say so in as many words: "bit 0 of the opcode is
+/// ignored when decoding NEG", the same for `LSR`, and `$1B` "behaves the
+/// same as NOP (`$12`)". Nothing is guessed, nothing is new: an alias that
+/// did anything of its own would not be on this list.
+///
+/// Refusing them costs real programs. Commercial tapes sprinkle them through
+/// their loaders, which is cheap protection against an emulator that decodes
+/// only the datasheet: `les-passagers-1a_to7.k7` enters its loader on a `$01`
+/// and used to trap on the first instruction it ran.
+///
+/// The other undocumented opcodes stay illegal, and they are a separate
+/// question each: `$x2` is `NEG` or `COM` depending on the carry, `$xB` is
+/// `DEC` with a carry rule of its own, `$4E`/`$5E` clear an accumulator
+/// without touching carry, `$87`/`$8F`/`$C7`/`$CF` are half-working stores
+/// whose flags depend on *the previous instruction*, and `$14`/`$15`/`$CD`
+/// halt the processor until reset. None of those is an alias.
+///
+/// The table is data, like the rest of this module: the tests walk it rather
+/// than repeating it, so an alias added here without an arm in the
+/// dispatcher fails the same way a documented opcode would.
+pub const ALIASES: [(u8, u8); 11] = [
+    // NEG: bit 0 of the opcode is not decoded.
+    (0x01, 0x00),
+    (0x41, 0x40),
+    (0x51, 0x50),
+    (0x61, 0x60),
+    (0x71, 0x70),
+    // LSR: the same.
+    (0x05, 0x04),
+    (0x45, 0x44),
+    (0x55, 0x54),
+    (0x65, 0x64),
+    (0x75, 0x74),
+    // And the second NOP.
+    (0x1B, 0x12),
+];
+
 /// The page 1 opcode table — opcodes with no prefix.
 pub static OPCODES: [OpInfo; 256] = build_page1();
 
@@ -756,13 +803,31 @@ const fn build_page1() -> [OpInfo; 256] {
     // the map is uniform: the low nibble picks the operation and the high
     // nibble the form -- $0x direct, $4x on A, $5x on B, $6x indexed,
     // $7x extended -- so every row below is one operation read downwards.
-    // $xE is JMP, and $x1, $x2, $x5 and $xB are undocumented.
+    // $xE is JMP. Of the four undocumented low nibbles, $x1 and $x5 are
+    // aliases and appear below; $x2 and $xB are their own instructions and
+    // do not.
     // NEG
     t[0x00] = OpInfo::new(Neg, Direct, 6);
     t[0x40] = OpInfo::new(Nega, Inherent, 2);
     t[0x50] = OpInfo::new(Negb, Inherent, 2);
     t[0x60] = OpInfo::new(Neg, Indexed, 6);
     t[0x70] = OpInfo::new(Neg, Extended, 7);
+
+    // NEG again, and LSR again: the silicon does not decode bit 0 of either
+    // opcode, so $x1 *is* $x0 and $x5 *is* $x4, cycle counts included. The
+    // whole argument, and the list, is at `ALIASES`.
+    t[0x01] = OpInfo::new(Neg, Direct, 6);
+    t[0x41] = OpInfo::new(Nega, Inherent, 2);
+    t[0x51] = OpInfo::new(Negb, Inherent, 2);
+    t[0x61] = OpInfo::new(Neg, Indexed, 6);
+    t[0x71] = OpInfo::new(Neg, Extended, 7);
+    t[0x05] = OpInfo::new(Lsr, Direct, 6);
+    t[0x45] = OpInfo::new(Lsra, Inherent, 2);
+    t[0x55] = OpInfo::new(Lsrb, Inherent, 2);
+    t[0x65] = OpInfo::new(Lsr, Indexed, 6);
+    t[0x75] = OpInfo::new(Lsr, Extended, 7);
+    // The second NOP, which is the same NOP.
+    t[0x1B] = OpInfo::new(Nop, Inherent, 2);
 
     // COM
     t[0x03] = OpInfo::new(Com, Direct, 6);
@@ -1007,16 +1072,50 @@ mod tests {
 
     #[test]
     fn unimplemented_opcodes_are_illegal() {
-        // $01 and $CF belong to no instruction at all — one is an undocumented
-        // hole in the read-modify-write block, the other would be "STU
-        // immediate". $1B is the one this group left behind: an undocumented
-        // second NOP, which stays illegal like everything undocumented.
-        assert!(!OPCODES[0x01].is_implemented());
+        // $CF would be "STU immediate", which on real silicon writes the low
+        // byte of U over the low byte of its own operand and sets flags out
+        // of whatever ran before it. That is not an alias of anything, so it
+        // stays illegal; see `ALIASES` for the eleven that are.
         assert!(!OPCODES[0xCF].is_implemented());
         assert!(
-            !OPCODES[0x1B].is_implemented(),
-            "$1B is an undocumented NOP"
+            !OPCODES[0x02].is_implemented(),
+            "$02 is NEG or COM, by carry"
         );
+        assert!(!OPCODES[0x4E].is_implemented(), "$4E is CLRA sparing carry");
+    }
+
+    /// Every alias carries exactly the entry its twin carries: the same
+    /// mnemonic, the same addressing mode and the same cycle count. That is
+    /// what "exact alias" means, and it is why the disassembler needs no
+    /// second spelling for them.
+    #[test]
+    fn an_alias_has_the_entry_of_the_opcode_it_aliases() {
+        for (alias, documented) in ALIASES {
+            let (a, d) = (OPCODES[alias as usize], OPCODES[documented as usize]);
+            assert!(
+                d.is_implemented(),
+                "{documented:#04X} is the documented one"
+            );
+            assert_eq!(a.mnemonic, d.mnemonic, "{alias:#04X} vs {documented:#04X}");
+            assert_eq!(a.mode, d.mode, "{alias:#04X} vs {documented:#04X}");
+            assert_eq!(a.cycles, d.cycles, "{alias:#04X} vs {documented:#04X}");
+        }
+    }
+
+    /// The list is eleven distinct opcodes, none of them a documented one:
+    /// an alias pointing at an alias, or at itself, would make the test
+    /// above pass while proving nothing.
+    #[test]
+    fn the_aliases_are_distinct_and_none_of_them_is_a_documented_opcode() {
+        let mut seen = [false; 256];
+        for (alias, documented) in ALIASES {
+            assert!(!seen[alias as usize], "{alias:#04X} is listed twice");
+            seen[alias as usize] = true;
+            assert!(
+                ALIASES.iter().all(|&(a, _)| a != documented),
+                "{documented:#04X} is itself an alias"
+            );
+        }
     }
 
     #[test]
@@ -1079,9 +1178,12 @@ mod tests {
 
     #[test]
     fn the_holes_in_the_read_modify_write_block_stay_illegal() {
-        // $x1, $x2, $x5 and $xB are undocumented; $xE is JMP, which is a real
-        // instruction but not part of this block.
-        for low in [0x1u8, 0x2, 0x5, 0xB] {
+        // $x2 and $xB are undocumented instructions of their own — a NEG or a
+        // COM by the carry, and a DEC with a carry rule — and neither is
+        // implemented. $x1 and $x5 are the two that are, because they are
+        // aliases and not instructions; `ALIASES` says why. $xE is JMP, a
+        // real instruction but not part of this block.
+        for low in [0x2u8, 0xB] {
             for high in [0x00u8, 0x40, 0x50, 0x60, 0x70] {
                 let opcode = high | low;
                 assert!(
