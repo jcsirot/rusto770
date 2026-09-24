@@ -182,6 +182,17 @@ const RAW_FILLER_MINIMUM: usize = 5;
 /// whose structure is going to be recovered by a tenth guess.
 const RAW_RUNS_THAT_LOOK_FOR_BLOCKS: usize = 9;
 
+/// What reading a tape's bits back as bytes found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    /// Every byte framed correctly, in order.
+    pub bytes: Vec<u8>,
+    /// Start bits that turned out not to start a byte: the stop bit read low,
+    /// or the tape ran out before the byte ended. A tape recorded off a clean
+    /// signal has none.
+    pub framing_errors: usize,
+}
+
 /// The three block types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -671,6 +682,37 @@ fn filler_run(bytes: &[u8]) -> (usize, usize) {
     (end, bytes[..end].iter().filter(|&&b| b != FILLER).count())
 }
 
+/// The `.k7` a decoded byte stream holds: everything from the filler run in
+/// front of the first block onwards.
+///
+/// A recording starts before the file does — a leader, the motor coming up to
+/// speed, whatever the writer sent first — and none of that is part of the
+/// `.k7`. The first block is the first [`MARKER`] preceded by at least five
+/// filler bytes — `RAW_FILLER_MINIMUM`, which is what BASIC's reader waits
+/// for; the file starts at the first of those. `None` if no block is found.
+///
+/// It lives here rather than beside a decoder because what it knows is the
+/// format — the marker, the filler, and BASIC's five-byte minimum — and
+/// because two decoders now need it: `to7-tools`' `wav`, and the tape this
+/// emulator's own recording head writes.
+#[must_use]
+pub fn trimmed_to_first_block(bytes: &[u8]) -> Option<&[u8]> {
+    (RAW_FILLER_MINIMUM..bytes.len().saturating_sub(1))
+        .find(|&i| {
+            bytes[i..i + 2] == MARKER
+                && bytes[i - RAW_FILLER_MINIMUM..i]
+                    .iter()
+                    .all(|&b| b == FILLER)
+        })
+        .map(|i| {
+            let first = bytes[..i]
+                .iter()
+                .rposition(|&b| b != FILLER)
+                .map_or(0, |p| p + 1);
+            &bytes[first..]
+        })
+}
+
 /// Reads a `.k7` image.
 ///
 /// Blocks where there are blocks and [`Raw`] runs where there are not, in
@@ -779,6 +821,70 @@ pub fn parse(bytes: &[u8]) -> Result<K7, K7Error> {
 pub fn load(path: &std::path::Path) -> Result<K7, Box<dyn std::error::Error>> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     parse(&bytes).map_err(|e| format!("{}: {e}", path.display()).into())
+}
+
+/// Writes a `.k7` image to disk.
+///
+/// The mirror of [`load`], and it adds the same one thing: the path is in the
+/// message. Nothing here is checked — the bytes are the caller's, and a tape
+/// a machine recorded is entitled to carry a run that is not a block.
+///
+/// # Errors
+///
+/// If the file cannot be written.
+pub fn save(path: &std::path::Path, bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()).into())
+}
+
+/// The bytes a tape carries: every framed byte in order, the synchronisation
+/// runs left out.
+///
+/// The inverse of [`Tape::push_byte`]. A 0 bit starts a byte, the eight after
+/// it are its bits with the low one first, and the ninth must be a 1 — the
+/// first stop bit. Where it is not, or where the tape runs out first, nothing
+/// was framed there: the start bit is counted as a framing error and the
+/// search resumes at the bit after it, which is what `to7-tools`' `wav`
+/// decoder does with the same situation.
+///
+/// Only the first stop bit is required, though a writer sends two: the second
+/// is the one a recording that stops at the end of a file can be missing, and
+/// a byte is already unambiguous without it.
+#[must_use]
+pub fn tape_bytes(tape: &Tape) -> Recorded {
+    let mut recorded = Recorded {
+        bytes: Vec::new(),
+        framing_errors: 0,
+    };
+    let mut at = 0;
+    while at < tape.bits() {
+        // A 1 bit is a leader, a stop bit, or the gap between two bytes:
+        // there is no byte to be had until a start bit comes along.
+        if tape.bit(at) != Some(false) {
+            at += 1;
+        } else if let Some(byte) = byte_at(tape, at) {
+            recorded.bytes.push(byte);
+            at += to7_core::cassette::BITS_PER_BYTE;
+        } else {
+            recorded.framing_errors += 1;
+            at += 1;
+        }
+    }
+    recorded
+}
+
+/// The byte whose start bit is at `at`, or `None` if nothing is framed there.
+fn byte_at(tape: &Tape, at: usize) -> Option<u8> {
+    let mut byte = 0u8;
+    for bit in 0..8 {
+        if tape.bit(at + 1 + bit)? {
+            byte |= 1 << bit;
+        }
+    }
+    // The first stop bit, and only it, though a writer sends two: the last
+    // burst of a recording is never closed by an edge, so the very last bit
+    // is the one an otherwise sound tape can be missing. `wav`'s decoder
+    // tests one for the same reason.
+    tape.bit(at + 9)?.then_some(byte)
 }
 
 #[cfg(test)]
@@ -896,34 +1002,12 @@ mod tests {
         assert_eq!(k7.files()[0].damaged, [damaged[0].offset]);
 
         // On the tape the block carries the file's checksum byte, unchanged.
-        let bytes = tape_bytes(&k7.tape());
+        let bytes = tape_bytes(&k7.tape()).bytes;
         let block = damaged[0].bytes();
         assert!(
             bytes.windows(block.len()).any(|w| w == block.as_slice()),
             "the damaged block goes on the tape as the file has it"
         );
-    }
-
-    /// The bytes a tape carries, read back bit by bit: every framed byte in
-    /// order, the synchronisation runs left out.
-    fn tape_bytes(tape: &to7_core::Tape) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        let mut i = 0;
-        while i < tape.bits() {
-            if tape.bit(i) == Some(false) {
-                let mut byte = 0u8;
-                for bit in 0..8 {
-                    if tape.bit(i + 1 + bit) == Some(true) {
-                        byte |= 1 << bit;
-                    }
-                }
-                bytes.push(byte);
-                i += to7_core::cassette::BITS_PER_BYTE;
-            } else {
-                i += 1;
-            }
-        }
-        bytes
     }
 
     /// Bytes before the leader are skipped and counted; a filler byte with a
@@ -1136,7 +1220,7 @@ mod tests {
 
         let k7 = parse(&file).expect("well-formed up to the raw run");
         let tape = k7.tape();
-        let bytes = tape_bytes(&tape);
+        let bytes = tape_bytes(&tape).bytes;
         assert!(
             bytes
                 .windows(protected.len())
@@ -1213,5 +1297,20 @@ mod tests {
 
         // The tape opens with the start block's synchronisation run.
         assert!((0..SYNC_BITS).all(|i| tape.bit(i) == Some(true)));
+    }
+
+    /// A recording starts before the file does: what precedes the filler run
+    /// in front of the first block is not part of the `.k7`.
+    #[test]
+    fn the_file_starts_at_the_filler_before_the_first_block() {
+        let file = program("HELLO", &[0x10, 0x20]);
+        let mut stream = vec![0x12, 0x34, 0xFF, 0x56];
+        stream.extend(&file);
+        assert_eq!(trimmed_to_first_block(&stream), Some(file.as_slice()));
+        assert_eq!(
+            trimmed_to_first_block(&[0xFF; 20]),
+            None,
+            "filler alone is not a block"
+        );
     }
 }

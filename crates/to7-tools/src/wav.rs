@@ -272,29 +272,6 @@ fn decode_at(samples: &[i32], rate: u32, offset: u64) -> Decoded {
     }
 }
 
-/// The `.k7` a decoded byte stream holds: everything from the filler run in
-/// front of the first block onwards.
-///
-/// A recording starts before the first block — a leader, the motor coming up
-/// to speed, whatever the writer sent first — and none of that is part of the
-/// file. The first block is the first `$01 $3C` preceded by at least five
-/// `$FF` bytes, which is exactly what BASIC's reader waits for; the file
-/// starts at the first of those `$FF`s. `None` if no block is found.
-#[must_use]
-pub fn k7_bytes(bytes: &[u8]) -> Option<&[u8]> {
-    let marker = to7_files::k7::MARKER;
-    let filler = to7_files::k7::FILLER;
-    (5..bytes.len().saturating_sub(1))
-        .find(|&i| bytes[i..i + 2] == marker && bytes[i - 5..i].iter().all(|&b| b == filler))
-        .map(|i| {
-            let first = bytes[..i]
-                .iter()
-                .rposition(|&b| b != filler)
-                .map_or(0, |p| p + 1);
-            &bytes[first..]
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,16 +440,6 @@ mod tests {
         assert_eq!(decode(&read_back, rate).bytes, written);
     }
 
-    /// What comes before the first block is not part of the file.
-    #[test]
-    fn the_file_starts_at_the_filler_before_the_first_block() {
-        let file = image();
-        let mut stream = vec![0x12, 0x34, 0xFF, 0x56];
-        stream.extend(&file);
-        assert_eq!(k7_bytes(&stream), Some(file.as_slice()));
-        assert_eq!(k7_bytes(&[0xFF; 20]), None, "filler alone is not a block");
-    }
-
     /// And the whole chain: a recording in, a `.k7` out that the parser
     /// accepts, with the program's name in it.
     #[test]
@@ -481,7 +448,7 @@ mod tests {
         let mut noisy = vec![0x00, 0x42];
         noisy.extend(&written);
         let decoded = decode(&recording(&noisy, 44_100, 300, false), 44_100);
-        let file = k7_bytes(&decoded.bytes).expect("a block is in there");
+        let file = k7::trimmed_to_first_block(&decoded.bytes).expect("a block is in there");
         let parsed = k7::parse(file).expect("a legal image");
         assert_eq!(parsed.programs()[0].name, "HELLO");
         assert_eq!(parsed.blocks.len(), 4);
