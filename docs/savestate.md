@@ -42,7 +42,7 @@ machine has never heard of a `.k7` block.
 | keyboard | the eight matrix rows | a key held when the state was saved is held when it loads |
 | light pen | where it is aimed, contact, armed, the last pulse step, the frame's schedule | |
 | latches | the cartridge bank latch and the RAM bank | |
-| cassette | the tape's bits, the head position, the motor | a state saved mid-`LOAD` resumes mid-`LOAD` |
+| cassette | the tape's bits, the head position, the motor, a recording in progress | a state saved mid-`LOAD` resumes mid-`LOAD`, and mid-`SAVE` mid-`SAVE` |
 | fingerprint | hashes of the monitor ROM, the MC6846 ROM and the cartridge, if any | see [Identity](#identity) |
 | tape label | the name the frontend was showing for the tape, if any | frontend information, outside the snapshot |
 
@@ -64,7 +64,7 @@ All multi-byte header fields are **little-endian**. The extension is `.sav`.
 | offset | size | field | value |
 |---|---|---|---|
 | 0 | 8 | magic | `TO770SAV` — `54 4F 37 37 30 53 41 56` |
-| 8 | 2 | version | `1` — `01 00` |
+| 8 | 2 | version | `2` — `02 00` |
 | 10 | 8 | payload length | bytes after the header |
 | 18 | 8 | checksum | 64-bit FNV-1a of the payload |
 | 26 | *length* | payload | see [Payload](#payload) |
@@ -75,19 +75,19 @@ The first 48 bytes of a real one — BASIC 1.0 in the slot, saved part-way
 through `LOAD"ESSAI"`, 132 394 bytes in all:
 
 ```
-00000000  54 4f 37 37 30 53 41 56  01 00 10 05 02 00 00 00  |TO770SAV........|
-00000010  00 00 32 a4 16 92 76 97  a1 14 01 09 45 53 53 41  |..2...v.....ESSA|
-00000020  49 2e 42 41 53 f1 e1 a6  a9 82 96 c8 bc ce 01 f1  |I.BAS...........|
+00000000  54 4f 37 37 30 53 41 56  02 00 99 00 02 00 00 00  |TO770SAV........|
+00000010  00 00 20 c6 9e b1 0b ab  47 59 01 09 45 53 53 41  |.. .....GY..ESSA|
+00000020  49 2e 42 41 53 a5 c6 ed  f1 bc 90 83 9d b9 01 a5  |I.BAS...........|
 ```
 
 | bytes | what |
 |---|---|
 | `54 4f … 56` | the magic |
-| `01 00` | version 1 |
-| `10 05 02 00 00 00 00 00` | the payload is `0x20510` = 132 368 bytes, which is the file less its 26-byte header |
-| `32 a4 … a1 14` | the payload's checksum |
+| `02 00` | version 2 |
+| `99 00 02 00 00 00 00 00` | the payload is `0x20099` = 131 225 bytes, which is the file less its 26-byte header |
+| `20 c6 … 47 59` | the payload's checksum |
 | `01 09 45 … 53` | the tape label: present, 9 bytes, `ESSAI.BAS` |
-| `f1 e1 … ce 01` | the snapshot begins: the monitor ROM's fingerprint, a `u64` taking ten varint bytes |
+| `a5 c6 … b9 01` | the snapshot begins: the monitor ROM's fingerprint, a `u64` taking ten varint bytes |
 
 **The checksum** is FNV-1a over the payload bytes: offset basis
 `0xCBF29CE484222325`, prime `0x100000001B3`, each byte XORed in and then
@@ -104,8 +104,8 @@ refusal it earns. Nothing a file contains can make the reader panic.
 |---|---|---|
 | the file is empty, or does not start with the magic | `NotASaveState` | some other file — a `.k7`, a PNG, another program's `.sav` |
 | it ends inside the magic or the version | `Truncated` | |
-| the version is above `1` | `FutureVersion` | written by a newer rusto770; nothing after the version is read, so a future layout is recognised as one |
-| the version is not `1` | `UnknownVersion` | a format this version never had or no longer reads |
+| the version is above `2` | `FutureVersion` | written by a newer rusto770; nothing after the version is read, so a future layout is recognised as one |
+| the version is not `2` | `UnknownVersion` | a format this version never had or no longer reads |
 | it ends inside the header, or the payload is shorter than its length | `Truncated` | |
 | the payload is longer than its length | `TrailingBytes` | |
 | the checksum does not match | `Corrupted` | damaged after it was written |
@@ -253,6 +253,7 @@ A `Point` is `x: u16` then `y: u16`, a pixel of the 320 x 200 picture.
 | tape | `Tape` |
 | position | `u64` — the head, in 1/63 000 000 s from the tape's start |
 | motor | `bool` |
+| record | `Option<Recorder>` — none unless a recording head is down |
 
 A `Tape` is packed eight bits to a byte:
 
@@ -265,6 +266,16 @@ The tape is the bit stream the head passes over — eleven bits for each byte of
 the program, and the synchronisation runs between blocks — not the `.k7` it
 was built from. See [The cassette](cassette.md) for what those bits are and
 what the position's unit is.
+
+A `Recorder` is a recording in progress, as `to7-core` decodes it off the
+MC6846's `CTO` pin:
+
+| field | type |
+|---|---|
+| cursor | `u64` — the bit the next decoded bit goes to |
+| level | `bool` — what `CTO` was at the last look |
+| held | `Option<u64>` — how long it has held that level |
+| burst | `Option<Burst>` — `bit: bool`, then `units: u64` |
 
 ## Identity
 
