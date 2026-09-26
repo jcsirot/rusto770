@@ -921,7 +921,11 @@ impl Emulator {
         // tested there; `Bar::refresh` only obeys it.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(bar) = self.menu.as_mut() {
-            bar.refresh(transport::items(self.deck.is_loaded(), motor));
+            bar.refresh(transport::items(
+                self.deck.is_loaded(),
+                motor,
+                self.deck.is_recording(),
+            ));
             bar.refresh_slots(self.occupied);
         }
     }
@@ -1011,6 +1015,7 @@ impl Emulator {
     /// rewinding the tape**, which a real reset would not do. Same reason:
     /// this is the program starting over, not a button being modelled.
     fn reset(&mut self) {
+        self.deck.take_back(self.system.bus());
         self.system = System::new(build(&self.roms, self.cartridge.as_ref(), &self.deck));
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.

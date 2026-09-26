@@ -380,6 +380,13 @@ impl Machine {
         }
     }
 
+    /// Winds the tape in the reader back to its start, if there is one.
+    pub fn rewind_cassette(&mut self) {
+        if let Some(cassette) = &mut self.cassette {
+            cassette.rewind();
+        }
+    }
+
     /// Takes the tape back out. The pin then reads 0, an empty reader.
     pub fn eject_cassette(&mut self) {
         self.cassette = None;

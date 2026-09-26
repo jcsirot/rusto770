@@ -78,49 +78,61 @@ pub fn title(name: Option<&str>, progress: Option<u8>) -> String {
     title
 }
 
-/// Which entries of the `Cassette` menu are usable.
+/// Which entries of the `Cassette` menu are usable, and what the two check
+/// marks show.
 ///
 /// A plain value rather than anything `muda` knows about, so the rule can be
 /// checked without a menu — or a window, or a display.
 ///
-/// Four booleans, which `clippy::struct_excessive_bools` dislikes on principle
-/// and which are right here: they are four independent menu entries, not a
-/// configuration record, and collapsing them into an enum would mean inventing
-/// states the menu does not have.
+/// Six of the fields are menu entries and the seventh, `recording`, is state:
+/// the deck ticks `Record` or `Play`, never both. It travels with the rest so
+/// that the window system is only told when something has actually changed.
+///
+/// `clippy::struct_excessive_bools` dislikes this on principle and is wrong
+/// here: these are independent menu entries, not a configuration record, and
+/// folding them into an enum would mean inventing states the menu does not
+/// have. That five of them currently carry the same expression is a fact
+/// about a tape deck — nothing opens while it turns — and not a redundancy.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Items {
     /// Choosing a `.k7` to put in.
     pub insert: bool,
+    /// Putting a fresh blank tape in, to record on.
+    pub blank: bool,
     /// Taking out what is in there.
     pub eject: bool,
-    /// Playing, which is the only thing this deck does.
+    /// Playing.
     pub play: bool,
-    /// Recording, which it does not do yet.
+    /// Putting the recording head down, or lifting it.
     pub record: bool,
+    /// Winding back to the start.
+    pub rewind: bool,
+    /// Whether the head is down: which of the two boxes is ticked.
+    pub recording: bool,
 }
 
-/// What [`Items`] should be, given what is in the deck and what the motor is
-/// doing.
+/// What [`Items`] should be, given what is in the deck, what the motor is
+/// doing, and whether the head is down.
 ///
-/// **Nothing is swapped while the motor turns.** Neither the machine nor
+/// **Nothing is touched while the motor turns.** Neither the machine nor
 /// `to7-core` would mind — [`Machine::insert_cassette`] says outright that it
 /// can be called at any time — but a tape pulled out mid-`LOAD` gives BASIC a
 /// reader that goes quiet in the middle of a block, and the error it then
 /// reports is about the tape rather than about the person who pulled it. The
-/// door of a running deck does not open; this is that.
-///
-/// `record` is always false until a `SAVE`/`CSAVE` milestone gives it
-/// something to do. It is in the menu, greyed, with a label that says why,
-/// rather than absent: an entry that explains itself is the whole of what is
-/// wanted here.
+/// door of a running deck does not open; this is that. It covers `Record` too:
+/// lifting the head mid-`SAVE` would cut the file short.
 #[must_use]
-pub const fn items(loaded: bool, motor: bool) -> Items {
+pub const fn items(loaded: bool, motor: bool, recording: bool) -> Items {
+    let idle = !motor;
     Items {
-        insert: !motor,
-        eject: loaded && !motor,
-        play: loaded && !motor,
-        record: false,
+        insert: idle,
+        blank: idle,
+        eject: loaded && idle,
+        play: loaded && idle,
+        record: loaded && idle,
+        rewind: loaded && idle,
+        recording,
     }
 }
 
@@ -139,9 +151,11 @@ pub const fn items(loaded: bool, motor: bool) -> Items {
 #[derive(Debug, Clone, Default)]
 pub struct Deck {
     tape: Option<Tape>,
-    /// Derived once at insertion. [`K7::programs`] walks the blocks and
-    /// allocates, and the title is rebuilt every frame.
     label: Option<String>,
+    /// Whether the recording head is down. Held here and not read off the
+    /// machine because a reset builds a new machine: REC is a button on the
+    /// deck, and a reset of the computer does not pop it.
+    recording: bool,
 }
 
 impl Deck {
@@ -152,6 +166,9 @@ impl Deck {
         Self {
             tape: tape.map(K7::tape),
             label,
+            // A tape put in at start-up is one to listen to: nothing is armed
+            // without the gesture that arms it.
+            recording: false,
         }
     }
 
@@ -159,6 +176,7 @@ impl Deck {
     pub fn insert(&mut self, tape: &K7) {
         self.label = Self::name_of(tape);
         self.tape = Some(tape.tape());
+        self.recording = false;
     }
 
     /// Takes on the tape a loaded save state put in the machine's reader, and
@@ -177,6 +195,7 @@ impl Deck {
     pub fn eject(&mut self) {
         self.tape = None;
         self.label = None;
+        self.recording = false;
     }
 
     /// Whether there is a tape in the reader.
@@ -206,15 +225,49 @@ impl Deck {
         }
     }
 
-    /// Makes `machine` agree with this deck.
-    ///
-    /// The one call both paths go through — building the machine at start-up
-    /// or at a reset, and swapping a tape while it runs. The tape goes in
-    /// rewound, and everything after that is the machine's.
     pub fn fit(&self, machine: &mut Machine) {
         match &self.tape {
             Some(tape) => machine.insert_cassette(tape.clone()),
             None => machine.eject_cassette(),
+        }
+        // After the tape, never before: an empty reader has no head to put
+        // down.
+        machine.set_cassette_recording(self.recording);
+    }
+
+    /// Puts a fresh blank tape in, to record on.
+    ///
+    /// The tape a `SAVE` needs when there is nothing to load first, and the
+    /// one thing a file dialog cannot offer. It has no name: nothing is on it.
+    pub fn blank(&mut self) {
+        self.label = None;
+        self.tape = Some(Tape::new());
+        self.recording = false;
+    }
+
+    /// Puts the recording head down, or lifts it.
+    pub const fn set_recording(&mut self, on: bool) {
+        self.recording = on;
+    }
+
+    /// Whether the recording head is down.
+    #[must_use]
+    pub const fn is_recording(&self) -> bool {
+        self.recording
+    }
+
+    /// Takes back the tape as the machine now has it.
+    ///
+    /// The machine's tape is the one that grew: a `SAVE` writes on it, not on
+    /// this copy. Without this, the next reset would build a machine from the
+    /// host's stale tape and the recording would be gone — the very bug this
+    /// type exists to prevent, arriving through a door it did not have before.
+    ///
+    /// The name is left alone: what a recorded tape should be called is a
+    /// question for whoever can parse it, and this type cannot.
+    pub fn take_back(&mut self, machine: &Machine) {
+        if let Some(cassette) = machine.cassette() {
+            self.tape = Some(cassette.tape().clone());
         }
     }
 }
@@ -305,38 +358,57 @@ mod tests {
 
     #[test]
     fn an_empty_deck_can_only_be_filled() {
-        let state = items(false, false);
+        let state = items(false, false, false);
         assert!(state.insert);
+        assert!(state.blank, "a blank tape needs no tape to be there first");
         assert!(!state.eject, "there is nothing to take out");
         assert!(!state.play, "there is nothing to play");
-        assert!(!state.record);
+        assert!(!state.record, "there is nothing to record on");
+        assert!(!state.rewind, "there is nothing to wind back");
     }
 
     #[test]
-    fn a_loaded_stopped_deck_can_be_emptied_and_played() {
-        let state = items(true, false);
+    fn everything_is_offered_to_a_loaded_deck_that_is_not_turning() {
+        let state = items(true, false, false);
         assert!(state.insert);
+        assert!(state.blank);
         assert!(state.eject);
         assert!(state.play);
-        assert!(!state.record, "recording waits for a SAVE milestone");
+        assert!(state.record);
+        assert!(state.rewind);
     }
 
+    /// The door of a running deck does not open, and that now covers `Record`:
+    /// lifting the head mid-`SAVE` would cut the file short.
     #[test]
     fn a_turning_deck_does_not_open() {
         for loaded in [false, true] {
-            let state = items(loaded, true);
-            assert!(!state.insert, "loaded = {loaded}");
-            assert!(!state.eject, "loaded = {loaded}");
-            assert!(!state.play, "loaded = {loaded}");
-            assert!(!state.record, "loaded = {loaded}");
+            for recording in [false, true] {
+                let state = items(loaded, true, recording);
+                let at = format!("loaded = {loaded}, recording = {recording}");
+                assert!(!state.insert, "{at}");
+                assert!(!state.blank, "{at}");
+                assert!(!state.eject, "{at}");
+                assert!(!state.play, "{at}");
+                assert!(!state.record, "{at}");
+                assert!(!state.rewind, "{at}");
+            }
         }
     }
 
+    /// `recording` is state and not an entry: it says which of the two boxes
+    /// is ticked, whatever the entries around it are usable.
     #[test]
-    fn recording_is_never_offered() {
+    fn the_ticked_box_follows_the_head_and_nothing_else() {
         for loaded in [false, true] {
             for motor in [false, true] {
-                assert!(!items(loaded, motor).record);
+                for recording in [false, true] {
+                    assert_eq!(
+                        items(loaded, motor, recording).recording,
+                        recording,
+                        "loaded = {loaded}, motor = {motor}"
+                    );
+                }
             }
         }
     }
@@ -472,5 +544,97 @@ mod tests {
         let mut restarted = bare_machine();
         deck.fit(&mut restarted);
         assert!(in_the_reader(&restarted).is_none());
+    }
+
+    /// A blank tape is a tape, and it has nothing on it and no name.
+    #[test]
+    fn a_blank_tape_is_loaded_nameless_and_empty() {
+        let mut deck = Deck::new(Some(&tape_of(&["HELLO"])));
+        deck.blank();
+        assert!(deck.is_loaded());
+        assert_eq!(deck.label(), None, "nothing is on it to name it after");
+
+        let mut machine = bare_machine();
+        deck.fit(&mut machine);
+        assert!(
+            machine.cassette().expect("a tape").tape().is_empty(),
+            "a blank tape must reach the reader empty"
+        );
+    }
+
+    /// One does not change tapes holding the record button down, and putting a
+    /// tape one meant to keep into a deck that is still armed is how a
+    /// recording gets written over.
+    #[test]
+    fn changing_the_tape_lifts_the_recording_head() {
+        let mut deck = Deck::new(Some(&tape_of(&["FIRST"])));
+        for lift in [
+            Deck::eject,
+            |deck: &mut Deck| deck.insert(&tape_of(&["SECOND"])),
+            Deck::blank,
+        ] {
+            deck.set_recording(true);
+            lift(&mut deck);
+            assert!(!deck.is_recording());
+        }
+    }
+
+    /// The head is the deck's button, not the computer's: a reset of the
+    /// machine does not pop it.
+    #[test]
+    fn a_head_that_is_down_is_still_down_after_a_reset() {
+        let mut deck = Deck::new(Some(&tape_of(&["HELLO"])));
+        deck.set_recording(true);
+
+        let mut restarted = bare_machine();
+        deck.fit(&mut restarted);
+        assert!(
+            restarted
+                .cassette()
+                .is_some_and(to7_core::Cassette::is_recording),
+            "the reader came back with no head down"
+        );
+    }
+
+    /// The other half of the bug this type exists to prevent, arriving through
+    /// the door recording opened: the machine's tape is the one a `SAVE` grew,
+    /// and the deck has to take it back or the next reset puts its own stale
+    /// copy in.
+    ///
+    /// The machine's tape is set here rather than recorded: what makes the two
+    /// differ in a running emulator is the monitor writing to `CTO`, which is
+    /// `to7-core`'s business and is tested there. This half is the
+    /// bookkeeping.
+    #[test]
+    fn taking_the_tape_back_keeps_what_the_machine_has() {
+        let recorded = tape_of(&["RECORDED", "TWICE"]).tape();
+        let mut deck = Deck::new(Some(&tape_of(&["BEFORE"])));
+        let mut machine = bare_machine();
+        deck.fit(&mut machine);
+
+        // What a `SAVE` leaves behind: a tape in the machine that the host's
+        // copy knows nothing about.
+        machine.insert_cassette(recorded.clone());
+        deck.take_back(&machine);
+
+        let mut restarted = bare_machine();
+        deck.fit(&mut restarted);
+        assert_eq!(
+            restarted.cassette().expect("a tape").tape(),
+            &recorded,
+            "the reset put the host's stale tape back and lost the recording"
+        );
+    }
+
+    /// Nothing to take back from an empty reader, and in particular not an
+    /// empty tape: a deck whose tape was ejected from under it keeps what it
+    /// has rather than forgetting it.
+    #[test]
+    fn taking_back_from_an_empty_reader_changes_nothing() {
+        let mut deck = Deck::new(Some(&tape_of(&["HELLO"])));
+        let machine = bare_machine();
+        deck.take_back(&machine);
+        assert_eq!(deck.label(), Some("HELLO.BAS"));
+        assert!(deck.is_loaded());
     }
 }

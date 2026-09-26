@@ -494,6 +494,24 @@ impl Cassette {
         }
     }
 
+    /// Winds the tape back to its start.
+    ///
+    /// The deck's own button, and the only way to hear again what a `SAVE`
+    /// has just written: after one, the head is past the end of what it
+    /// wrote.
+    ///
+    /// A recording head that is down stays down, and starts again from the
+    /// beginning. The burst under it is written out first, so nothing already
+    /// recorded is lost — and its cursor follows the head, because a cursor
+    /// *is* where the head is about to write.
+    pub fn rewind(&mut self) {
+        self.position = 0;
+        if self.is_recording() {
+            self.set_recording(false);
+            self.set_recording(true);
+        }
+    }
+
     /// What the reader's comparator is driving onto the pin.
     ///
     /// With the motor off it is 1 whatever is on the tape, which is what
@@ -877,6 +895,15 @@ mod tests {
         assert_eq!(bits, [true, false, true, true, false]);
     }
 
+    /// Records `source` onto the cassette's `CTO` input, a cycle at a time.
+    fn record(cassette: &mut Cassette, source: &Tape) {
+        let mut position = 0;
+        while position < source.bits() as u64 * UNITS_PER_BIT {
+            cassette.advance(1, wave_at(source, position));
+            position += UNITS_PER_CYCLE;
+        }
+    }
+
     /// A tape played onto `CTO` a cycle at a time records back as itself.
     ///
     /// Nothing of the machine is involved: this is the encoder against the
@@ -893,11 +920,7 @@ mod tests {
         let mut cassette = Cassette::new(Tape::new());
         cassette.set_motor(true);
         cassette.set_recording(true);
-        let mut position = 0;
-        while position < source.bits() as u64 * UNITS_PER_BIT {
-            cassette.advance(1, wave_at(&source, position));
-            position += UNITS_PER_CYCLE;
-        }
+        record(&mut cassette, &source);
         cassette.set_recording(false);
 
         let recorded = cassette.tape();
@@ -909,5 +932,29 @@ mod tests {
         for index in 0..source.bits() {
             assert_eq!(recorded.bit(index), source.bit(index), "bit {index}");
         }
+    }
+
+    /// Rewinding puts the head back and takes the recording cursor with it:
+    /// what is written next lands at the start of the tape, over what was
+    /// there.
+    #[test]
+    fn rewinding_takes_the_recording_cursor_back_with_the_head() {
+        let mut source = Tape::new();
+        source.push_bytes(&[0x5A]);
+
+        let mut cassette = Cassette::new(Tape::new());
+        cassette.set_motor(true);
+        cassette.set_recording(true);
+        record(&mut cassette, &source);
+        cassette.rewind();
+        assert_eq!(cassette.position_cycles(), 0, "the head is at the start");
+
+        record(&mut cassette, &source);
+        cassette.set_recording(false);
+        assert_eq!(
+            cassette.tape().bits(),
+            source.bits(),
+            "the second pass wrote over the first rather than after it"
+        );
     }
 }
