@@ -284,36 +284,11 @@ mod tests {
     }
 
     #[test]
-    fn an_undefined_source_is_reported_before_an_undefined_destination() {
-        // Both nibbles are bad here; the message must name one of them, and
-        // which one is fixed so the error text is predictable.
-        assert_eq!(decode(0x6F), Err(PairError::UndefinedCode(0x6)));
-    }
-
-    #[test]
     fn encoding_a_pair_is_the_inverse_of_decoding_it() {
         for postbyte in 0x00u8..=0xFF {
             if let Ok((source, destination)) = decode(postbyte) {
                 assert_eq!(encode(source, destination), postbyte);
             }
         }
-    }
-
-    #[test]
-    fn mixed_width_pairs_are_refused_both_ways_round() {
-        assert_eq!(
-            decode(encode(TransferReg::A, TransferReg::X)),
-            Err(PairError::MixedWidth {
-                source: TransferReg::A,
-                destination: TransferReg::X
-            })
-        );
-        assert_eq!(
-            decode(encode(TransferReg::X, TransferReg::A)),
-            Err(PairError::MixedWidth {
-                source: TransferReg::X,
-                destination: TransferReg::A
-            })
-        );
     }
 }

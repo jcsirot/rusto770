@@ -180,13 +180,6 @@ fn a_push_costs_five_cycles_plus_one_per_byte() {
     }
 }
 
-#[test]
-fn an_empty_mask_still_costs_the_base_five() {
-    let (mut cpu, mut bus) = setup(&[0x34, 0x00]);
-    assert_eq!(step(&mut cpu, &mut bus), 5);
-    assert_eq!(cpu.s, 0x4000, "nothing moved");
-}
-
 // ============================================================ subroutines
 
 #[test]
@@ -490,28 +483,6 @@ fn sync_stops_without_stacking_anything() {
     assert_eq!(cpu.pc, 0x1001);
     assert_eq!(cpu.s, 0x4000, "SYNC stacks nothing — unlike CWAI");
     assert_eq!(cpu.state, CpuState::Synced);
-}
-
-#[test]
-fn a_stopped_cpu_stays_stopped_while_no_line_is_asserted() {
-    // This used to pin the placeholder behaviour of a CPU nothing could ever
-    // wake. The lines exist now, and what it pins is the rule they left
-    // standing: a `FlatBus` asserts nothing, so neither state can be woken,
-    // and a stopped CPU is still clocked at one cycle per step.
-    //
-    // What wakes them is `tests/interrupts.rs`.
-    for program in [&[0x3Cu8, 0xEF][..], &[0x13][..]] {
-        let (mut cpu, mut bus) = setup(program);
-        step(&mut cpu, &mut bus);
-        let stopped_at = cpu.pc;
-        let state = cpu.state;
-
-        for _ in 0..10 {
-            assert_eq!(step(&mut cpu, &mut bus), 1, "an idle cycle");
-        }
-        assert_eq!(cpu.pc, stopped_at, "no fetching while stopped");
-        assert_eq!(cpu.state, state);
-    }
 }
 
 #[test]

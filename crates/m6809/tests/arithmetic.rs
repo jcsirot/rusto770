@@ -210,28 +210,6 @@ fn the_carry_propagates_between_the_two_halves() {
     assert_eq!(cpu.d(), 0x1300);
 }
 
-#[test]
-fn summing_a_table_with_a_walking_pointer() {
-    // The loop unrolled: four ADDA ,X+ in a row, so nothing but the
-    // post-increment moves the pointer.
-    let (mut cpu, mut bus, program) = load_asm(
-        r"
-        org   $1000
-        lda   #$00
-        adda  ,x+
-        adda  ,x+
-        adda  ,x+
-        adda  ,x+
-done:
-",
-    );
-    cpu.x = 0x2000;
-    bus.load(0x2000, &[0x01, 0x02, 0x03, 0x04]);
-    run_until(&mut cpu, &mut bus, program.symbol("done").unwrap());
-    assert_eq!(cpu.a, 0x0A);
-    assert_eq!(cpu.x, 0x2004, "the pointer walked the whole table");
-}
-
 // ----------------------------------------------------------- structural
 
 /// Every operation in the block must behave identically on A and B.

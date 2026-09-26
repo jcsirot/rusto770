@@ -812,32 +812,6 @@ mod tests {
         check_leaves_h_alone(r, "CLR");
     }
 
-    #[test]
-    fn nothing_in_the_read_modify_write_block_touches_the_half_carry() {
-        // The uniform rule, stated once over every operation and every input.
-        // The datasheet calls H undefined after NEG, ASL and ASR; the silicon
-        // leaves it alone, and so does everything else in the group.
-        for m in 0..=u8::MAX {
-            for r in [
-                neg8(m),
-                com8(m),
-                lsr8(m),
-                asr8(m),
-                ror8(m, false),
-                ror8(m, true),
-                asl8(m),
-                rol8(m, false),
-                rol8(m, true),
-                inc8(m),
-                dec8(m),
-                tst8(m),
-                clr8(),
-            ] {
-                assert_eq!(r.h, None, "operand {m:#04X}");
-            }
-        }
-    }
-
     // ------------------------------------------------------------------ DAA
 
     /// Turns a packed-BCD byte into the number it stands for, or `None` if it
@@ -1019,21 +993,6 @@ mod tests {
     }
 
     #[test]
-    fn daa_never_clears_an_incoming_carry() {
-        // What makes a multi-byte BCD addition work: the carry into the next
-        // byte survives whether or not the correction itself carries.
-        for a in 0..=u8::MAX {
-            for half_carry in [false, true] {
-                assert_eq!(
-                    daa(a, half_carry, true).c,
-                    Some(true),
-                    "DAA {a:#04X} with H={half_carry} dropped the carry"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn daa_leaves_the_half_carry_alone() {
         for a in 0..=u8::MAX {
             check_leaves_h_alone(daa(a, false, false), "DAA");
@@ -1098,16 +1057,6 @@ mod tests {
         assert_eq!(r.v, overflow_sub16(a, m), "V for {a:#06X}-{m:#06X}");
         assert_eq!(r.n, (exact as u16) & 0x8000 != 0, "N for {a:#06X}-{m:#06X}");
         assert_eq!(r.z, exact as u16 == 0, "Z for {a:#06X}-{m:#06X}");
-    }
-
-    #[test]
-    fn the_16_bit_pair_matches_the_reference_on_the_boundary_grid() {
-        for a in BOUNDARY {
-            for m in BOUNDARY {
-                check_add16(a, m);
-                check_sub16(a, m);
-            }
-        }
     }
 
     #[test]

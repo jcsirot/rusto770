@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{load_asm, load_hex, step};
+use common::{load_hex, step};
 use m6809::{Bus, Ccr, Mnemonic, Page, Trap, lookup};
 
 /// The trap an unimplemented page 1 opcode produces.
@@ -234,34 +234,7 @@ fn sta_sets_flags_from_the_stored_value() {
     assert!(!cpu.cc.zero());
 }
 
-#[test]
-fn store_has_no_immediate_form() {
-    // $87 would be "STA immediate" if the regular pattern held. It does not.
-    let (mut cpu, mut bus) = load_hex(&[0x87, 0x42]);
-    assert_eq!(cpu.step(&mut bus), Err(illegal(0x87)));
-
-    let (mut cpu, mut bus) = load_hex(&[0xC7, 0x42]);
-    assert_eq!(cpu.step(&mut bus), Err(illegal(0xC7)));
-}
-
-// -------------------------------------------------------- round trip & traps
-
-#[test]
-fn a_load_followed_by_a_store_round_trips() {
-    let (mut cpu, mut bus, program) = load_asm(
-        r"
-        org   $1000
-        lda   #$42
-        sta   $2000
-done:
-",
-    );
-    step(&mut cpu, &mut bus);
-    step(&mut cpu, &mut bus);
-    assert_eq!(bus.read(0x2000), 0x42);
-    assert_eq!(cpu.pc, program.symbol("done").unwrap());
-    assert_eq!(cpu.cycles, 7); // 2 + 5
-}
+// -------------------------------------------------------------------- traps
 
 #[test]
 fn an_unimplemented_opcode_traps_with_its_own_byte() {

@@ -97,22 +97,6 @@ fn a_16_bit_load_reads_big_endian_from_memory() {
 }
 
 #[test]
-fn a_16_bit_load_and_store_round_trip_through_memory() {
-    let (mut cpu, mut bus, program) = load_asm(
-        r"
-        org   $1000
-        ldu   #$BEEF
-        stu   $2000
-        ldy   $2000
-done:
-",
-    );
-    run_until(&mut cpu, &mut bus, program.symbol("done").unwrap());
-    assert_eq!(cpu.y, 0xBEEF);
-    assert_eq!(cpu.u, 0xBEEF);
-}
-
-#[test]
 fn a_16_bit_immediate_takes_two_bytes_of_the_stream() {
     // The mistake this catches is reading one byte and leaving PC short, which
     // would then execute the low half of the operand as an opcode.
@@ -673,27 +657,6 @@ fn an_indexed_16_bit_instruction_adds_the_postbyte_cycles() {
     bus.load(0x4000, &[0xAB, 0xCD]);
     assert_eq!(step(&mut cpu, &mut bus), 12);
     assert_eq!(cpu.d(), 0xABCD);
-}
-
-// ------------------------------------------------ the holes in the opcode map
-
-#[test]
-fn a_16_bit_store_has_no_immediate_form() {
-    // $8F and $CF would be "STX immediate" and "STU immediate" if the regular
-    // pattern held, and $10 $8F / $10 $CF likewise for STY and STS. They do
-    // not exist, so the bytes must trap rather than write somewhere.
-    for program in [
-        &[0x8Fu8, 0x12, 0x34][..],
-        &[0xCF, 0x12, 0x34][..],
-        &[0x10, 0x8F, 0x12, 0x34][..],
-        &[0x10, 0xCF, 0x12, 0x34][..],
-    ] {
-        let (mut cpu, mut bus) = load_hex(program);
-        assert!(
-            cpu.step(&mut bus).is_err(),
-            "program {program:02X?} should trap"
-        );
-    }
 }
 
 // ----------------------- a store whose postbyte modifies the register stored

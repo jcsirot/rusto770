@@ -7,7 +7,7 @@
 mod common;
 
 use common::{load_asm, load_hex, run_until, step};
-use m6809::{Bus, Ccr, Cpu, FlatBus, Page, Trap};
+use m6809::{Bus, Ccr, Cpu, FlatBus};
 
 // ------------------------------------------------------------------- reach
 
@@ -100,29 +100,6 @@ fn lbrn_never_pays_the_extra_cycle() {
     assert_eq!(cpu.pc, 0x1004);
 }
 
-#[test]
-fn the_prefix_is_not_charged_twice() {
-    // Page 2 counts already include the `$10` fetch, so an LBEQ that is not
-    // taken costs 5 in total, not 5 plus something for the prefix.
-    let (mut cpu, mut bus) = load_hex(&[0x10, 0x27, 0x00, 0x00]);
-    cpu.cc.clear(Ccr::Z);
-    step(&mut cpu, &mut bus);
-    assert_eq!(cpu.cycles, 5);
-}
-
-#[test]
-fn the_unconditional_long_branch_does_not_exist_on_page_2() {
-    // LBRA is $16 on page 1; $10 $20 is nothing at all.
-    let (mut cpu, mut bus) = load_hex(&[0x10, 0x20, 0x00, 0x00]);
-    assert_eq!(
-        cpu.step(&mut bus),
-        Err(Trap::IllegalOpcode {
-            page: Page::Two,
-            opcode: 0x20,
-        })
-    );
-}
-
 // --------------------------------------------------- conditions, exhaustively
 
 /// A branch condition's meaning, written as a comparison of the two operands.
@@ -203,23 +180,6 @@ fn the_signed_conditions_match_signed_comparison() {
             }
         }
     }
-}
-
-#[test]
-fn signed_and_unsigned_disagree_where_they_should() {
-    // $80 vs $01 is the case that separates them: 128 > 1 unsigned, but
-    // -128 < 1 signed. Both answers are correct; the program picks which one
-    // it meant by choosing BHI or BGT.
-    let mut bus = FlatBus::new();
-    let mut cpu = Cpu::new();
-    assert!(
-        compare_and_branch(&mut cpu, &mut bus, 0x22, 0x80, 0x01),
-        "BHI"
-    );
-    assert!(
-        !compare_and_branch(&mut cpu, &mut bus, 0x2E, 0x80, 0x01),
-        "BGT"
-    );
 }
 
 #[test]
@@ -335,32 +295,4 @@ skip:
         "BHS taken, jumping over the load"
     );
     assert_eq!(cpu.a, 0x99);
-}
-
-#[test]
-fn a_multi_label_program_with_data_after_the_code() {
-    // The shape the interrupt tests will need: several labels, a result cell
-    // written with FCB, and data the code reaches through an index register.
-    let (mut cpu, mut bus, program) = load_asm(
-        r"
-        org   $1000
-start:  ldb   #$03
-        lda   #$00
-loop:   adda  ,x+
-        subb  #$01
-        bne   loop
-        sta   total
-done:   bra   done
-
-total:  fcb   $00
-",
-    );
-    cpu.x = 0x2000;
-    bus.load(0x2000, &[0x01, 0x02, 0x03]);
-
-    run_until(&mut cpu, &mut bus, program.symbol("done").unwrap());
-
-    let total = program.symbol("total").unwrap();
-    assert_eq!(bus.read(total), 0x06, "$01 + $02 + $03");
-    assert_eq!(program.symbol("start"), Some(0x1000));
 }

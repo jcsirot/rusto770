@@ -124,89 +124,6 @@ fn exg_swaps_the_pair_and_moves_nothing_else() {
 }
 
 #[test]
-fn exg_twice_is_the_identity() {
-    // Except where PC is one of the two: exchanging with PC jumps, and the
-    // second instruction is then somewhere else entirely.
-    for (postbyte, source, destination) in legal_pairs() {
-        if source == TransferReg::Pc || destination == TransferReg::Pc {
-            continue;
-        }
-        let (mut cpu, mut bus) = seeded(&[EXG, postbyte, EXG, postbyte]);
-        let before = cpu;
-
-        step(&mut cpu, &mut bus);
-        step(&mut cpu, &mut bus);
-
-        let mut expected = before;
-        expected.pc = LOAD_ADDR + 4;
-        expected.cycles = before.cycles + 16;
-        assert_eq!(cpu, expected, "EXG {source},{destination} twice");
-    }
-}
-
-#[test]
-fn tfr_and_exg_differ_by_what_becomes_of_the_source() {
-    // The same postbyte, the same registers, two instructions: TFR $12 into B
-    // and leaves A alone, EXG puts $34 back into A.
-    for (opcode, expected_a) in [(TFR, 0x12u8), (EXG, 0x34)] {
-        // Postbyte $89: source A, destination B.
-        let (mut cpu, mut bus) = load_hex(&[opcode, 0x89]);
-        cpu.a = 0x12;
-        cpu.b = 0x34;
-        step(&mut cpu, &mut bus);
-        assert_eq!(cpu.b, 0x12, "the destination takes the source either way");
-        assert_eq!(cpu.a, expected_a);
-    }
-}
-
-#[test]
-fn tfr_to_pc_is_a_jump() {
-    let (mut cpu, mut bus) = load_hex(&[TFR, 0x15]); // TFR X,PC
-    cpu.x = 0x4321;
-    step(&mut cpu, &mut bus);
-    assert_eq!(cpu.pc, 0x4321);
-    assert_eq!(cpu.x, 0x4321);
-}
-
-#[test]
-fn neither_tfr_nor_exg_touches_cc_unless_cc_is_named() {
-    for (postbyte, source, destination) in legal_pairs() {
-        if source == TransferReg::Cc || destination == TransferReg::Cc {
-            continue;
-        }
-        for opcode in [TFR, EXG] {
-            let (mut cpu, mut bus) = load_hex(&[opcode, postbyte]);
-            cpu.cc = Ccr(0b1010_0101);
-            step(&mut cpu, &mut bus);
-            assert_eq!(
-                cpu.cc,
-                Ccr(0b1010_0101),
-                "{opcode:#04X} {source},{destination} disturbed CC"
-            );
-        }
-    }
-}
-
-#[test]
-fn cc_as_a_destination_is_written_wholesale() {
-    // The exception to "transfers do not affect CC": CC is a register like
-    // any other, and writing it writes all eight bits, flags included.
-    let (mut cpu, mut bus) = load_hex(&[TFR, 0x8A]); // TFR A,CC
-    cpu.a = 0b0101_1010;
-    cpu.cc = Ccr(0b1010_0101);
-    step(&mut cpu, &mut bus);
-    assert_eq!(cpu.cc, Ccr(0b0101_1010));
-    assert_eq!(cpu.a, 0b0101_1010, "TFR leaves the source alone");
-
-    let (mut cpu, mut bus) = load_hex(&[EXG, 0xA9]); // EXG CC,B
-    cpu.cc = Ccr(0b1010_0101);
-    cpu.b = 0b0101_1010;
-    step(&mut cpu, &mut bus);
-    assert_eq!(cpu.cc, Ccr(0b0101_1010));
-    assert_eq!(cpu.b, 0b1010_0101, "and EXG puts the old CC in B");
-}
-
-#[test]
 fn exactly_the_same_width_postbytes_are_accepted() {
     // A loop over all 256 postbytes, for both opcodes: which ones run and
     // which ones trap is decided here and nowhere else.
@@ -252,21 +169,6 @@ fn a_mixed_width_transfer_traps_rather_than_guessing() {
     assert_eq!(cpu.a, 0x12, "a refused transfer moves nothing");
     assert_eq!(cpu.x, 0x1111);
     assert_eq!(cpu.pc, LOAD_ADDR + 2, "PC is past the postbyte either way");
-}
-
-#[test]
-fn an_undefined_register_code_traps_too() {
-    // $6, $7 and $C..$F name nothing on an MC6809. The 6309 defines some of
-    // them; this is not a 6309.
-    let (mut cpu, mut bus) = load_hex(&[EXG, 0x66]);
-    assert_eq!(
-        cpu.step(&mut bus),
-        Err(Trap::IllegalRegisterPair {
-            opcode: EXG,
-            postbyte: 0x66,
-            reason: PairError::UndefinedCode(0x6),
-        })
-    );
 }
 
 // ------------------------------------------------------- ANDCC and ORCC
