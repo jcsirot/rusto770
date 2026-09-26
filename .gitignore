@@ -20,6 +20,12 @@ prompts/
 # probe and capture scripts is the repository root.
 /cfg/
 
+# What the frontend writes beside itself when it is run from here: the
+# screenshots `Cmd`+`S` takes, and the cassettes `Cmd`+`K` records. The `.k7`
+# fixtures under `crates/` are committed, hence the leading slash.
+/to7-*.png
+/*.k7
+
 # The corpus pipeline's scratch: debugscripts, MAME traces, generated assembly.
 # The corpus JSON under /corpus is committed; nothing in here is.
 /work/
