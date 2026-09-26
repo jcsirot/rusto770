@@ -1029,11 +1029,12 @@ impl Emulator {
     /// reason, as the menu itself. So the name is the one the tape suggests
     /// and the path is printed, which is what a screenshot does too.
     ///
-    /// It takes `self` and does not use it, because the other half of the
-    /// platform split does: two shapes for one call site would be worse than
-    /// an argument that goes unread on one platform.
+    /// It takes `self` and does not use it, and it can never answer `None`,
+    /// because the other half of the platform split does both: two shapes for
+    /// one call site would be worse than an argument that goes unread and a
+    /// refusal that cannot happen on one platform.
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    #[allow(clippy::unused_self)]
+    #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
     fn choose_save_path(&mut self, suggested: &Path) -> Option<PathBuf> {
         Some(suggested.to_path_buf())
     }
