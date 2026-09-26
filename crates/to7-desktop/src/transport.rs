@@ -108,6 +108,8 @@ pub struct Items {
     pub record: bool,
     /// Winding back to the start.
     pub rewind: bool,
+    /// Writing what is on the tape out as a `.k7`.
+    pub save: bool,
     /// Whether the head is down: which of the two boxes is ticked.
     pub recording: bool,
 }
@@ -132,6 +134,7 @@ pub const fn items(loaded: bool, motor: bool, recording: bool) -> Items {
         play: loaded && idle,
         record: loaded && idle,
         rewind: loaded && idle,
+        save: loaded && idle,
         recording,
     }
 }
@@ -272,6 +275,35 @@ impl Deck {
     }
 }
 
+/// The `.k7` a tape holds, ready to be written to disk.
+///
+/// `None` when there is no block on it at all: a tape nobody has recorded on,
+/// or one holding a leader and nothing else. Saving that would write a file
+/// BASIC could never load, and doing it silently is worse than refusing.
+#[must_use]
+pub fn image_of(tape: &Tape) -> Option<Vec<u8>> {
+    let recorded = to7_files::k7::tape_bytes(tape);
+    to7_files::k7::trimmed_to_first_block(&recorded.bytes).map(<[u8]>::to_vec)
+}
+
+/// What to call the file a tape is written to, from the tape itself.
+///
+/// The name of the one program on it — `HI` for a tape holding `HI.BAS` — and
+/// `None` for a tape holding several or none. The same rule and the same
+/// reason as [`Deck::label`]: a tape with three programs has no single name,
+/// and offering the first one's would be a guess dressed up as a fact.
+///
+/// The extension is not carried over. What is saved is a `.k7`, whatever the
+/// program inside calls itself.
+#[must_use]
+pub fn name_of_image(image: &[u8]) -> Option<String> {
+    let k7 = to7_files::k7::parse(image).ok()?;
+    match k7.programs().as_slice() {
+        [only] => Some(only.name.clone()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,6 +397,7 @@ mod tests {
         assert!(!state.play, "there is nothing to play");
         assert!(!state.record, "there is nothing to record on");
         assert!(!state.rewind, "there is nothing to wind back");
+        assert!(!state.save, "there is nothing to write out");
     }
 
     #[test]
@@ -376,6 +409,7 @@ mod tests {
         assert!(state.play);
         assert!(state.record);
         assert!(state.rewind);
+        assert!(state.save);
     }
 
     /// The door of a running deck does not open, and that now covers `Record`:
@@ -392,6 +426,7 @@ mod tests {
                 assert!(!state.play, "{at}");
                 assert!(!state.record, "{at}");
                 assert!(!state.rewind, "{at}");
+                assert!(!state.save, "{at}");
             }
         }
     }
@@ -636,5 +671,61 @@ mod tests {
         deck.take_back(&machine);
         assert_eq!(deck.label(), Some("HELLO.BAS"));
         assert!(deck.is_loaded());
+    }
+
+    /// A tape nobody has recorded on has no file to write, and neither has
+    /// one carrying a leader and nothing else: both would be a `.k7` BASIC
+    /// could never load, and writing one silently is worse than refusing.
+    #[test]
+    fn a_tape_with_no_block_on_it_has_no_image_to_save() {
+        assert_eq!(image_of(&Tape::new()), None, "a blank tape");
+
+        let mut leader = Tape::new();
+        leader.push_sync(1000);
+        assert_eq!(image_of(&leader), None, "a leader and nothing after it");
+
+        let mut filler = Tape::new();
+        filler.push_sync(1000);
+        filler.push_bytes(&[to7_files::k7::FILLER; 20]);
+        assert_eq!(image_of(&filler), None, "filler alone is not a block");
+    }
+
+    /// The bits of a tape, read back as the file they carry: the blocks come
+    /// out, the leader does not, and what comes out is an image the parser
+    /// takes and finds the program in.
+    #[test]
+    fn the_image_of_a_tape_is_the_k7_it_carries() {
+        let written = tape_of(&["HELLO"]);
+        let image = image_of(&written.tape()).expect("a block is on there");
+
+        assert_eq!(
+            image[..2],
+            [to7_files::k7::FILLER; 2],
+            "the file starts at the filler in front of the first block"
+        );
+
+        let read = to7_files::k7::parse(&image).expect("a legal image comes back");
+        assert!(read.damaged().is_empty(), "a checksum does not match");
+        let programs = read.programs();
+        assert_eq!(programs.len(), 1);
+        assert_eq!(programs[0].name, "HELLO");
+        assert_eq!(
+            read.blocks.len(),
+            written.blocks.len(),
+            "a block was lost or invented on the way through the tape"
+        );
+    }
+
+    /// A tape with one program is named after it; one with several or none is
+    /// not named at all, the same rule `Deck::label` follows.
+    #[test]
+    fn a_saved_tape_is_named_after_the_one_program_on_it() {
+        let one = image_of(&tape_of(&["HELLO"]).tape()).expect("a block");
+        assert_eq!(name_of_image(&one).as_deref(), Some("HELLO"));
+
+        let several = image_of(&tape_of(&["ONE", "TWO"]).tape()).expect("a block");
+        assert_eq!(name_of_image(&several), None, "three names, no name");
+
+        assert_eq!(name_of_image(&[]), None, "nothing is not a tape");
     }
 }
