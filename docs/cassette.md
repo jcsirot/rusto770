@@ -3,9 +3,10 @@
 A technical reference for the TO7/70 cassette interface as this emulator
 implements it. It starts with what is on a tape — the `.k7` file format, and
 how a BASIC program and a binary program are laid out in it — and then follows
-a tape through the emulator: the parser, the signal, the lines it uses on the
-machine, and the routines in ROM that read it. The tools that read and write
-`.k7` files come last.
+a tape through the emulator in both directions: the parser and the signal for
+reading, the timer's output pin and the recording head for writing, the lines
+each uses on the machine, and the routines in ROM at either end. The tools
+that read and write `.k7` files come last.
 
 ## The `.k7` file format
 
@@ -511,6 +512,138 @@ therefore still at its first bit when a program first starts the motor.
 The machine samples `CA2` once per instruction, when it advances its
 peripherals: the motor is a level, not an event.
 
+### Rewinding
+
+Nothing on the machine winds a tape back — a real deck has a button for it and
+the computer never knew. The frontend does, through
+`Cassette::rewind`, and it is the only way to hear again what a `SAVE` has just
+written: writing leaves the head past what it wrote.
+
+A recording head that is down stays down and starts again from the beginning.
+The burst under it is written out first, so nothing already recorded is lost,
+and the cursor follows the head — a cursor is where the head is about to write.
+
+## The output pin
+
+Writing is the reverse of reading and it uses a different pin. There is no
+UART here either: the CPU makes the square wave itself, by asking the MC6846's
+timer to interrupt it at every half-period.
+
+### `CTO`
+
+The timer's output pin. In continuous mode it **toggles at every expiry**, so
+loading the counter with a half-period's worth of microseconds and letting it
+run produces a square wave of that frequency with no further work.
+
+`$F0E9` sets it up: it saves the timer control register, loads the counter with
+`$4E`, and writes `$92` — continuous mode, `CTO` enabled. `$F116` then writes a
+byte, reloading the counter with `$6E` (111 µs, a 4.5 kHz half-period) or `$4E`
+(79 µs, a 6.3 kHz half-period) and waiting on the timer's flag for each one.
+The routine never touches the pin: it drives the *rhythm*, and the pin follows.
+Afterwards the control register is put back as it was found, so `CTO` stops
+moving between blocks.
+
+| state | `CTO` |
+|---|---|
+| the output disabled, which is most of the time | 0 |
+| continuous mode, output enabled | toggling, every 79 or 111 µs |
+
+### What it measures out at
+
+On a `SAVE` of a one-line program, sampled at instruction boundaries:
+
+| interval between two edges | occurrences | what it is |
+|---|---|---|
+| 72 – 85 cycles | 34 012 | a 6.3 kHz half-period: a 1 |
+| 106 – 113 cycles | 3 516 | a 4.5 kHz half-period: a 0 |
+| 21 and 63 cycles | 1 each | the output being switched on or off |
+| 290 929 cycles | 1 | before the first edge: BASIC preparing the file |
+| 1 069 243 cycles | 1 | between two blocks, the timer put back as found |
+
+The ROM programs 79 cycles exactly, and no measurement is 79. The level is
+only looked at between instructions, so every edge is seen a few cycles late —
+and a late edge shortens the next interval by as much. Over the sixteen
+half-periods the writer's loop repeats on, the intervals sum to 1 264 cycles,
+which is 79.0 each. **The error oscillates around zero and never
+accumulates.**
+
+## From signal to file
+
+The mirror of [From file to signal](#from-file-to-signal), and the same
+division of labour: `to7-core` knows time and nothing of blocks, `to7-files`
+knows the format and nothing of microseconds. `Tape` is the seam, borrowed in
+the other direction.
+
+```
+ to7-core::machine          to7-core::cassette        to7-files::k7              .k7 file
+┌───────────────────┐      ┌──────────────────┐      ┌───────────────────┐      ┌──────────────┐
+│ MC6846 `CTO`      │      │ Recorder:        │      │ tape_bytes:       │      │ $FF $FF ...  │
+│  sampled once per │ ───▶ │  edges, bursts,  │ ───▶ │  the framing      │ ───▶ │ $01 $3C type │
+│  instruction      │      │  bits on a Tape  │      │  undone           │      │ size data sum│
+│                   │      │                  │      │                   │      │ $FF $FF ...  │
+└───────────────────┘      └──────────────────┘      └───────────────────┘      └──────────────┘
+   wiring                     timing,                   parsing,                   file bytes
+                              no file format            no timing
+```
+
+### The decoder
+
+It does **not** count half-periods. It sums their durations over a burst of one
+frequency, and divides by the length of a bit:
+
+1. every edge closes a half-period; its duration is classed short or long
+   against the midpoint of the two, 95.2 µs;
+2. a half-period of the same class extends the burst under the head; one of the
+   other class ends it;
+3. a burst carries `round(its duration / one bit)` bits of its class, which are
+   written to the tape at the recording cursor.
+
+Summing is what makes the sampling above harmless. It also absorbs the two
+stray edges: a burst too short to be a bit rounds to none.
+
+Two more rules, both from the measurements:
+
+- **the interval before the first edge is dropped.** It began at an arbitrary
+  moment and measures nothing, so the first edge only starts the clock.
+- **two bits of stillness end a burst.** Without that, the second of silence
+  between two blocks would decode as nine hundred bits nobody wrote.
+
+### Where the bits go
+
+At the recording cursor, which starts where the head is when the head goes
+down, and moves forward one bit at a time. It **overwrites in place and leaves
+what is further along the tape alone**, which is what a recording head does:
+five seconds recorded into the middle of a minute-long tape leaves the other
+fifty-five where they were. A second `SAVE` therefore follows the first with
+nothing to do, since writing leaves the head past what it wrote.
+
+### Where this departs from a real deck
+
+**The silences are not recorded.** A `Tape` holds bits and has nowhere to hold
+a stretch of nothing, so the second between two blocks is skipped and the head
+does not advance over it. While recording, the head's position *is* the cursor
+rather than elapsed time. A tape recorded here is therefore shorter than the
+recording took — and it plays back exactly what was written, which is what a
+tape is for.
+
+### Undoing the framing
+
+`to7-files::k7::tape_bytes` is the inverse of `Tape::push_byte`: a 0 bit starts
+a byte, the eight after it are its bits with the low one first, and the ninth
+must be a 1. Where it is not, or where the tape runs out first, nothing was
+framed there — the start bit is counted as a framing error and the search
+resumes at the bit *after* it, not eleven bits on.
+
+Only the first stop bit is required, though a writer sends two. The last burst
+of a recording is never closed by an edge, so the very last bit is the one an
+otherwise sound tape can be missing, and a byte is unambiguous without it.
+`wav-to-k7`'s decoder tests one for the same reason.
+
+What comes out is the whole byte stream, leader included.
+`k7::trimmed_to_first_block` cuts it down to the file: everything from the
+filler run in front of the first block onwards. A tape carrying no block at all
+has no file on it, and is refused rather than written out empty.
+
 ## ROM routines
 
 ### Monitor: the byte-level BIOS
@@ -824,7 +957,8 @@ encoder produced.
 | reading `.k7` files | implemented |
 | tapes whose game is in a loader's own format | the bytes are put back on the tape, and the eleven undocumented aliases such a loader tends to use now run — see `m6809::opcodes::ALIASES`; the undocumented opcodes that are not aliases still trap |
 | motor control through `CA2` | implemented |
-| writing to tape (`SAVE`) | not implemented; the MC6846 computes `CTO`, but nothing records it |
+| writing to tape (`SAVE`) | implemented; a recording head decodes the `CTO` the monitor's writer drives, and `to7-desktop` arms it, rewinds and writes the `.k7` |
+| winding a tape back | implemented, in the frontend: a deck's button, which the machine never had |
 | raw audio (`.wav`) tapes | not played directly; convert with `wav-to-k7` |
 | listing tokenised BASIC programs | implemented, `k7-to-bas` |
 | listing protected or ASCII-saved programs | not implemented; refused |
@@ -834,17 +968,22 @@ encoder produced.
 | the MC6846 `CP2` buzzer | not implemented |
 
 Loading never bypasses the ROM: the bytes reach memory only through the
-monitor's demodulation routine and BASIC's block reader.
+monitor's demodulation routine and BASIC's block reader. **Neither does
+saving**: the bits reach the tape only through the monitor's writer clocking
+the MC6846's timer. There is no fast load and no fast save, and
+`crates/to7-tools/tests/cassette_save.rs` is what says so — BASIC writes a
+tape, the tape is decoded and parsed, and a second machine loads it back.
 
 ## Source files
 
 | file | contents |
 |---|---|
-| `crates/to7-core/src/cassette.rs` | `Tape`, `Cassette`: framing, encoding, demodulation, motor gating |
+| `crates/to7-core/src/cassette.rs` | `Tape`, `Cassette`: framing, encoding, demodulation, motor gating — and `Recorder`, which decodes `CTO` back into bits |
 | `crates/to7-core/src/machine.rs` | wiring: `CA2` to the motor, the level to bit 7 of `$E7C3`, advance on tick |
 | `crates/to7-core/src/pia.rs` | the level on `CA2`/`CB2` for each control register setting |
-| `crates/to7-files/src/k7.rs` | `.k7` parsing, errors, program names, raw runs, and building the `Tape` |
-| `crates/to7-desktop/src/main.rs` | the `--cassette` option |
+| `crates/to7-files/src/k7.rs` | `.k7` parsing, errors, program names, raw runs, building the `Tape` — and reading one back: `tape_bytes`, `trimmed_to_first_block`, `save` |
+| `crates/to7-desktop/src/main.rs` | the `--cassette` option, the `Cassette` menu and the four keys that reach it |
+| `crates/to7-desktop/src/transport.rs` | which entries are usable, what the window is called, and the deck the host keeps in step with the machine |
 | `crates/to7-tools/src/wav.rs` | decoding a `.wav` recording into a `.k7` (`wav-to-k7`) |
 | `crates/to7-files/src/basic.rs` | the keyword tables; a tokenised program to text and back; the image `SAVE` writes |
 | `crates/to7-tools/src/k7_to_bas.rs` | which file each program on a tape is written to (`k7-to-bas`) |
@@ -858,6 +997,8 @@ monitor's demodulation routine and BASIC's block reader.
 | `crates/to7-tools/tests/tokeniser_oracle.rs` | the tokeniser against the ROM's own routine at `$29A7`, on the emulated machine |
 | `crates/to7-core/tests/cassette.rs` | the wiring, driven through the register addresses |
 | `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading synthetic tapes and a tape BASIC saved |
+| `crates/to7-tools/tests/cassette_save.rs` | BASIC's `SAVE` writing a tape, and a second machine loading it back |
+| `crates/to7-tools/tests/common/mod.rs` | booting with the cartridge, typing at the keyboard, reading memory |
 | `crates/to7-files/tests/fixtures/` | two programs written by BASIC's `SAVE`, as `.k7`, with their `.bas` source |
 | `crates/to7-files/tests/fixtures.rs` | the fixtures against the format and the block builders |
 | `crates/to7-tools/probes/cassette-bits.asm` | a program that samples the input pin eight times per bit |

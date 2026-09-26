@@ -331,8 +331,24 @@ the signal: `CA2` low is a *running* motor, and a `CA2` nobody has configured
 is pulled up, which is a stopped one. Get that backwards and a tape inserted at
 start-up has run for minutes before anything asks for it.
 
+**And the tape can be written.** `SAVE` at BASIC's prompt records, and nothing
+short-circuits that end either: the monitor asks the MC6846's timer to
+interrupt it at every half-period, the timer's output pin toggles at each
+expiry, and the emulator listens to that pin once per instruction. A recording
+head measures the interval between its edges — short is a 1, long a 0 — sums
+those intervals over a burst of one frequency and divides by the length of a
+bit. **The sum is right where no single term is**: the level is only looked at
+between instructions, so every edge is seen a few cycles late, and a late edge
+shortens the next interval by as much.
+
+The proof is a program saved and loaded back. BASIC writes a tape, the bits are
+decoded, the blocks are parsed, and a second machine that has never seen the
+program loads it — identical, to the byte. The tape's own bytes are checked
+against the memory they came from halfway along, so two mistakes cancelling
+each other have nowhere to hide.
+
 `docs/cassette.md` is the whole of it: the format, the encoding, the
-demodulation, the motor, and where each piece lives.
+demodulation, the motor, the output pin, and where each piece lives.
 
 **The mechanism is measured against MAME**, with a 6809 program that starts the
 motor, waits out the synchronisation run at the head of the tape and then
@@ -380,7 +396,7 @@ one more requirement, found by watching the machine hang on a tape that broke
 it: a block needs **five consecutive `$FF` bytes** in front of it or the reader
 never synchronises.
 
-Still absent, and deliberately: sound, the extension I/O, and writing to tape.
+Still absent, and deliberately: sound and the extension I/O.
 
 | Component | Status |
 |---|---|
@@ -406,10 +422,10 @@ Still absent, and deliberately: sound, the extension I/O, and writing to tape.
 | Probe facility | ✅ our own programs run on both emulators and compared byte for byte; the `INIT` edges, and the keyboard matrix |
 | Keyboard | ✅ the 8 x 8 matrix; four keys measured against MAME, the rest transcribed and marked so |
 | Light pen | ✅ four pulses a frame on `CB1` → `FIRQ`, the counter it takes over, the button on the MC6846's port; **transcribed from MAME, not compared against it** |
-| Cassette | ✅ `.k7` in, the signal rebuilt and demodulated as MAME does, the motor on `CA2`; **256 of 256 samples agree with MAME away from a transition**, and BASIC's `LOAD` reads a tape we built. Read-only: no `SAVE` to tape |
+| Cassette | ✅ `.k7` in, the signal rebuilt and demodulated as MAME does, the motor on `CA2`; **256 of 256 samples agree with MAME away from a transition**, and BASIC's `LOAD` reads a tape we built. And out: a recording head decodes the square wave the monitor's writer clocks onto the MC6846's `CTO`, and **a program BASIC saved loads back into a second machine, byte for byte** |
 | Cassette tools | ✅ `wav-to-k7`: an audio recording into a `.k7`; `k7-to-bas`: tokenised BASIC programs into `.bas` text; `bas-to-k7`: `.bas` text into a `.k7`, as `SAVE` writes it |
 | Sound | ⬜ |
-| Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, reset, fullscreen, screenshot; a cassette in at start-up or swapped from a native `Cassette` menu (macOS and Windows — `muda` needs a GTK window on Linux), with the motor shown on the cursor and the tape's progress in the title; nine save state slots on the keyboard and in a `State` menu; no sound |
+| Frontend | ✅ `to7-desktop`: window, keyboard, the mouse as the light pen, reset, fullscreen, screenshot; a cassette in at start-up or swapped from a native `Cassette` menu (macOS and Windows — `muda` needs a GTK window on Linux), with the motor shown on the cursor and the tape's progress in the title; a blank tape, a recording head, a rewind and a `.k7` written out, all four on keys because Linux has no menu; nine save state slots on the keyboard and in a `State` menu; no sound |
 | Save states | ✅ the whole machine — CPU, RAM, every chip, held keys, the light pen, the tape and where its head is — in a `.sav` of about 131 KB, plus about 1.4 bytes per byte of tape; ROMs and cartridge named by fingerprint and never copied, and a mismatch refused. A resumed machine steps identically to one never interrupted. Kept in the platform's user data directory |
 
 ## Layout
@@ -426,7 +442,7 @@ corpus/       the harvested cases, one file per mnemonic
 scripts/      the macOS half of a release build, run where the SDK is
 ```
 
-Coming: sound (`cpal`), and writing to tape.
+Coming: sound (`cpal`).
 
 The `m6809` crate is `no_std` by design: the `std` feature only serves the test
 utilities. That keeps the door open to WebAssembly.

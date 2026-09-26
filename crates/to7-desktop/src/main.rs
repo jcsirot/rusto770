@@ -694,24 +694,6 @@ fn stamped_path(extension: &str) -> PathBuf {
     free_path(&format!("to7-{stamp}"), extension)
 }
 
-/// Says that something did not work: in a dialog where there is one, on the
-/// terminal where there is not.
-///
-/// The same split as `Emulator::show_about`, for the same reason — Linux has
-/// neither a menu nor `rfd` here — and the same argument as
-/// `Emulator::choose_cassette`: a click that does nothing visible, with the
-/// reason on a terminal that may not be on screen, is a click that looks like
-/// a bug in the emulator.
-fn complain(title: &str, detail: &str) {
-    eprintln!("{title}: {detail}");
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title(title)
-        .set_description(detail)
-        .show();
-}
-
 /// The machine, the window it is shown in, and where the loop has got to.
 struct Emulator {
     system: System<Machine>,
@@ -1001,7 +983,7 @@ impl Emulator {
             return;
         };
         let Some(image) = transport::image_of(&tape) else {
-            complain(
+            self.complain(
                 "There is nothing on this cassette to save",
                 "No block was found on the tape: record a program with SAVE first.",
             );
@@ -1014,7 +996,7 @@ impl Emulator {
         };
         match to7_files::k7::save(&path, &image) {
             Ok(()) => eprintln!("wrote {}", path.display()),
-            Err(e) => complain("The cassette could not be written", &e.to_string()),
+            Err(e) => self.complain("The cassette could not be written", &e.to_string()),
         }
     }
 
@@ -1277,6 +1259,12 @@ impl Emulator {
     /// rewinding the tape**, which a real reset would not do. Same reason:
     /// this is the program starting over, not a button being modelled.
     fn reset(&mut self) {
+        // Lifting the head is what writes out the burst under it, and taking
+        // the tape back without that would lose a bit or two of a recording in
+        // progress. The deck's own head stays down, so `fit` arms the new
+        // machine again: REC is a button on the deck, and a reset of the
+        // computer does not pop it.
+        self.system.bus_mut().set_cassette_recording(false);
         self.deck.take_back(self.system.bus());
         self.system = System::new(build(&self.roms, self.cartridge.as_ref(), &self.deck));
         // The new machine knows nothing about the pen, and the cursor has not

@@ -81,19 +81,56 @@ On macOS and Windows there is a `Cassette` menu:
 | entry | what it does |
 |---|---|
 | `Insert Cassette…` | the host's own file dialog, filtered to `.k7`. Cancelling changes nothing |
+| `New Blank Tape` | a tape with nothing on it, to record on |
 | `Eject Cassette` | takes the tape out. Greyed when the reader is empty |
-| `Play` | ticked. It is the only thing this deck does |
-| `Record (needs SAVE support)` | always greyed, and wired to nothing. Writing a tape is its own milestone |
+| `Save Cassette` | writes what is on the tape out as a `.k7`. See "Recording a tape" below |
+| `Play` | the head up. Ticked when nothing is being recorded |
+| `Record` | the head down |
+| `Rewind` | back to the start |
 
-**Nothing is swapped while the motor turns**, so both `Insert` and `Eject` grey
-themselves during a `LOAD`. The machine would not mind — a tape can go in at
+`Play` and `Record` are the two states of one head: exactly one of them is
+ticked, and clicking `Play` lifts the head the way pressing PLAY on a deck
+releases REC.
+
+**Nothing is touched while the motor turns**, so every entry greys itself
+during a `LOAD` or a `SAVE`. The machine would not mind — a tape can go in at
 any time — but a tape pulled out mid-block makes BASIC report an I/O error
-about the tape rather than about the person who pulled it. The door of a
-running deck does not open.
+about the tape rather than about the person who pulled it, and a head lifted
+mid-`SAVE` would cut the file short. The door of a running deck does not open.
+
+Every entry has a key, listed above, and the keys ask the same question before
+acting: there is nothing to grey on a keyboard.
+
+### Recording a tape
+
+```
+New Blank Tape  →  Record  →  10 PRINT"HI"  →  SAVE"HI"  →  Rewind  →  LOAD
+```
+
+Nothing is written without arming the head first: the machine drives the
+timer's output pin whenever the monitor writes, and a deck that recorded of its
+own accord would overwrite a tape someone only meant to play.
+
+`Rewind` is there because writing leaves the head past what it wrote, so a
+`LOAD` straight after a `SAVE` finds nothing — which is also what a real deck
+does. A second `SAVE` follows the first on the tape for the same reason.
+
+`Save Cassette` writes the bits the tape holds as a `.k7`, and **opens on the
+name of the program on it**: a tape holding `HI.BAS` is offered as `HI.k7`. A
+tape with several programs has no name, and the timestamp takes over. On macOS
+and Windows the host's save dialog asks where; on Linux, which has no dialog
+here, the file is written beside the program and its path printed. Nothing the
+frontend writes by itself overwrites anything.
+
+A tape with no block on it at all is refused rather than written out empty: a
+`.k7` BASIC could never load is worse than a message.
 
 A tape put in from the menu is the tape a later `Escape` rewinds and reloads:
 the reset is a cold start with **the current** tape, not the one the machine
-was launched with.
+was launched with. A tape that was recorded on is that tape too: the head is
+lifted just long enough to write out the burst under it, the deck takes back
+what the machine wrote, and the new machine is armed again — REC is a button
+on the deck, and a reset of the computer does not pop it.
 
 ### The state menu
 
@@ -251,6 +288,14 @@ The frontend keeps one key for itself and puts everything else behind the
 | `Cmd`+`A` | the About box — on Linux, the same text on the terminal |
 | `Cmd`+`1` … `9` | load that save state slot |
 | `Cmd`+`Option`+`1` … `9` | save to that slot (`Alt` rather than `Option` off a Mac) |
+| `Cmd`+`N` | a fresh blank tape, to record on |
+| `Cmd`+`R` | the recording head down, or up |
+| `Cmd`+`B` | rewind — **b**ack to the start |
+| `Cmd`+`K` | write the tape out as a `.k7` |
+
+The four deck keys matter more than the rest: Linux has no menu, so a key is
+the only way to reach them there. `Cmd`+`B` rather than `W` because macOS
+closes a window on `W`, and `H`, `M` and `Q` are behind the same wall.
 
 Only `Escape` costs the machine a key, and a test keeps it out of the table.
 The TO7/70 has no key like the command modifier — its modifiers are shift and
