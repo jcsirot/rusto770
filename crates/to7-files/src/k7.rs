@@ -1313,4 +1313,44 @@ mod tests {
             "filler alone is not a block"
         );
     }
+
+    /// A 0 bit that is not a start bit: the stop bit that should follow eight
+    /// data bits reads low, so nothing was framed there.
+    ///
+    /// **The search resumes one bit on, not eleven.** That is the whole point
+    /// of the test: eleven would land inside the byte that really is there and
+    /// lose it. Two errors are counted rather than one, and the second is not
+    /// a defect — the low stop bit of the first looks exactly like a start bit
+    /// itself, and a reader with no other information has to try it. BASIC's
+    /// own reader is in the same position.
+    #[test]
+    fn a_false_start_is_counted_and_does_not_hide_the_byte_behind_it() {
+        let mut tape = Tape::new();
+        // Eleven bits that are not a frame: a start bit, eight data bits, and
+        // a 0 where the stop bit belongs.
+        for bit in [false, true, true, true, true, true, true, true, true, false] {
+            tape.write_bit(tape.bits(), bit);
+        }
+        tape.push_byte(0x5A);
+
+        let recorded = tape_bytes(&tape);
+        assert_eq!(recorded.bytes, [0x5A], "the byte behind the false start");
+        assert_eq!(recorded.framing_errors, 2, "the false start, and its tail");
+    }
+
+    /// A tape that runs out in the middle of a byte has no byte there: half of
+    /// one is not half a byte.
+    #[test]
+    fn a_byte_the_tape_cuts_short_is_a_framing_error() {
+        let mut tape = Tape::new();
+        tape.push_byte(0x3C);
+        tape.write_bit(tape.bits(), false);
+
+        let recorded = tape_bytes(&tape);
+        assert_eq!(recorded.bytes, [0x3C]);
+        assert_eq!(
+            recorded.framing_errors, 1,
+            "the start bit with nothing after it"
+        );
+    }
 }

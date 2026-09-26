@@ -151,6 +151,16 @@ pub const fn items(loaded: bool, motor: bool, recording: bool) -> Items {
 /// It holds the **signal**, a [`Tape`], rather than the parsed `.k7`, because
 /// a tape can now arrive from a save state as well as from a file, and a save
 /// state carries the bits and no blocks. See [`Deck::adopt`].
+///
+/// And it holds **whether the recording head is down**, for the same reason
+/// again: REC is a button on the deck, and a reset of the computer does not
+/// pop it. A frontend that read the head off the machine instead would have
+/// nowhere to read it from between the old machine being dropped and the new
+/// one being built.
+///
+/// Recording gives the bug this type exists to prevent a second door, and
+/// [`Deck::take_back`] is what closes it: once a `SAVE` has run, the tape that
+/// grew is the machine's, and the host's copy is the older of the two.
 #[derive(Debug, Clone, Default)]
 pub struct Deck {
     tape: Option<Tape>,
