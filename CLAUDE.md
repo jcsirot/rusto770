@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 891 tests today, all must pass
+cargo test --all                              # 905 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -80,6 +80,16 @@ microsecond. **Do not inject decoded bytes past the ROM's demodulation
 routine**, even as a "fast load": that routine running for real is the point.
 `docs/cassette.md` is the whole design, including the checksum rule, which is
 BASIC 1.0's and not MAME's — MAME never checks one on a TO7.
+
+**The same line holds in the other direction, and so does the same
+prohibition.** `to7-core`'s recording head decodes the square wave the
+monitor's writer clocks onto the MC6846's `CTO` pin, and hands back a `Tape`;
+`to7-files::k7::tape_bytes` undoes the framing and `trimmed_to_first_block`
+finds the file in it. **Do not assemble blocks from memory and call it a
+`SAVE`**: the ROM's writer running for real is the point at that end too.
+`crates/to7-tools/tests/cassette_save.rs` is what holds the whole chain to it —
+BASIC writes, the tape is decoded and parsed, and a second machine loads it
+back.
 
 **A score belongs to a configuration.** A cartridge boot is a different
 program, so the empty slot's numbers and BASIC's are separate records in

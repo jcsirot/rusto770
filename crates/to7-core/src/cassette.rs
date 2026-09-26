@@ -114,6 +114,25 @@ const HALF_PERIODS_ONE: u64 = 14;
 /// Five periods, from the same macro.
 const HALF_PERIODS_ZERO: u64 = 10;
 
+/// Where a half-period stops carrying a 1 and starts carrying a 0: halfway
+/// between the two, 95.2 µs.
+///
+/// Measured on BASIC's own `SAVE`, sampled at instruction boundaries: the
+/// short half-periods come out between 72 and 85 CPU cycles and the long ones
+/// between 106 and 113, so the cut sits ten cycles clear of either group. The
+/// spread is this emulator's sampling, not the ROM's — it reloads the timer
+/// with 79 and 111 and nothing else.
+const HALF_PERIOD_MID: u64 = (HALF_PERIOD_ONE + HALF_PERIOD_ZERO) / 2;
+
+/// How long `CTO` may stand still before the burst under the head is taken to
+/// be finished: two bits.
+///
+/// The monitor puts the timer back as it found it between blocks, so the pin
+/// stops moving for about a second — 1 069 243 cycles on the recording this
+/// was measured on. Without this rule that second would decode as nine
+/// hundred bits nobody wrote.
+const SILENCE: u64 = 2 * UNITS_PER_BIT;
+
 /// How much signal the demodulator looks at: `TO7_BIT_LENGTH * 15 / 14`.
 ///
 /// `to7_get_cassette` asks for exactly that much and gets 40 samples of it.
@@ -245,6 +264,26 @@ impl Tape {
         }
     }
 
+    /// Records `bit` at `index`, over whatever was there.
+    ///
+    /// A recording head passes over the tape it is on: what it writes replaces
+    /// what was under it, and what is further along is left alone — which is
+    /// why this writes in place rather than truncating. `index` is the
+    /// recorder's cursor and moves one bit at a time, so it is either inside
+    /// the tape or exactly at its end; anything else is a cursor that has
+    /// skipped, and there is no sensible bit to put in the hole.
+    pub fn write_bit(&mut self, index: usize, bit: bool) {
+        assert!(
+            index <= self.bits.len(),
+            "the recording cursor skipped a bit"
+        );
+        if index == self.bits.len() {
+            self.bits.push(bit);
+        } else {
+            self.bits[index] = bit;
+        }
+    }
+
     /// The bit under the head at `index`, or `None` past the end of the tape.
     #[must_use]
     pub fn bit(&self, index: usize) -> Option<bool> {
@@ -275,6 +314,107 @@ impl Tape {
     }
 }
 
+/// The burst of one frequency being decoded: what its bits are, and how long
+/// it has run for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Burst {
+    bit: bool,
+    units: u64,
+}
+
+/// The recording head: where it writes, what it last saw, and what it has
+/// made of it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Recorder {
+    /// Where the next decoded bit goes. It only ever moves forward.
+    cursor: usize,
+    /// What `CTO` was at the last look.
+    level: bool,
+    /// How long it has held that level. `None` while no edge has been seen
+    /// yet: the interval before the first edge started at an arbitrary
+    /// moment and measures nothing.
+    held: Option<u64>,
+    /// The burst being accumulated, `None` between bursts.
+    burst: Option<Burst>,
+}
+
+impl Recorder {
+    /// A head about to record at bit `cursor`.
+    const fn at(cursor: usize) -> Self {
+        Self {
+            cursor,
+            level: false,
+            held: None,
+            burst: None,
+        }
+    }
+
+    /// Writes the burst under the head onto `tape`.
+    ///
+    /// A burst carries as many bits as it holds bit-lengths, to the nearest:
+    /// the monitor's own bit is 1 106 or 1 110 µs against the nominal
+    /// 1 111.1, and inside framed data a run of equal bits is eleven long at
+    /// the most, since a start bit breaks it — far too short for the
+    /// difference to reach half a bit. The one long burst is the leader
+    /// before a block, where the reader wants a tone and not a count, and a
+    /// bit either way changes nothing there.
+    ///
+    /// A burst too short to be a bit rounds to none and is dropped, which is
+    /// what becomes of the stray edge as the output is switched on.
+    fn flush(&mut self, tape: &mut Tape) {
+        let Some(burst) = self.burst.take() else {
+            return;
+        };
+        // Rounding to the nearest, in integers: an integer division
+        // truncates, so adding half the divisor first turns that truncation
+        // into a rounding. A float would be the one thing in this module that
+        // drifts.
+        let bits = (burst.units + UNITS_PER_BIT / 2) / UNITS_PER_BIT;
+        for _ in 0..bits {
+            tape.write_bit(self.cursor, burst.bit);
+            self.cursor += 1;
+        }
+    }
+
+    /// Takes in what `CTO` is doing, `cycles` of it at a time.
+    ///
+    /// The level is sampled at instruction boundaries, which is also where
+    /// the timer moves it: nothing is lost to the sampling that the model
+    /// ever held. What this watches for is the *interval* between two edges
+    /// and not their direction — a rising edge and a falling one delimit the
+    /// same half-period, and which is which says nothing about the bit.
+    fn observe(&mut self, tape: &mut Tape, cycles: u32, cto: bool) {
+        if let Some(held) = &mut self.held {
+            *held += cycles as u64 * UNITS_PER_CYCLE;
+        }
+        if cto != self.level {
+            self.level = cto;
+            // An edge with no clock running only starts it: whatever came
+            // before it began at an arbitrary moment and measures nothing.
+            if let Some(half) = self.held.take() {
+                self.take_half_period(tape, half);
+            }
+            self.held = Some(0);
+        } else if self.held.is_some_and(|held| held >= SILENCE) {
+            // Two bits of stillness: the monitor has put the timer back as it
+            // found it, which is what it does between blocks. The burst is
+            // over, and the silence itself carries nothing to record.
+            self.flush(tape);
+            self.held = None;
+        }
+    }
+
+    /// Adds one half-period to the burst under the head, ending the burst
+    /// before it when this one carries the other bit.
+    fn take_half_period(&mut self, tape: &mut Tape, half: u64) {
+        let bit = half < HALF_PERIOD_MID;
+        if self.burst.is_some_and(|burst| burst.bit != bit) {
+            self.flush(tape);
+        }
+        self.burst.get_or_insert(Burst { bit, units: 0 }).units += half;
+    }
+}
+
 /// A tape in the machine, with a motor and a head over it.
 ///
 /// The head only moves while the motor is on: see [`Cassette::advance`].
@@ -288,6 +428,8 @@ pub struct Cassette {
     /// start of the tape.
     position: u64,
     motor: bool,
+    /// The recording head, when one is down. See [`Cassette::set_recording`].
+    record: Option<Recorder>,
 }
 
 impl Cassette {
@@ -298,6 +440,7 @@ impl Cassette {
             tape,
             position: 0,
             motor: false,
+            record: None,
         }
     }
 
@@ -330,10 +473,42 @@ impl Cassette {
         self.position / UNITS_PER_CYCLE
     }
 
-    /// Moves the head on by `cycles` — or by nothing, if the motor is off.
-    pub const fn advance(&mut self, cycles: u32) {
-        if self.motor {
+    /// Moves the head on by `cycles` — or by nothing, if the motor is off —
+    /// and gives the recording head, if one is down, what `CTO` did meanwhile.
+    ///
+    /// **While recording, the head's position is the recorder's cursor rather
+    /// than elapsed time.** A tape holds bits and has nowhere to hold the
+    /// silence between two blocks, so a silence is not recorded and the head
+    /// does not move over it. A tape recorded here is therefore shorter than
+    /// the recording took — and it plays back exactly what was written, which
+    /// is what a tape is for. That is a deliberate departure from a real deck.
+    pub fn advance(&mut self, cycles: u32, cto: bool) {
+        if !self.motor {
+            return;
+        }
+        if let Some(recorder) = &mut self.record {
+            recorder.observe(&mut self.tape, cycles, cto);
+            self.position = recorder.cursor as u64 * UNITS_PER_BIT;
+        } else {
             self.position += cycles as u64 * UNITS_PER_CYCLE;
+        }
+    }
+
+    /// Winds the tape back to its start.
+    ///
+    /// The deck's own button, and the only way to hear again what a `SAVE`
+    /// has just written: after one, the head is past the end of what it
+    /// wrote.
+    ///
+    /// A recording head that is down stays down, and starts again from the
+    /// beginning. The burst under it is written out first, so nothing already
+    /// recorded is lost — and its cursor follows the head, because a cursor
+    /// *is* where the head is about to write.
+    pub fn rewind(&mut self) {
+        self.position = 0;
+        if self.is_recording() {
+            self.set_recording(false);
+            self.set_recording(true);
         }
     }
 
@@ -392,11 +567,52 @@ impl Cassette {
         }
         count
     }
+
+    /// Puts the recording head down, or lifts it.
+    ///
+    /// Recording starts at the bit the head is over, so it overwrites from
+    /// there and leaves what is further along the tape alone. Lifting the
+    /// head writes out the burst in progress — the last bits of a file are in
+    /// it, and dropping them would truncate every recording by a byte or two.
+    pub fn set_recording(&mut self, on: bool) {
+        if on == self.record.is_some() {
+            return;
+        }
+        if on {
+            self.record = Some(Recorder::at((self.position / UNITS_PER_BIT) as usize));
+        } else if let Some(mut recorder) = self.record.take() {
+            recorder.flush(&mut self.tape);
+        }
+    }
+
+    /// Whether the recording head is down.
+    #[must_use]
+    pub const fn is_recording(&self) -> bool {
+        self.record.is_some()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The square wave a writer drives on `CTO` for `tape`, at `position`.
+    ///
+    /// The inverse of what `Cassette::transitions` counts: each bit is a
+    /// burst of half-periods of its own frequency, starting low, so the level
+    /// is simply which half-period `position` falls in. Past the end of the
+    /// tape there is nothing to drive and the pin sits low.
+    fn wave_at(tape: &Tape, position: u64) -> bool {
+        let Some(bit) = tape.bit((position / UNITS_PER_BIT) as usize) else {
+            return false;
+        };
+        let half = if bit {
+            HALF_PERIOD_ONE
+        } else {
+            HALF_PERIOD_ZERO
+        };
+        (position % UNITS_PER_BIT / half) % 2 == 1
+    }
 
     /// The two bursts, as `K7_PUT_BIT` writes them: five periods at 4.5 kHz
     /// for a 0, seven at 6.3 kHz for a 1 — and both exactly 1/900 s long,
@@ -574,7 +790,9 @@ mod tests {
         let mut cassette = Cassette::new(tape);
 
         assert!(!cassette.motor());
-        cassette.advance(1_000_000);
+        // `false` is what `CTO` reads when nothing is driving it, which is
+        // the case outside a `SAVE`: these two tests play, they do not record.
+        cassette.advance(1_000_000, false);
         assert_eq!(cassette.position_cycles(), 0, "the head has not moved");
         assert!(cassette.level(), "and the pin reads 1, not the tape's 0");
 
@@ -594,9 +812,9 @@ mod tests {
         let mut cassette = Cassette::new(tape);
         cassette.set_motor(true);
 
-        cassette.advance(1_000);
+        cassette.advance(1_000, false);
         assert_eq!(cassette.position_cycles(), 1_000);
-        cassette.advance(111);
+        cassette.advance(111, false);
         assert_eq!(cassette.position_cycles(), 1_111);
         // 1/900 s at 1 MHz is 1111.1 cycles: after nine bits the fraction has
         // not been lost, which a per-bit cycle count would have lost nine
@@ -663,5 +881,80 @@ mod tests {
 
         let joined = 40 * UNITS_PER_BIT;
         assert_eq!(read_bytes(&cassette, joined, written.len()), written);
+    }
+
+    /// A recording head replaces what it passes over and leaves the rest.
+    #[test]
+    fn writing_a_bit_overwrites_in_place_and_extends_at_the_end() {
+        let mut tape = Tape::new();
+        tape.push_sync(4); // four 1 bits
+        tape.write_bit(1, false); // inside
+        tape.write_bit(4, false); // exactly at the end
+        assert_eq!(tape.bits(), 5, "writing past the end lengthens the tape");
+        let bits: Vec<bool> = (0..5).map(|i| tape.bit(i).expect("in range")).collect();
+        assert_eq!(bits, [true, false, true, true, false]);
+    }
+
+    /// Records `source` onto the cassette's `CTO` input, a cycle at a time.
+    fn record(cassette: &mut Cassette, source: &Tape) {
+        let mut position = 0;
+        while position < source.bits() as u64 * UNITS_PER_BIT {
+            cassette.advance(1, wave_at(source, position));
+            position += UNITS_PER_CYCLE;
+        }
+    }
+
+    /// A tape played onto `CTO` a cycle at a time records back as itself.
+    ///
+    /// Nothing of the machine is involved: this is the encoder against the
+    /// decoder, over a leader, every shape of framed byte, and a trailing
+    /// run. What it cannot prove is that the **monitor's** writer produces
+    /// this wave — that needs the ROM, and it is `to7-tools`' business.
+    #[test]
+    fn a_wave_played_onto_cto_records_back_bit_for_bit() {
+        let mut source = Tape::new();
+        source.push_sync(20);
+        source.push_bytes(&[0x00, 0xFF, 0x3C, 0x5A]);
+        source.push_sync(5);
+
+        let mut cassette = Cassette::new(Tape::new());
+        cassette.set_motor(true);
+        cassette.set_recording(true);
+        record(&mut cassette, &source);
+        cassette.set_recording(false);
+
+        let recorded = cassette.tape();
+        assert_eq!(
+            recorded.bits(),
+            source.bits(),
+            "the tape is the wrong length"
+        );
+        for index in 0..source.bits() {
+            assert_eq!(recorded.bit(index), source.bit(index), "bit {index}");
+        }
+    }
+
+    /// Rewinding puts the head back and takes the recording cursor with it:
+    /// what is written next lands at the start of the tape, over what was
+    /// there.
+    #[test]
+    fn rewinding_takes_the_recording_cursor_back_with_the_head() {
+        let mut source = Tape::new();
+        source.push_bytes(&[0x5A]);
+
+        let mut cassette = Cassette::new(Tape::new());
+        cassette.set_motor(true);
+        cassette.set_recording(true);
+        record(&mut cassette, &source);
+        cassette.rewind();
+        assert_eq!(cassette.position_cycles(), 0, "the head is at the start");
+
+        record(&mut cassette, &source);
+        cassette.set_recording(false);
+        assert_eq!(
+            cassette.tape().bits(),
+            source.bits(),
+            "the second pass wrote over the first rather than after it"
+        );
     }
 }

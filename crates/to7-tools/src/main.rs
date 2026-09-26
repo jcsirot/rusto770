@@ -44,7 +44,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
-use to7_files::romset;
+use to7_files::{k7, romset};
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
 use to7_tools::config::{Configuration, Fingerprint};
 use to7_tools::{
@@ -1320,7 +1320,7 @@ fn wav_to_k7(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn std::err
         decoded.framing_errors
     );
 
-    let file = wav::k7_bytes(&decoded.bytes).ok_or_else(|| {
+    let file = k7::trimmed_to_first_block(&decoded.bytes).ok_or_else(|| {
         format!(
             "{}: no block in the recording — no `$01 $3C` behind five `$FF`",
             input.display()

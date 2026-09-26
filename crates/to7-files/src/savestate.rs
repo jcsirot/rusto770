@@ -75,7 +75,7 @@ pub const EXTENSION: &str = "sav";
 pub const MAGIC: [u8; 8] = *b"TO770SAV";
 
 /// The layout this module writes, and the only one it reads.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// Magic, version, length and checksum.
 const HEADER_LEN: usize = 26;
@@ -403,7 +403,11 @@ mod tests {
     fn the_header_is_magic_version_length_and_checksum() {
         let bytes = encode(&state(None));
         assert_eq!(bytes[..8], *b"TO770SAV");
-        assert_eq!(bytes[8..10], [0x01, 0x00], "version 1, little-endian");
+        assert_eq!(
+            bytes[8..10],
+            VERSION.to_le_bytes(),
+            "the version, little-endian"
+        );
         let payload = &bytes[26..];
         assert_eq!(u64_at(&bytes, 10), payload.len() as u64);
         assert_eq!(u64_at(&bytes, 18), Fnv1a::of(payload));
@@ -432,6 +436,21 @@ mod tests {
         assert_eq!(decode(&bytes), Err(SaveStateError::TrailingBytes));
     }
 
+    /// Which refusal a version this reader does not write earns: above
+    /// [`VERSION`], a file from a newer rusto770; at or below it, a format
+    /// this one never had or no longer reads.
+    ///
+    /// Written as the rule rather than as the two values a given [`VERSION`]
+    /// happens to produce, so that the next bump does not silently turn the
+    /// flipped-bit test into an assertion about the version before it.
+    fn version_refusal(found: u16) -> SaveStateError {
+        if found > VERSION {
+            SaveStateError::FutureVersion { found }
+        } else {
+            SaveStateError::UnknownVersion { found }
+        }
+    }
+
     /// One bit flipped, in every byte of the header and in bytes spread across
     /// the payload: never a machine, and the refusal names the field that was
     /// hit.
@@ -445,8 +464,8 @@ mod tests {
             let refusal = decode(&damaged).expect_err("a damaged file decoded");
             let expected = match position {
                 0..8 => matches!(refusal, SaveStateError::NotASaveState),
-                8 => refusal == SaveStateError::UnknownVersion { found: 0 },
-                9 => refusal == SaveStateError::FutureVersion { found: 0x0101 },
+                8 => refusal == version_refusal(VERSION ^ 0x0001),
+                9 => refusal == version_refusal(VERSION ^ 0x0100),
                 10..18 => matches!(
                     refusal,
                     SaveStateError::Truncated | SaveStateError::TrailingBytes
@@ -546,7 +565,7 @@ mod tests {
         let bytes = encode(&state(Some(tape(4))));
         assert_eq!(
             (VERSION, bytes.len(), Fnv1a::of(&bytes)),
-            (1, 131_232, 0x96B0_2ACE_E514_BFF0),
+            (2, 131_233, 0xECD2_9277_D0B1_7ED0),
             "the save state layout changed: bump VERSION, then update this"
         );
     }
@@ -637,7 +656,7 @@ mod tests {
             at: 0,
         };
         assert_eq!(wire.take(8), b"TO770SAV");
-        assert_eq!(wire.take(2), [0x01, 0x00]);
+        assert_eq!(wire.take(2), VERSION.to_le_bytes());
         let length = u64::from_le_bytes(wire.take(8).try_into().unwrap());
         assert_eq!(length as usize, bytes.len() - 26);
         wire.take(8); // the checksum, checked by the header test
@@ -735,6 +754,7 @@ mod tests {
             expected_cassette.position_cycles()
         );
         assert!(wire.bool(), "the motor");
+        assert!(!wire.some(), "no recording head is down");
 
         assert_eq!(wire.at, bytes.len(), "the document's tables end early");
     }

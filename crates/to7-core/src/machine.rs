@@ -368,6 +368,25 @@ impl Machine {
         self.cassette = Some(Cassette::new(tape));
     }
 
+    /// Puts the recording head down on the tape in the reader, or lifts it.
+    ///
+    /// A frontend's `Record` switch, and nothing is written without it. The
+    /// machine drives `CTO` whenever the monitor writes, so a deck that
+    /// recorded of its own accord would overwrite a tape someone only meant
+    /// to play.
+    pub fn set_cassette_recording(&mut self, on: bool) {
+        if let Some(cassette) = &mut self.cassette {
+            cassette.set_recording(on);
+        }
+    }
+
+    /// Winds the tape in the reader back to its start, if there is one.
+    pub fn rewind_cassette(&mut self) {
+        if let Some(cassette) = &mut self.cassette {
+            cassette.rewind();
+        }
+    }
+
     /// Takes the tape back out. The pin then reads 0, an empty reader.
     pub fn eject_cassette(&mut self) {
         self.cassette = None;
@@ -728,7 +747,8 @@ impl Bus for Machine {
 }
 
 impl Clocked for Machine {
-    /// Advances the beam, the timer and the tape by an instruction's cycles.
+    /// Advances the beam, the timer and the tape by an instruction's cycles,
+    /// and records onto the tape if a head is down on it.
     ///
     /// Three peripherals move, and the beam drives a fourth thing: `CA1` is
     /// sampled after the advance and handed to the system PIA, which is where
@@ -763,15 +783,25 @@ impl Clocked for Machine {
 
         self.mc6846.tick(cycles);
 
-        // The motor is a level and not an edge, so it is read here rather
-        // than driven from the write that changed it: `CA2` says where the
-        // line *is*, every tick, and nothing has to remember to announce a
-        // change. The inversion is `to7_set_cassette_motor`'s —
-        // `state ? DISABLED : ENABLED` — and this is the one place it is
-        // applied.
+        // The cassette hears two lines, and both are read here as levels
+        // rather than driven from the writes that changed them: each says
+        // where it *is*, every tick, and nothing has to remember to announce
+        // a change.
+        //
+        // The motor is the system PIA's `CA2`. The inversion is
+        // `to7_set_cassette_motor`'s — `state ? DISABLED : ENABLED` — and
+        // this is the one place it is applied.
+        //
+        // `CTO` is the MC6846 timer's output, and while a `SAVE` runs it is
+        // the recorded signal itself: the monitor's writer at `$F116` reloads
+        // the timer for every half-period and the pin follows. It is sampled
+        // after the `tick` above, so it is the level this instruction leaves
+        // behind — and since the timer only moves it at an instruction
+        // boundary anyway, nothing falls between the two.
+        let cto = self.mc6846.cto();
         if let Some(cassette) = &mut self.cassette {
             cassette.set_motor(!self.sys_pia.ca2_line());
-            cassette.advance(cycles);
+            cassette.advance(cycles, cto);
         }
     }
 }

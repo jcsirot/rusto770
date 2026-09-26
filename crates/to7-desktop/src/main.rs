@@ -8,7 +8,7 @@
 //!
 //! Read `README.md` in this directory for how to run it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -204,6 +204,14 @@ enum Command {
     SaveState(Slot),
     /// Put the machine back as a slot of this configuration froze it.
     LoadState(Slot),
+    /// Put the recording head down on the tape, or lift it.
+    Record,
+    /// Wind the tape back to its start.
+    Rewind,
+    /// Put a fresh blank tape in, to record on.
+    BlankTape,
+    /// Write what is on the tape out as a `.k7`.
+    SaveCassette,
 }
 
 /// What a bare host key does, if it is one of ours.
@@ -273,6 +281,15 @@ const fn shortcut(code: KeyCode, modifiers: ModifiersState) -> Option<Command> {
         // no menu, and a frontend where a feature exists on two platforms out
         // of three is a frontend with two behaviours to remember.
         KeyCode::KeyA => Some(Command::About),
+        // The deck, on its four initials: Record, Blank, and `K` for the `.k7`
+        // it writes. Rewind is on `B` because it goes *back* — `W` is where
+        // macOS closes a window, and a shortcut the window system eats is a
+        // shortcut that does not exist. The same wall the function keys ran
+        // into; `H`, `M` and `Q` are behind it too.
+        KeyCode::KeyR => Some(Command::Record),
+        KeyCode::KeyB => Some(Command::Rewind),
+        KeyCode::KeyN => Some(Command::BlankTape),
+        KeyCode::KeyK => Some(Command::SaveCassette),
         _ => match slot_of(code) {
             Some(slot) if modifiers.contains(SAVE_MODIFIER) => Some(Command::SaveState(slot)),
             Some(slot) => Some(Command::LoadState(slot)),
@@ -369,14 +386,24 @@ mod menu {
 
     /// What a click on the menu asked for.
     ///
-    /// Only the entries that do something. `Play` is the mode the deck is
-    /// always in and `Record` is disabled, so neither can ask for a change.
+    /// Every entry does something now: `Play` and `Record` are the two states
+    /// of one head, so clicking either says where it should be.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Action {
         /// Choose a `.k7` and put it in.
         Insert,
+        /// Put a fresh blank tape in.
+        Blank,
         /// Take out what is in there.
         Eject,
+        /// Write what is on the tape out as a `.k7`.
+        Save,
+        /// Lift the recording head: playing is not recording.
+        Play,
+        /// Put the head down, or lift it.
+        Record,
+        /// Wind back to the start.
+        Rewind,
         /// Say what this program is.
         About,
         /// Freeze the machine into a slot.
@@ -393,9 +420,12 @@ mod menu {
         root: Menu,
         about: MenuItem,
         insert: MenuItem,
+        blank: MenuItem,
         eject: MenuItem,
+        save_cassette: MenuItem,
         play: CheckMenuItem,
         record: CheckMenuItem,
+        rewind: MenuItem,
         /// `State` → `Save State` → one entry per slot, always usable.
         save: [MenuItem; SLOTS],
         /// `State` → `Load State` → one entry per slot, usable when the slot
@@ -431,13 +461,18 @@ mod menu {
             // `Emulator::show_about`.
             let about = MenuItem::new(format!("About {}", to7_desktop::about::NAME), true, None);
             let insert = MenuItem::new("Insert Cassette…", true, None);
+            let blank = MenuItem::new("New Blank Tape", true, None);
             let eject = MenuItem::new("Eject Cassette", false, None);
-            // Checked and enabled: playing is the only thing this deck does.
+            // No ellipsis: an ellipsis promises a dialog, and this writes a
+            // named file beside the program the way `Screenshot` does. See
+            // `Emulator::save_cassette`.
+            let save_cassette = MenuItem::new("Save Cassette", false, None);
+            // The two states of one head. `Play` starts ticked because an
+            // unarmed deck plays; `refresh` keeps exactly one of the two
+            // ticked from then on.
             let play = CheckMenuItem::new("Play", false, true, None);
-            // Disabled, and labelled so that the greying explains itself
-            // rather than looking like a bug. It is wired to nothing at all —
-            // writing a tape is its own milestone.
-            let record = CheckMenuItem::new("Record (needs SAVE support)", false, false, None);
+            let record = CheckMenuItem::new("Record", false, false, None);
+            let rewind = MenuItem::new("Rewind", false, None);
 
             // No accelerators anywhere in here. The frontend's shortcuts are
             // `command` and `shortcut` in the parent module and they are not
@@ -447,10 +482,13 @@ mod menu {
             cassette
                 .append_items(&[
                     &insert,
+                    &blank,
                     &eject,
+                    &save_cassette,
                     &PredefinedMenuItem::separator(),
                     &play,
                     &record,
+                    &rewind,
                 ])
                 .ok()?;
 
@@ -510,9 +548,12 @@ mod menu {
                 root,
                 about,
                 insert,
+                blank,
                 eject,
+                save_cassette,
                 play,
                 record,
+                rewind,
                 save,
                 load,
                 shown: None,
@@ -550,9 +591,17 @@ mod menu {
                 return;
             }
             self.insert.set_enabled(items.insert);
+            self.blank.set_enabled(items.blank);
             self.eject.set_enabled(items.eject);
+            self.save_cassette.set_enabled(items.save);
             self.play.set_enabled(items.play);
             self.record.set_enabled(items.record);
+            self.rewind.set_enabled(items.rewind);
+            // Exactly one of the two is ticked, and it is the deck that says
+            // which: a click on either has already toggled its own box, and
+            // this is what puts the truth back over that guess.
+            self.play.set_checked(!items.recording);
+            self.record.set_checked(items.recording);
             self.shown = Some(items);
         }
 
@@ -587,8 +636,23 @@ mod menu {
             if id == self.insert.id() {
                 return Some(Action::Insert);
             }
+            if id == self.blank.id() {
+                return Some(Action::Blank);
+            }
             if id == self.eject.id() {
                 return Some(Action::Eject);
+            }
+            if id == self.save_cassette.id() {
+                return Some(Action::Save);
+            }
+            if id == self.play.id() {
+                return Some(Action::Play);
+            }
+            if id == self.record.id() {
+                return Some(Action::Record);
+            }
+            if id == self.rewind.id() {
+                return Some(Action::Rewind);
             }
             for slot in Slot::all() {
                 if id == self.save[states::index(slot)].id() {
@@ -598,14 +662,36 @@ mod menu {
                     return Some(Action::LoadState(slot));
                 }
             }
-            if id == self.play.id() {
-                // A check item toggles itself when clicked, and Play is not a
-                // thing that can be turned off: put the tick back.
-                self.play.set_checked(true);
-            }
             None
         }
     }
+}
+
+/// A name beside the program that nothing is using yet: `stem.ext`, then
+/// `stem-2.ext`, and so on.
+///
+/// Every file this frontend writes by itself goes through here, because
+/// nothing it writes is worth overwriting something for. Where a save dialog
+/// exists this is only the name it opens on, and the host asks about
+/// overwriting itself.
+fn free_path(stem: &str, extension: &str) -> PathBuf {
+    let mut path = PathBuf::from(format!("{stem}.{extension}"));
+    for suffix in 2..100 {
+        if !path.exists() {
+            break;
+        }
+        path = PathBuf::from(format!("{stem}-{suffix}.{extension}"));
+    }
+    path
+}
+
+/// A name for a file with nothing of its own to be called after: the second
+/// the machine is in, so that two of them are two files.
+fn stamped_path(extension: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    free_path(&format!("to7-{stamp}"), extension)
 }
 
 /// The machine, the window it is shown in, and where the loop has got to.
@@ -799,6 +885,160 @@ impl Emulator {
         self.deck.fit(self.system.bus_mut());
     }
 
+    /// The deck's rules, asked rather than assumed.
+    ///
+    /// The menu greys what must not be touched; a shortcut has nothing to
+    /// grey, so it asks the same question before acting. One rule,
+    /// `transport::items`, and not a second copy of it here — a `Cmd`+`R`
+    /// mid-`SAVE` would cut the file short exactly as the menu entry would.
+    fn deck_items(&self) -> transport::Items {
+        let motor = self
+            .system
+            .bus()
+            .cassette()
+            .is_some_and(to7_core::Cassette::motor);
+        transport::items(self.deck.is_loaded(), motor, self.deck.is_recording())
+    }
+
+    /// Puts the recording head down on the tape, or lifts it.
+    ///
+    /// Not through `Deck::fit`, which re-inserts the tape and would rewind it
+    /// on the way: the head goes down on the tape where it stands.
+    ///
+    /// Lifting writes out the burst under the head, and that is the moment the
+    /// machine's tape stops being the deck's — hence the `take_back`, without
+    /// which a reset would put the host's older copy in. See
+    /// [`to7_desktop::transport::Deck::take_back`].
+    fn set_recording(&mut self, on: bool) {
+        self.system.bus_mut().set_cassette_recording(on);
+        self.deck.set_recording(on);
+        if !on {
+            self.deck.take_back(self.system.bus());
+        }
+    }
+
+    /// Puts the head down if it is up, and lifts it if it is down.
+    fn toggle_recording(&mut self) {
+        if self.deck_items().record {
+            self.set_recording(!self.deck.is_recording());
+        }
+    }
+
+    /// Lifts the head: a deck that plays is a deck that is not recording.
+    fn stop_recording(&mut self) {
+        if self.deck_items().play && self.deck.is_recording() {
+            self.set_recording(false);
+        }
+    }
+
+    /// Winds the tape back to its start.
+    ///
+    /// The only way to hear again what a `SAVE` has just written, since the
+    /// head ends up past it. The deck is not told: it holds a tape and no
+    /// position, and where the head is has always been the machine's.
+    fn rewind_cassette(&mut self) {
+        if self.deck_items().rewind {
+            self.system.bus_mut().rewind_cassette();
+        }
+    }
+
+    /// Puts a fresh blank tape in, in the deck and in the machine at once.
+    ///
+    /// What a `SAVE` needs when there is nothing to load first, and the one
+    /// tape a file dialog cannot offer.
+    fn blank_tape(&mut self) {
+        if self.deck_items().blank {
+            self.deck.blank();
+            self.deck.fit(self.system.bus_mut());
+        }
+    }
+
+    /// Writes what is on the tape out as a `.k7`.
+    ///
+    /// **A tape with no block on it is refused.** `transport::image_of` says
+    /// so, and writing a file BASIC could never load would be worse than
+    /// saying nothing.
+    ///
+    /// The name is the caller's where a dialog can ask for one and the tape's
+    /// own where none can — see [`Emulator::choose_save_path`]. Either way it
+    /// opens on the name of the program the tape carries, because a tape is
+    /// not a screenshot: what is on it is the point, and `to7-1788629107.k7`
+    /// tells nobody what it holds.
+    fn save_cassette(&mut self) {
+        if !self.deck_items().save {
+            return;
+        }
+        // Stop before taking the tape out. Lifting the head is what writes the
+        // burst under it, and without that the last byte of the file can be
+        // short of the stop bit that frames it. The tick on `Record` goes out
+        // with it, so nothing here happens behind anybody's back.
+        self.stop_recording();
+
+        let Some(tape) = self
+            .system
+            .bus()
+            .cassette()
+            .map(|cassette| cassette.tape().clone())
+        else {
+            return;
+        };
+        let Some(image) = transport::image_of(&tape) else {
+            self.complain(
+                "There is nothing on this cassette to save",
+                "No block was found on the tape: record a program with SAVE first.",
+            );
+            return;
+        };
+        let suggested = transport::name_of_image(&image)
+            .map_or_else(|| stamped_path("k7"), |name| free_path(&name, "k7"));
+        let Some(path) = self.choose_save_path(&suggested) else {
+            return;
+        };
+        match to7_files::k7::save(&path, &image) {
+            Ok(()) => eprintln!("wrote {}", path.display()),
+            Err(e) => self.complain("The cassette could not be written", &e.to_string()),
+        }
+    }
+
+    /// Where to write the cassette, asked for in the host's own dialog.
+    ///
+    /// `None` when the dialog was cancelled, which changes nothing — the same
+    /// distinction `Emulator::choose_cassette` draws between choosing nothing
+    /// and choosing a file.
+    ///
+    /// The clock is re-originned before returning, and that is not tidiness:
+    /// the dialog is modal and holds the event loop for as long as somebody
+    /// takes to pick a name. See `Emulator::serve_the_menu`, which does the
+    /// same for the entries it serves — this one needs its own because
+    /// `Cmd`+`K` reaches it without going through the menu at all.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn choose_save_path(&mut self, suggested: &Path) -> Option<PathBuf> {
+        let path = rfd::FileDialog::new()
+            .add_filter("Thomson cassette", &["k7", "K7"])
+            .set_title("Save the cassette")
+            .set_file_name(suggested.to_string_lossy())
+            .save_file();
+        self.start = Instant::now();
+        self.frame = 0;
+        path
+    }
+
+    /// The tape's own name, where there is no dialog to ask in.
+    ///
+    /// Linux has neither a menu nor `rfd` here — the same gate, for the same
+    /// reason, as the menu itself. So the name is the one the tape suggests
+    /// and the path is printed, which is what a screenshot does too.
+    ///
+    /// It takes `self` and does not use it, and it can never answer `None`,
+    /// because the other half of the platform split does both: two shapes for
+    /// one call site would be worse than an argument that goes unread and a
+    /// refusal that cannot happen on one platform.
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+    fn choose_save_path(&mut self, suggested: &Path) -> Option<PathBuf> {
+        Some(suggested.to_path_buf())
+    }
+
     /// Reads whatever the menu has to say, and does it.
     ///
     /// The clock is re-origined afterwards, and that is not tidiness. Both
@@ -816,7 +1056,12 @@ impl Emulator {
         };
         match action {
             menu::Action::Insert => self.choose_cassette(),
+            menu::Action::Blank => self.blank_tape(),
             menu::Action::Eject => self.eject_cassette(),
+            menu::Action::Save => self.save_cassette(),
+            menu::Action::Play => self.stop_recording(),
+            menu::Action::Record => self.toggle_recording(),
+            menu::Action::Rewind => self.rewind_cassette(),
             menu::Action::About => self.show_about(),
             menu::Action::SaveState(slot) => self.save_state(slot),
             menu::Action::LoadState(slot) => self.load_state(slot),
@@ -921,7 +1166,11 @@ impl Emulator {
         // tested there; `Bar::refresh` only obeys it.
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(bar) = self.menu.as_mut() {
-            bar.refresh(transport::items(self.deck.is_loaded(), motor));
+            bar.refresh(transport::items(
+                self.deck.is_loaded(),
+                motor,
+                self.deck.is_recording(),
+            ));
             bar.refresh_slots(self.occupied);
         }
     }
@@ -1011,6 +1260,13 @@ impl Emulator {
     /// rewinding the tape**, which a real reset would not do. Same reason:
     /// this is the program starting over, not a button being modelled.
     fn reset(&mut self) {
+        // Lifting the head is what writes out the burst under it, and taking
+        // the tape back without that would lose a bit or two of a recording in
+        // progress. The deck's own head stays down, so `fit` arms the new
+        // machine again: REC is a button on the deck, and a reset of the
+        // computer does not pop it.
+        self.system.bus_mut().set_cassette_recording(false);
+        self.deck.take_back(self.system.bus());
         self.system = System::new(build(&self.roms, self.cartridge.as_ref(), &self.deck));
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.
@@ -1027,6 +1283,10 @@ impl Emulator {
             Command::About => self.show_about(),
             Command::SaveState(slot) => self.save_state(slot),
             Command::LoadState(slot) => self.load_state(slot),
+            Command::Record => self.toggle_recording(),
+            Command::Rewind => self.rewind_cassette(),
+            Command::BlankTape => self.blank_tape(),
+            Command::SaveCassette => self.save_cassette(),
         }
     }
 
@@ -1167,20 +1427,7 @@ impl Emulator {
     /// pick up, and it is why the encoder is in `to7-files` rather than in
     /// either caller.
     fn screenshot(&self) {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-
-        let mut path = PathBuf::from(format!("to7-{stamp}.png"));
-        // A second screenshot inside the same second must not overwrite the
-        // first.
-        for suffix in 2..100 {
-            if !path.exists() {
-                break;
-            }
-            path = PathBuf::from(format!("to7-{stamp}-{suffix}.png"));
-        }
-
+        let path = stamped_path("png");
         let png = to7_files::screenshot::png(&self.system.bus().frame());
         match std::fs::write(&path, png) {
             Ok(()) => eprintln!("wrote {}", path.display()),
@@ -1467,9 +1714,17 @@ mod tests {
             .filter_map(|named| command(Host::Named(named)))
             .collect();
         let mut combos: Vec<Command> = Vec::new();
-        for code in [KeyCode::KeyF, KeyCode::KeyS, KeyCode::KeyA]
-            .into_iter()
-            .chain(DIGITS)
+        for code in [
+            KeyCode::KeyF,
+            KeyCode::KeyS,
+            KeyCode::KeyA,
+            KeyCode::KeyR,
+            KeyCode::KeyB,
+            KeyCode::KeyN,
+            KeyCode::KeyK,
+        ]
+        .into_iter()
+        .chain(DIGITS)
         {
             for modifiers in [COMMAND_MODIFIER, COMMAND_MODIFIER | SAVE_MODIFIER] {
                 combos.extend(shortcut(code, modifiers));
@@ -1481,6 +1736,12 @@ mod tests {
             Command::Fullscreen,
             Command::Screenshot,
             Command::About,
+            // The deck. These four matter more than the rest: Linux has no
+            // menu, so a key is the only way to reach them there at all.
+            Command::Record,
+            Command::Rewind,
+            Command::BlankTape,
+            Command::SaveCassette,
         ];
         wanted.extend(
             Slot::all().flat_map(|slot| [Command::SaveState(slot), Command::LoadState(slot)]),

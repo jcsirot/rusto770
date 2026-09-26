@@ -30,15 +30,11 @@
 //! The layout was read off a recording of `SAVE` on a real TO7/70 ROM set,
 //! decoded with `to7-tools wav-to-k7`: nothing in it is guessed.
 
-use std::path::{Path, PathBuf};
+use to7_files::k7;
 
-use to7_core::{Cartridge, Key, Machine, System};
-use to7_files::{k7, romset};
+mod common;
 
-/// Where BASIC 1.0 keeps its program: the start pointer at `$611C` reads
-/// `$65F5` on a machine that has just started BASIC, and that is where
-/// `LOAD` copies a program to.
-const PROGRAM_START: u16 = 0x65F5;
+use common::{PROGRAM_START, at_the_prompt, root};
 
 /// BASIC 1.0's token for `PRINT`, as the recording of `SAVE` carries it.
 const PRINT: u8 = 0xAB;
@@ -82,20 +78,6 @@ fn long_program() -> Vec<u8> {
     tokenised(&lines)
 }
 
-/// How long a key is held, and how long the machine runs after it comes back
-/// up. Two hundred thousand cycles is a fifth of a second, which is longer
-/// than the monitor's own repeat delay and short enough that a line of typing
-/// costs about a second.
-const HELD: u64 = 120_000;
-const BETWEEN: u64 = 200_000;
-
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("the workspace root is two levels up from this crate")
-}
-
 /// A tape carrying one named program, built the way `SAVE` builds one.
 ///
 /// **Ten filler bytes before each block**, which is what `SAVE` writes, and
@@ -123,71 +105,6 @@ fn tape(program: &[u8]) -> to7_core::Tape {
         .tape()
 }
 
-/// The machine, mid-run.
-struct Session {
-    system: System<Machine>,
-}
-
-impl Session {
-    fn run(&mut self, cycles: u64) {
-        let end = self.system.cpu().cycles + cycles;
-        while self.system.cpu().cycles < end {
-            if self.system.step().is_err() {
-                return;
-            }
-        }
-    }
-
-    /// Types a line, a key at a time.
-    fn type_keys(&mut self, keys: &[Key]) {
-        for &key in keys {
-            self.system.bus_mut().set_key(key, true);
-            self.run(HELD);
-            self.system.bus_mut().set_key(key, false);
-            self.run(BETWEEN);
-        }
-    }
-
-    fn peek(&self, addr: u16) -> u8 {
-        self.system.bus().peek(addr)
-    }
-}
-
-/// Boots with BASIC in the slot and the tape in the reader, at the prompt.
-///
-/// `1` is held from the reset because that is the key the monitor's menu
-/// wants and a held key needs no timing — the same trick `to7-tools`' video
-/// captures use. It types itself a few times before it is let go, so the
-/// first thing typed here is an `Enter` to clear the line.
-fn at_the_prompt(tape: to7_core::Tape) -> Option<Session> {
-    let romset = root().join("roms/to770.zip");
-    let cartridge = root().join("roms/basic.m7");
-    if !romset.exists() || !cartridge.exists() {
-        eprintln!(
-            "skipped: needs {} and {} — see roms/README.md",
-            romset.display(),
-            cartridge.display()
-        );
-        return None;
-    }
-    let roms = romset::load(&romset).expect("the romset loads");
-    let image = std::fs::read(&cartridge).expect("the cartridge reads");
-    let cartridge = Cartridge::load(&image).expect("the cartridge is a legal image");
-
-    let mut machine = Machine::with_cartridge(&roms.monitor, &roms.mc6846, Some(cartridge));
-    machine.set_key(Key::D1, true);
-    machine.insert_cassette(tape);
-
-    let mut session = Session {
-        system: System::new(machine),
-    };
-    session.run(2_600_000);
-    session.system.bus_mut().set_key(Key::D1, false);
-    session.run(500_000);
-    session.type_keys(&[Key::Enter]);
-    Some(session)
-}
-
 /// The payoff: `LOAD` typed at BASIC's prompt reads a program off a tape we
 /// built, and it lands, byte for byte, where BASIC keeps its program.
 #[test]
@@ -202,7 +119,7 @@ fn basic_loads_a_program_from_a_tape_we_built() {
         "the motor must be off until a program asks for it"
     );
 
-    session.type_keys(&[Key::L, Key::O, Key::A, Key::D, Key::Enter]);
+    session.type_text("LOAD\n");
     assert!(
         session
             .system
@@ -217,9 +134,7 @@ fn basic_loads_a_program_from_a_tape_we_built() {
     // finish and stop the motor, and short enough to notice that it has not.
     session.run(40_000_000);
 
-    let loaded: Vec<u8> = (0..program.len())
-        .map(|i| session.peek(PROGRAM_START + i as u16))
-        .collect();
+    let loaded = session.peek_bytes(PROGRAM_START, program.len());
     assert_eq!(
         loaded, program,
         "the program in memory is not the one on the tape"
@@ -242,12 +157,10 @@ fn basic_loads_a_program_that_spans_several_blocks() {
     let Some(mut session) = at_the_prompt(tape(&program)) else {
         return;
     };
-    session.type_keys(&[Key::L, Key::O, Key::A, Key::D, Key::Enter]);
+    session.type_text("LOAD\n");
     session.run(60_000_000);
 
-    let loaded: Vec<u8> = (0..program.len())
-        .map(|i| session.peek(PROGRAM_START + i as u16))
-        .collect();
+    let loaded = session.peek_bytes(PROGRAM_START, program.len());
     assert_eq!(
         loaded, program,
         "the program in memory is not the one on the tape"
@@ -278,12 +191,10 @@ fn basic_loads_a_program_that_basic_saved() {
     let Some(mut session) = at_the_prompt(k7.tape()) else {
         return;
     };
-    session.type_keys(&[Key::L, Key::O, Key::A, Key::D, Key::Enter]);
+    session.type_text("LOAD\n");
     session.run(60_000_000);
 
-    let loaded: Vec<u8> = (0..program.len())
-        .map(|i| session.peek(PROGRAM_START + i as u16))
-        .collect();
+    let loaded = session.peek_bytes(PROGRAM_START, program.len());
     assert_eq!(
         loaded, program,
         "the program in memory is not the one BASIC saved"
@@ -330,12 +241,10 @@ fn basic_loads_a_dump_with_imperfect_filler() {
     let Some(mut session) = at_the_prompt(k7.tape()) else {
         return;
     };
-    session.type_keys(&[Key::L, Key::O, Key::A, Key::D, Key::Enter]);
+    session.type_text("LOAD\n");
     session.run(40_000_000);
 
-    let loaded: Vec<u8> = (0..program.len())
-        .map(|i| session.peek(PROGRAM_START + i as u16))
-        .collect();
+    let loaded = session.peek_bytes(PROGRAM_START, program.len());
     assert_eq!(loaded, program);
 }
 
@@ -355,12 +264,10 @@ fn basic_itself_refuses_a_block_whose_checksum_is_wrong() {
     let Some(mut session) = at_the_prompt(k7.tape()) else {
         return;
     };
-    session.type_keys(&[Key::L, Key::O, Key::A, Key::D, Key::Enter]);
+    session.type_text("LOAD\n");
     session.run(40_000_000);
 
-    let loaded: Vec<u8> = (0..program.len())
-        .map(|i| session.peek(PROGRAM_START + i as u16))
-        .collect();
+    let loaded = session.peek_bytes(PROGRAM_START, program.len());
     assert_ne!(loaded, program, "BASIC loaded a block with a bad checksum");
     assert!(
         session.system.bus().cassette().is_some_and(|c| !c.motor()),
@@ -385,12 +292,10 @@ fn basic_loads_a_program_written_from_its_text() {
     let Some(mut session) = at_the_prompt(k7.tape()) else {
         return;
     };
-    session.type_keys(&[Key::L, Key::O, Key::A, Key::D, Key::Enter]);
+    session.type_text("LOAD\n");
     session.run(40_000_000);
 
-    let loaded: Vec<u8> = (0..program.len())
-        .map(|i| session.peek(PROGRAM_START + i as u16))
-        .collect();
+    let loaded = session.peek_bytes(PROGRAM_START, program.len());
     assert_eq!(loaded, program);
     assert!(
         session.system.bus().cassette().is_some_and(|c| !c.motor()),
