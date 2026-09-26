@@ -45,7 +45,7 @@
 //!
 //! # The start block carries the name, and that is the whole directory
 //!
-//! There is no catalogue on a tape and no way to seek: `CLOAD"NAME"` and
+//! There is no catalogue on a tape and no way to seek: `LOAD"NAME"` and
 //! `SKIPF"NAME"` read block after block and compare each start block's name
 //! with the one asked for. So a parser that returned a flat byte stream would
 //! leave nothing to compare against, and [`K7::programs`] exists for that.

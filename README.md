@@ -386,12 +386,10 @@ as an I/O error — as it does, at the same line, on a damaged dump in MAME.
 
 ![LOAD reading a tape we built](docs/to770-cassette-load.png)
 
-Two things about that picture are worth naming. The command is **`LOAD`, not
-`CLOAD`** — BASIC 1.0 does not have the word, whatever other Microsoft BASICs
-call it; its keyword table holds `LOAD`, `SAVE`, `SKIPF` and `MOTOR`. And the
-checksum rule is **not MAME's**, because MAME never checks one on a TO7: it was
-read out of BASIC's own block reader at `$3AA7`, which starts its sum at type
-plus size and demands the byte on tape equal it. The same disassembly gave up
+One thing about that picture is worth naming: the checksum rule is **not
+MAME's**, because MAME never checks one on a TO7. It was read out of BASIC's
+own block reader at `$3AA7`, which starts its sum at type plus size and
+demands the byte on tape equal it. The same disassembly gave up
 one more requirement, found by watching the machine hang on a tape that broke
 it: a block needs **five consecutive `$FF` bytes** in front of it or the reader
 never synchronises.

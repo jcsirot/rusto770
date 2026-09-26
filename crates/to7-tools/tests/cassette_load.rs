@@ -11,14 +11,6 @@
 //! marker, reads the type and the size, checks the checksum and copies the
 //! data into its own buffer. If any one of those is wrong the test fails.
 //!
-//! # `LOAD`, not `CLOAD`
-//!
-//! The milestone that asked for this called the command `CLOAD`, which is
-//! what Microsoft BASIC calls it elsewhere. **BASIC 1.0 on a TO7/70 does not
-//! have it**: its keyword table holds `LOAD`, `SAVE`, `SKIPF` and `MOTOR`,
-//! and `CLOAD` typed at the prompt is a syntax error. Checked by searching
-//! the cartridge image for the words themselves.
-//!
 //! # What this asserts
 //!
 //! That a tokenised BASIC program recorded the way BASIC's own `SAVE` records

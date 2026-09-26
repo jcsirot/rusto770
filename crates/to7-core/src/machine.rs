@@ -362,7 +362,7 @@ impl Machine {
     /// It can be done at any time, unlike the cartridge, because that is what
     /// a cassette *is*: the tape is put in and the program is asked for
     /// afterwards. The head does not move until the motor starts, so a tape
-    /// inserted at reset is still at its first bit whenever `CLOAD` gets
+    /// inserted at reset is still at its first bit whenever `LOAD` gets
     /// round to it.
     pub fn insert_cassette(&mut self, tape: Tape) {
         self.cassette = Some(Cassette::new(tape));

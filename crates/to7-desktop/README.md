@@ -22,10 +22,9 @@ cargo run --release -p to7-desktop -- roms/to770.zip \
     --cartridge roms/basic.m7 --cassette ~/tapes/something.k7
 ```
 
-Then `LOAD` at BASIC's prompt — **not** `CLOAD`, which BASIC 1.0 does not
-have. The tape is rewound and its motor is off until a program asks for it, so
-it can be given at start-up whatever happens afterwards; `Escape` rewinds it,
-because a reset here is a cold start. See `docs/cassette.md`.
+Then `LOAD` at BASIC's prompt. The tape is rewound and its motor is off until
+a program asks for it, so it can be given at start-up whatever happens
+afterwards; `Escape` rewinds it, because a reset here is a cold start. See `docs/cassette.md`.
 
 It does not have to be given at start-up: on macOS and Windows the **Cassette
 menu** puts one in at any time. See "The cassette menu" below.
