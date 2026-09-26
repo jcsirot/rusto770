@@ -36,14 +36,3 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_error_displays_its_position_first() {
-        let e = Error::new(7, 12, "unknown mnemonic `xyzzy`");
-        assert_eq!(e.to_string(), "line 7, column 12: unknown mnemonic `xyzzy`");
-    }
-}

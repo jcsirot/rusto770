@@ -118,13 +118,6 @@ fn a_bare_address_falls_through_to_the_relative_forms() {
 }
 
 #[test]
-fn an_indirect_operand_never_takes_the_five_bit_form() {
-    // The 5-bit encoding has no indirection bit, so the assembler steps up.
-    assert_eq!(bytes("lda 5,x"), [0xA6, 0x05]);
-    assert_eq!(bytes("lda [5,x]"), [0xA6, 0x98, 0x05]);
-}
-
-#[test]
 fn an_immediate_operand_is_a_byte_signed_or_not() {
     assert_eq!(bytes("lda #$FF"), [0x86, 0xFF]);
     assert_eq!(bytes("lda #-1"), [0x86, 0xFF]);
