@@ -32,16 +32,16 @@
 //! in `README.md`. Nothing here scores anything; it only keeps two captures
 //! from being mistaken for each other.
 //!
-//! FNV-1a is written out here rather than taken from a crate, for the reason
-//! `rng` gives about the corpus sampler: a digest that decides whether a
-//! measurement is admissible has to mean the same thing in five years, and
-//! thirty lines that cannot change are a better guarantee of that than a
-//! dependency that can. It is not a security property — nothing here defends
-//! against a forged image, only against a forgotten one.
+//! The digest is [`Fnv1a`], the function that already fingerprints the ROMs
+//! in a save state and checksums a save file, rather than a second copy of it
+//! here; its published-vector test lives beside it in `to7-core`. It is not a
+//! security property — nothing here defends against a forged image, only
+//! against a forgotten one.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use to7_core::snapshot::Fnv1a;
 use to7_core::{Cartridge, Key};
 use to7_files::Image;
 
@@ -160,7 +160,7 @@ impl Configuration {
                 file: image.file.clone(),
                 bytes: image.bytes.len(),
                 banks: image.cartridge().banks(),
-                digest: format!("{:016x}", fnv1a64(&image.bytes)),
+                digest: format!("{:016x}", Fnv1a::of(&image.bytes)),
             }),
         }
     }
@@ -308,35 +308,9 @@ pub fn mame_cart_argument(image: Option<&str>) -> String {
     image.map_or_else(String::new, |path| format!(" -cart \"{path}\""))
 }
 
-/// FNV-1a, 64-bit, as Fowler, Noll and Vo defined it.
-///
-/// Thirty seconds to write and impossible to drift. See the module docs for
-/// why it is not a dependency.
-#[must_use]
-pub fn fnv1a64(bytes: &[u8]) -> u64 {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-
-    let mut hash = OFFSET_BASIS;
-    for &byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(PRIME);
-    }
-    hash
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The reference vectors from the FNV authors' own test suite. A digest
-    /// nobody can check against anything is worth nothing.
-    #[test]
-    fn fnv1a_matches_its_published_vectors() {
-        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
-        assert_eq!(fnv1a64(b"foobar"), 0x8594_4171_f739_67e8);
-    }
 
     fn image(file: &str, bytes: Vec<u8>) -> Configuration {
         Configuration {
