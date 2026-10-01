@@ -1073,7 +1073,8 @@ impl Emulator {
         self.feedback();
     }
 
-    /// Nothing to serve where there is no menu. See the [`menu`] module.
+    /// Nothing to serve where there is no menu. See the `menu` module, which
+    /// is compiled on macOS and Windows only, so a link to it would dangle here.
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     #[allow(clippy::unused_self)]
     const fn serve_the_menu(&mut self) {}
