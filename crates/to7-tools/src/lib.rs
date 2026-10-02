@@ -96,17 +96,18 @@
 //!
 //! # What the sweep covers, and the gap that is a decision
 //!
-//! Every opcode **whose `PC` continues linearly**, and only those. Every
-//! branch short and long, `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `RTI`, the three
-//! `SWI`s, `CWAI` and `SYNC` are out, because the trampoline that follows each
-//! case depends on the instruction falling through to it.
+//! **262 of the 268 implemented opcodes**: the 221 whose `PC` continues
+//! linearly, and the 41 that move it (every branch short and long, `JMP`,
+//! `JSR`, `BSR`, `LBSR` and `RTS`), which are a group of their own,
+//! [`control`], with batches of their own.
 //!
-//! They are **deferred, not abandoned**, and the gap is narrower than it
-//! looks: the branch conditions already have a *better* oracle than MAME in
-//! `branches.rs`, which checks all 65536 operand pairs against Rust's own
-//! `i8` and `u8` ordering, and the interrupt instructions have
-//! `interrupts.rs`. A later task brings branches in with a trampoline on both
-//! the taken and the fall-through path.
+//! The six that are out are the interrupt machinery, and that is a decision:
+//! `RTI`, `SWI`, `SWI2`, `SWI3`, `CWAI` and `SYNC`. The corpus tests nothing
+//! about interrupts and the harness guarantees none is ever raised, which the
+//! check that discards a case that landed somewhere unplanned depends on. `SWI`
+//! vectors into the monitor ROM, `CWAI` and `SYNC` wait for a line nothing will
+//! assert, and `RTI` is checked byte by byte by `stack.rs` while `interrupts.rs`
+//! covers all six.
 //!
 //! Undocumented opcodes are out by policy: they trap in `m6809`, so there is
 //! nothing to compare.
@@ -122,6 +123,7 @@ pub mod case;
 pub mod catalog;
 pub mod compare;
 pub mod config;
+pub mod control;
 pub mod corpus;
 pub mod coverage;
 pub mod harvest;

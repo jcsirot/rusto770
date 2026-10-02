@@ -20,7 +20,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::batch::Manifest;
-use crate::corpus::{Case, Filed, SCRATCH_LEN, State};
+use crate::corpus::{Case, Filed, Route, SCRATCH_LEN, State};
 use crate::coverage::{self, Coverage};
 use crate::trace::TraceLine;
 
@@ -158,22 +158,47 @@ pub fn one(lines: &[TraceLine], manifest: &Manifest) -> (Vec<Filed>, Vec<Discard
 
         seen.insert(case.address);
 
-        if after.pc != case.trampoline {
+        // A case that only ever falls through has the trampoline for its one
+        // landing; one that moves `PC` has a set of them.
+        let control = !case.landings.is_empty();
+        let allowed = case.allowed();
+        if !allowed.contains(&after.pc) {
             // No trace line is emitted for a vector fetch, so a PC that went
-            // somewhere unexpected is the only trace an interrupt leaves.
+            // somewhere unexpected is the only trace an interrupt leaves. For a
+            // branch it also catches one that went somewhere nobody planned.
+            let planned: Vec<String> = allowed.iter().map(|a| format!("${a:04X}")).collect();
             discards.push(discard(format!(
-                "landed on ${:04X}, not the trampoline at ${:04X} \
+                "landed on ${:04X}, not {} {} \
                  (an interrupt between the two lines would look exactly like this); \
                  totalcycles gap {}",
                 after.pc,
-                case.trampoline,
+                if control {
+                    "one of the planned landings"
+                } else {
+                    "the trampoline at"
+                },
+                planned.join(", "),
                 after.cycles - before.cycles
             )));
             continue;
         }
 
+        // Which way it went is read off the trace: `PC` either went on to the
+        // next instruction or it did not. The layout guarantees no target is
+        // the fall-through, so the two cannot be confused.
+        let fall_through = before.pc.wrapping_add(case.bytes.len() as u16);
+        let route = control.then_some({
+            if after.pc == fall_through {
+                Route::NotTaken
+            } else {
+                Route::Taken
+            }
+        });
+
+        // The instruction's length is only meaningful on the way that falls
+        // through, which is every path of a linear case.
         let advance = after.pc.wrapping_sub(before.pc) as usize;
-        if advance != case.bytes.len() {
+        if route != Some(Route::Taken) && advance != case.bytes.len() {
             discards.push(discard(format!(
                 "PC advanced by {advance} bytes, the manifest says the instruction is {} long",
                 case.bytes.len()
@@ -198,6 +223,7 @@ pub fn one(lines: &[TraceLine], manifest: &Manifest) -> (Vec<Filed>, Vec<Discard
                 initial: state(before),
                 final_state: state(after),
                 cycles,
+                path: route,
             },
         });
     }
@@ -213,4 +239,136 @@ pub fn one(lines: &[TraceLine], manifest: &Manifest) -> (Vec<Filed>, Vec<Discard
     }
 
     (cases, discards)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::batch::ManifestCase;
+
+    fn line(cycles: u64, pc: u16) -> TraceLine {
+        TraceLine {
+            cycles,
+            pc,
+            a: 0,
+            b: 0,
+            x: 0,
+            y: 0,
+            u: 0,
+            s: 0x8000,
+            dp: 0x70,
+            cc: 0xD0,
+            scratch: vec![0; SCRATCH_LEN],
+            disassembly: String::new(),
+            read: None,
+            peripheral: None,
+        }
+    }
+
+    fn case(address: u16, bytes: &[u8], trampoline: Option<u16>, landings: &[u16]) -> ManifestCase {
+        ManifestCase {
+            address,
+            name: "case".to_owned(),
+            mnemonic: "BEQ".to_owned(),
+            group: "control".to_owned(),
+            addressing_mode: "relative8".to_owned(),
+            bytes: bytes.to_vec(),
+            trampoline,
+            landings: landings.to_vec(),
+        }
+    }
+
+    fn manifest(cases: Vec<ManifestCase>) -> Manifest {
+        Manifest {
+            batch: "control-99".to_owned(),
+            cases,
+        }
+    }
+
+    /// A branch to a planned landing is `taken`, one that went on to the
+    /// trampoline is `not taken`, and both come off the trace alone.
+    #[test]
+    fn the_path_is_read_off_where_the_trace_went() {
+        let m = manifest(vec![case(
+            0x6010,
+            &[0x27, 0x10],
+            Some(0x6012),
+            &[0x6012, 0x6030],
+        )]);
+        let taken = [line(100, 0x6010), line(103, 0x6030)];
+        let (cases, discards) = one(&taken, &m);
+        assert!(discards.is_empty(), "{discards:?}");
+        assert_eq!(cases[0].case.path, Some(Route::Taken));
+        assert_eq!(cases[0].case.cycles, 3);
+
+        let fell = [line(100, 0x6010), line(103, 0x6012)];
+        let (cases, discards) = one(&fell, &m);
+        assert!(discards.is_empty(), "{discards:?}");
+        assert_eq!(cases[0].case.path, Some(Route::NotTaken));
+    }
+
+    /// A linear case has no path: the first sweep's files must not grow one.
+    #[test]
+    fn a_linear_case_has_no_path() {
+        let m = manifest(vec![case(0x6010, &[0x8B, 0x01], Some(0x6012), &[])]);
+        let (cases, discards) = one(&[line(10, 0x6010), line(12, 0x6012)], &m);
+        assert!(discards.is_empty());
+        assert_eq!(cases[0].case.path, None);
+    }
+
+    /// The one interrupt detector, and now also a branch that went somewhere
+    /// nobody planned: still a discard, and a discard still fails the run.
+    #[test]
+    fn a_landing_outside_the_set_is_a_discard() {
+        let m = manifest(vec![case(
+            0x6010,
+            &[0x27, 0x10],
+            Some(0x6012),
+            &[0x6012, 0x6030],
+        )]);
+        let (cases, discards) = one(&[line(100, 0x6010), line(103, 0x6040)], &m);
+        assert!(cases.is_empty());
+        assert_eq!(discards.len(), 1);
+        assert!(
+            discards[0].reason.contains("planned landings"),
+            "{}",
+            discards[0]
+        );
+    }
+
+    /// `BRA` has no fall-through: reaching its trampoline is unplanned.
+    #[test]
+    fn falling_through_an_unconditional_branch_is_a_discard() {
+        let m = manifest(vec![case(0x6010, &[0x20, 0x10], Some(0x6012), &[0x6030])]);
+        let (cases, discards) = one(&[line(100, 0x6010), line(103, 0x6012)], &m);
+        assert!(cases.is_empty());
+        assert_eq!(discards.len(), 1);
+    }
+
+    /// An `RTS` is a case with no trampoline: it lands on its call's, which is
+    /// not the next byte, and that is still a clean, taken path.
+    #[test]
+    fn an_rts_lands_on_the_trampoline_of_its_call() {
+        let mut rts = case(0x6100, &[0x39], None, &[0x6022]);
+        rts.mnemonic = "RTS".to_owned();
+        let m = manifest(vec![rts]);
+        let (cases, discards) = one(&[line(50, 0x6100), line(55, 0x6022)], &m);
+        assert!(discards.is_empty(), "{discards:?}");
+        assert_eq!(cases[0].case.path, Some(Route::Taken));
+        assert_eq!(cases[0].case.cycles, 5);
+    }
+
+    /// A case whose first line never shows up was never run.
+    #[test]
+    fn a_case_that_was_never_reached_is_a_discard() {
+        let m = manifest(vec![case(
+            0x6010,
+            &[0x27, 0x10],
+            Some(0x6012),
+            &[0x6012, 0x6030],
+        )]);
+        let (_, discards) = one(&[line(1, 0x6000), line(3, 0x6005)], &m);
+        assert_eq!(discards.len(), 1);
+        assert!(discards[0].reason.contains("never reached"));
+    }
 }

@@ -24,9 +24,12 @@ harmless, because the trace says which state it really was.
 
 ## What is in it
 
-7072 cases: every one of the **221 opcodes whose `PC` continues linearly**, 32
-cases each, laid out as `corpus/<group>/<mnemonic>.json` with `index.json`
-listing them.
+8512 cases: **262 of the 268 implemented opcodes**, 32 cases each (the `RTS` has
+one per call, 160), laid out as `corpus/<group>/<mnemonic>.json` with
+`index.json` listing them. 221 of them continue linearly; the other 41 are
+branches, jumps, calls and returns, in the group `control`. `RTI`, `SWI`,
+`SWI2`, `SWI3`, `CWAI` and `SYNC` are left out on purpose: the corpus tests
+nothing about interrupts, and none is ever raised during a run.
 
 ```
 corpus/arithmetic/adda.json    128 cases
@@ -55,9 +58,26 @@ directory does not affect where they land.
 
 `work/` is gitignored. `corpus/` is committed.
 
+The control sweep is generated on its own, so that adding it never means running
+MAME over the first sweep again:
+
+```sh
+cargo run -p to7-tools -- generate --out-dir work --sweep control
+MAME=/opt/local/bin/mame MAME_HOME=~/Games/mame work/run-mame.sh
+cargo run -p to7-tools -- harvest --work-dir work --corpus-dir corpus
+```
+
+`--sweep` is `all` by default, `linear` for the `batch-NN` alone. The runner
+script lists only the batches that were generated, and `harvest` reads every
+manifest in `work/`, so after a control-only run it harvests all 18 batches from
+their traces. `--sweep linear` regenerates the first thirteen batches byte for
+byte (compare the `.asm`, `.dbg` and `.manifest.json` against the files in
+`work/`), which is how the committed corpus is known to be unchanged.
+
 ### How long, and why it should not run in CI
 
-**About 90 minutes**, 13 batches at roughly six and a half minutes each. Almost
+**About 90 minutes** for the first sweep, 13 batches at roughly six and a half
+minutes each, and about half an hour more for the control sweep's five. Almost
 all of that is the debugger script: it pokes the program in one `b@` line at a
 time, and a batch is around 10700 lines. The 40-case batch this pipeline
 started from had 900 lines and took twenty seconds.
@@ -75,6 +95,10 @@ harvester then prints one line per batch:
 ```
 batch-00    1658 lines    549 cases    0 discarded
 ```
+
+A control batch is harvested the same way, and the harvester then prints how
+each conditional branch went (taken / not taken, at least four each way or it
+fails) and the range of offsets covered.
 
 **The expected discard count is zero, and the harvester exits non-zero if it is
 not.** The monitor never runs, so the MC6846 timer is never armed and both PIA

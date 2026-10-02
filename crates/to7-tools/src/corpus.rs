@@ -32,6 +32,37 @@ pub struct Case {
     pub final_state: State,
     /// How many cycles MAME charged for it.
     pub cycles: u64,
+    /// For a branch, jump, call or return: which way it went. **Read from the
+    /// trace, never from the generator** -- the generator decides where an
+    /// instruction could go, the trace says where it did.
+    ///
+    /// Absent from every other case, and left out of the JSON then, so the
+    /// files of the first sweep are what they always were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Route>,
+}
+
+/// Which way a control-flow instruction went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Route {
+    /// `PC` went somewhere other than the next instruction. Always the case for
+    /// `BRA`, a jump, a call and a return.
+    #[serde(rename = "taken")]
+    Taken,
+    /// `PC` went on to the next instruction.
+    #[serde(rename = "not taken")]
+    NotTaken,
+}
+
+impl Route {
+    /// How the JSON spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Taken => "taken",
+            Self::NotTaken => "not taken",
+        }
+    }
 }
 
 /// The registers and the scratch window, at one instant.
@@ -94,10 +125,13 @@ pub fn to_json(cases: &[Case]) -> String {
     let mut out = String::from("[\n");
     for (i, case) in cases.iter().enumerate() {
         let comma = if i + 1 == cases.len() { "" } else { "," };
+        let path = case.path.map_or_else(String::new, |p| {
+            format!(",\n    \"path\": \"{}\"", p.as_str())
+        });
         let _ = write!(
             out,
             "  {{\n    \"name\": {:?},\n    \"bytes\": [{}],\n    \"initial\": {},\n    \
-             \"final\": {},\n    \"cycles\": {}\n  }}{comma}\n",
+             \"final\": {},\n    \"cycles\": {}{path}\n  }}{comma}\n",
             case.name,
             numbers(&case.bytes),
             state_to_json(&case.initial),
@@ -158,6 +192,7 @@ mod tests {
             initial: state(0x64),
             final_state: state(0x2D),
             cycles: 2,
+            path: None,
         }
     }
 
@@ -170,6 +205,24 @@ mod tests {
         let json = to_json(&cases);
         let parsed: Vec<Case> = serde_json::from_str(&json).expect("valid JSON");
         assert_eq!(parsed, cases);
+    }
+
+    /// A control case carries the way it went, on a line of its own, and the
+    /// writer must hand it back as it was given.
+    #[test]
+    fn the_path_survives_the_round_trip_and_only_control_cases_have_one() {
+        let mut taken = case("BEQ relative #1");
+        taken.path = Some(Route::Taken);
+        let mut fell = case("BEQ relative #2");
+        fell.path = Some(Route::NotTaken);
+        let cases = vec![taken, fell, case("ADDA immediate #1")];
+        let json = to_json(&cases);
+        assert!(json.contains("\"path\": \"taken\""));
+        assert!(json.contains("\"path\": \"not taken\""));
+        assert_eq!(json.matches("\"path\"").count(), 2);
+        let parsed: Vec<Case> = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(parsed, cases);
+        assert_eq!(json.lines().count(), 2 + 8 + 8 + 7);
     }
 
     /// Seven lines per case, and the two states one line each. This is the

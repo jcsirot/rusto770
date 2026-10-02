@@ -51,6 +51,9 @@ pub enum Group {
     SixteenBit,
     Transfers,
     Stack,
+    /// Everything that moves `PC`: branches, jumps, calls and returns. Its
+    /// counterpart in the hand-written suite is `branches.rs`.
+    Control,
 }
 
 impl Group {
@@ -64,17 +67,19 @@ impl Group {
             Self::SixteenBit => "sixteen_bit",
             Self::Transfers => "transfers",
             Self::Stack => "stack",
+            Self::Control => "control",
         }
     }
 
     /// Every group, so the replay test can check none went missing.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Loads,
         Self::Arithmetic,
         Self::Rmw,
         Self::SixteenBit,
         Self::Transfers,
         Self::Stack,
+        Self::Control,
     ];
 }
 
@@ -184,29 +189,99 @@ fn group(name: &str) -> Group {
 
         "PSHS" | "PULS" | "PSHU" | "PULU" => Group::Stack,
 
+        // Every branch, short and long, plus the jumps, the calls and `RTS`.
+        n if is_control(n) => Group::Control,
+
         // `TFR`, `EXG`, `ANDCC`, `ORCC`, `ABX`, `MUL`, `SEX`, `DAA` and `NOP`.
         _ => Group::Transfers,
     }
 }
 
-/// Whether an opcode's `PC` continues to the next instruction.
-///
-/// This is what the trampoline after each case depends on, so everything that
-/// jumps, calls, returns or waits is out of scope here. They are deferred, not
-/// abandoned — see the crate documentation.
-fn is_linear(name: &str, mode: AddrMode) -> bool {
-    if matches!(mode, AddrMode::Relative8 | AddrMode::Relative16) {
-        return false; // every branch, short and long
-    }
-    !matches!(
-        name,
-        "JMP" | "JSR" | "BSR" | "LBSR" | "RTS" | "RTI" | "SWI" | "SWI2" | "SWI3" | "CWAI" | "SYNC"
-    )
+/// What an opcode does to `PC`, as far as the sweep is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// `PC` continues to the next instruction: the first sweep.
+    Linear,
+    /// A branch, jump, call or return: the control sweep.
+    Control,
+    /// `RTI`, the three `SWI`s, `CWAI` and `SYNC`. Out of scope, deliberately:
+    /// the corpus tests nothing about interrupts, the harness guarantees none is
+    /// ever raised, and `SWI` would vector into the monitor ROM while `CWAI` and
+    /// `SYNC` wait for a line nothing will assert. `stack.rs` and
+    /// `interrupts.rs` cover them.
+    Interrupt,
 }
 
-/// Every opcode the sweep covers, in page and opcode order.
+/// Whether `name` is a branch, jump, call or return.
+fn is_control(name: &str) -> bool {
+    matches!(name, "JMP" | "JSR" | "BSR" | "LBSR" | "RTS") || is_branch(name)
+}
+
+/// Whether `name` is a short or long branch (`BSR` and `LBSR` are calls).
+#[must_use]
+pub fn is_branch(name: &str) -> bool {
+    let short = name.strip_prefix('L').unwrap_or(name);
+    name != "LBSR"
+        && matches!(
+            short,
+            "BRA"
+                | "BRN"
+                | "BHI"
+                | "BLS"
+                | "BCC"
+                | "BCS"
+                | "BNE"
+                | "BEQ"
+                | "BVC"
+                | "BVS"
+                | "BPL"
+                | "BMI"
+                | "BGE"
+                | "BLT"
+                | "BGT"
+                | "BLE"
+        )
+}
+
+/// Whether a branch tests a condition: the 28 that have two paths to be told
+/// apart. `BRA` and `LBRA` always branch, `BRN` and `LBRN` never do.
+#[must_use]
+pub fn is_conditional_branch(name: &str) -> bool {
+    is_branch(name) && !matches!(name, "BRA" | "LBRA" | "BRN" | "LBRN")
+}
+
+fn class(name: &str) -> Class {
+    if matches!(name, "RTI" | "SWI" | "SWI2" | "SWI3" | "CWAI" | "SYNC") {
+        Class::Interrupt
+    } else if is_control(name) {
+        Class::Control
+    } else {
+        Class::Linear
+    }
+}
+
+/// The opcodes of the first sweep: those whose `PC` continues linearly.
 #[must_use]
 pub fn linear_opcodes() -> Vec<Op> {
+    opcodes(Class::Linear)
+}
+
+/// The opcodes of the control sweep: 41 branches, jumps, calls and returns.
+#[must_use]
+pub fn control_opcodes() -> Vec<Op> {
+    opcodes(Class::Control)
+}
+
+/// Every opcode the corpus covers: 262 of the 268 implemented.
+#[must_use]
+pub fn swept_opcodes() -> Vec<Op> {
+    let mut ops = linear_opcodes();
+    ops.extend(control_opcodes());
+    ops
+}
+
+/// The implemented opcodes of one class, in page and opcode order.
+fn opcodes(wanted: Class) -> Vec<Op> {
     let mut ops = Vec::new();
     for (page, table) in [
         (Page::One, &OPCODES),
@@ -236,7 +311,7 @@ pub fn linear_opcodes() -> Vec<Op> {
                 continue;
             }
             let name = mnemonic.name().expect("an implemented opcode has a name");
-            if !is_linear(name, mode) {
+            if class(name) != wanted {
                 continue;
             }
             ops.push(Op {
@@ -284,10 +359,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_control_sweep_covers_the_41_opcodes_that_move_pc() {
+        let ops = control_opcodes();
+        assert_eq!(ops.len(), 41);
+        let count = |f: fn(&Op) -> bool| ops.iter().filter(|op| f(op)).count();
+        assert_eq!(
+            count(|op| op.mode == AddrMode::Relative8 && is_branch(op.name)),
+            16
+        );
+        assert_eq!(
+            count(|op| op.mode == AddrMode::Relative16 && is_branch(op.name)),
+            16
+        );
+        assert_eq!(count(|op| matches!(op.name, "BSR" | "LBSR" | "JSR")), 5);
+        assert_eq!(count(|op| op.name == "JMP"), 3);
+        assert_eq!(count(|op| op.name == "RTS"), 1);
+        assert!(ops.iter().all(|op| op.group == Group::Control));
+    }
+
+    /// 262 of the 268 implemented opcodes, and the six that are left out are
+    /// exactly the interrupt machinery -- none of them in either sweep.
+    #[test]
+    fn the_corpus_covers_262_opcodes_and_none_of_the_six_interrupt_instructions() {
+        let ops = swept_opcodes();
+        assert_eq!(ops.len(), 262);
+        for op in &ops {
+            assert!(
+                !matches!(op.name, "RTI" | "SWI" | "SWI2" | "SWI3" | "CWAI" | "SYNC"),
+                "{} is in scope and should not be",
+                op.name
+            );
+        }
+    }
+
+    #[test]
+    fn twenty_eight_branches_are_conditional() {
+        let n = control_opcodes()
+            .iter()
+            .filter(|op| is_conditional_branch(op.name))
+            .count();
+        assert_eq!(n, 28);
+    }
+
     /// Every opcode lands in exactly one group, and no group is empty.
     #[test]
     fn every_group_has_opcodes() {
-        let ops = linear_opcodes();
+        let ops = swept_opcodes();
         for group in Group::ALL {
             assert!(
                 ops.iter().any(|op| op.group == group),

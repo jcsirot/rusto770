@@ -55,11 +55,13 @@ generate  ──►  run MAME  ──►  harvest  ──►  replay
                debugscript                  test suite
 ```
 
-It was built in two passes. **The first** built all four stages at forty cases
+It was built in three passes. **The first** built all four stages at forty cases
 on `ADDA`/`ADDB` — small enough that every field of the resulting JSON could be
 read by hand before anything was scaled up, and the place where the design was
 confirmed. **The second** widened it to every opcode whose `PC` continues
-linearly and produced the disagreement report.
+linearly and produced the disagreement report. **The third** brought in the 41
+opcodes that move `PC`, as a group of their own with its own batches, and left
+the first two passes' files exactly as they were.
 
 ## The shape of a case
 
@@ -121,7 +123,7 @@ $6000 ┌───────────────────────�
       │  their trampolines       │
 $7000 ├──────────────────────────┤
       │  $7000-$700B  operands   │  the only memory the trace records
-      │  $700C-$700D  headroom   │
+      │  $700C-$700D  carrier    │  written by a prologue, never by a case
       │  $700E-$700F  pointer    │  for the indirect indexed modes
 $7010 ├──────────────────────────┤
       │  interrupt frames        │
@@ -136,6 +138,9 @@ $9FFF └───────────────────────�
 else in this map follows from that one number.
 
 **`DP` is `$70`** in every frame, so direct-mode operands land in the window.
+The one exception is a direct-mode `JMP` or `JSR`, whose target is a landing in
+the code: its frame sets `DP` to the landing's high byte (`$60-$6F`) and the
+operand is the low byte.
 
 **Operand addresses are drawn from `$7004-$700B`**, leaving four bytes of
 headroom at each end: `,--X` subtracts before it accesses, so a register may
@@ -152,33 +157,135 @@ reproduce. So the pointer cannot be left to chance. But it cannot simply be
 planted at generation time either, because a store in an earlier case would
 overwrite it before a later case reads it. It lives above the operand range,
 where **nothing in a batch ever writes**: eight-bit writes stop at `$700B`,
-sixteen-bit ones at `$700A`, and a full `PSHS` with `S` at `$700C` writes
-exactly `$7000-$700B`. Planted once at batch start, it survives the whole run.
-`layout.rs` asserts the gap; `case.rs` asserts every write in the whole sweep
-stays inside it.
+sixteen-bit ones at `$700A`, a full `PSHS` with `S` at `$700C` writes exactly
+`$7000-$700B`, and a prologue writes `$700C-$700D` and no further. Planted once
+at batch start, it survives the whole run. `layout.rs` asserts the gap;
+`case.rs` asserts every write in the whole sweep, prologues included, stays
+below it.
+
+### The one place that rule bends: the carrier
+
+The rule used to read "nothing writes above `$700B`". The control sweep breaks
+it, **explicitly and narrowly**: an indirect `JMP` or `JSR` reads its target out
+of a pointer, and the fixed pointer cannot serve, because the landing it must
+reach is different in every case. So the frame puts the landing's address in a
+spare register, a prologue stores it at `$700C-$700D`, and the case's postbyte
+points there (`[,X]` with `X = $700C`, `[n,X]`, `[,X++]`, `[B,X]`, `[n,PCR]`,
+`[$700C]` and so on).
+
+The rule is now: *the instruction under test* never writes above `$700B`;
+*a prologue* may write `$700C-$700D` and nothing else; `$700E-$700F` is touched
+by nothing. Three tests hold it. The carrier register is `Y`, or `U` when `Y` is
+the index register — **never the index register itself** — and that is a
+function with a test of its own.
+
+The prologue's `STY` sets `N`, `Z` and `V`. It looks like a bug and is not: a
+case's "before" state is the trace line taken *after* the prologue.
 
 ## What is covered
 
-Every opcode **whose `PC` continues linearly**: 221 of the 268 implemented,
-thirty-two cases each, **7072 cases** in 89 files across six groups.
+**262 of the 268 implemented opcodes**, thirty-two cases each (the `RTS` aside),
+in seven groups.
 
-The 47 excluded are every branch short and long, `JMP`, `JSR`, `BSR`, `LBSR`,
-`RTS`, `RTI`, `SWI`/`SWI2`/`SWI3`, `CWAI` and `SYNC`. The trampoline after each
-case depends on the instruction falling through to it.
+* **221 whose `PC` continues linearly**: 7072 cases, six groups.
+* **41 that move it**, in a seventh group, `control`, whose counterpart in the
+  hand-written suite is `branches.rs`: the 16 short branches, the 16 long ones
+  (`LBRA` and fifteen on page two), `BSR`, `LBSR`, `JSR` and `JMP` in each
+  addressing mode, and `RTS`.
 
-They are **deferred, not abandoned**, and the gap is narrower than it looks:
-the branch conditions already have a *better* oracle than MAME in
-`branches.rs`, which checks all 65536 operand pairs against Rust's own `i8` and
-`u8` ordering, and the interrupt instructions have `interrupts.rs`. A later
-task brings branches in with a trampoline on both the taken and the
-fall-through path.
+**The six left out are the interrupt machinery, and that is a decision.**
+`RTI`, `SWI`, `SWI2`, `SWI3`, `CWAI` and `SYNC` belong to something this corpus
+tests nothing about: the harness guarantees that no `IRQ` or `FIRQ` is ever
+raised during a run, and the check that discards a case that landed somewhere
+unplanned depends on that. `SWI` vectors into the monitor ROM. `CWAI` and `SYNC`
+wait for a line nothing will ever assert. `RTI` could be forced in with a
+prologue that builds a frame in the window, but `stack.rs` already checks its
+mechanics byte by byte, and `interrupts.rs` covers all six.
+
+The branch conditions also have a *better* oracle than MAME in `branches.rs`,
+which checks all 65536 operand pairs against Rust's own `i8` and `u8` ordering.
+What the corpus adds there is MAME's opinion of the whole instruction: the
+offset arithmetic, the cycle count, and what `PC` really does.
+
+### Control flow: several landings instead of one trampoline
+
+A linear case has exactly one place it may land, the trampoline right after it.
+A control case has a **set of allowed landings**, and every one of them is a
+trampoline in its own right, so every path leads to the next case:
+
+```
+case_N:   beq   land_N          ; the instruction under test
+tramp_N:  lds   #frame_{N+1}    ; landing if not taken
+          rti
+          ...                   ; other cases' code
+land_N:   lds   #frame_{N+1}    ; landing if taken
+          rti
+```
+
+**Offsets come from placement, not from filler.** A batch is a sequence of
+blocks, and each landing is put a random number of blocks before or after its
+case. Short branches stay within a signed byte (a layout check repairs the odd
+one that drifted out by moving it next to its case, which cannot fail to
+terminate: a landing next to its case is settled, and nothing is ever inserted
+between the two). Long branches and `LBSR` go anywhere in the batch, both
+signs. No byte is there to take up space. The one exception is the trampoline
+after `BRA`, `LBRA` and `JMP`, which a correct CPU never executes: it keeps the
+fall-through address occupied, so a target can never *be* the fall-through, and
+a CPU that falls through anyway lands somewhere unplanned and the harvest says
+so.
+
+**The condition is recorded, not chosen.** A conditional branch's case changes
+nothing in the frame; `CC` is drawn as it always is. Which way it went comes off
+the trace, and the corpus JSON carries it as `"path": "taken"` or
+`"not taken"` for control cases only. The harvest fails unless every one of the
+28 conditional branches was taken at least four times and not taken at least
+four times: a sweep in which `BHI` was never taken would be green and would test
+half of what it claims.
+
+**Calls are chained, and `RTS` is the target of every one.**
+
+```
+pre_N:    lds   #$7008
+case_N:   jsr   sub_N           ; case "JSR ..."
+tramp_N:  lds   #frame_{N+1}
+          rti
+          ...
+sub_N:    rts                   ; case "RTS ...", returns to tramp_N
+```
+
+`BSR`, `LBSR` and `JSR` push two bytes onto `S`, which after the `RTI` is out
+among the frames, so they get the same prologue `PSHS` does, with `S` varied
+over `$7002-$700C` so the two bytes land in the operand range. The `RTS` is the
+only way to test `RTS` without setup code whose correctness matters: the return
+address it pops is the one the call just pushed, and the trace recorded both.
+It has no frame of its own, its "before" is the call's "after", and it gets **one
+case per call** — 160, not 32.
+
+**`JMP` and `JSR` have to land on a landing.** The address is only known after
+assembly, so a batch is assembled twice. Frames live in a separate `org`, so
+changing their content moves no code: the first pass fills them with
+placeholders, the symbols are read, the frames are filled in, and the second
+pass is checked to have every symbol where it was and every code byte as it was
+— bar the operand of a direct `JMP` or `JSR`, which *is* the landing's low byte.
+Direct mode sets `DP`; extended mode needs nothing; indexed mode picks a
+register (and `A`, `B` or `D` for the accumulator forms) so that the effective
+address is the landing, auto-modifying forms included; `S` is never the index
+register. Eight-bit `n,PCR` is covered here for the first time. The indirect
+forms use the carrier described above.
+
+Control cases are generated in batches of their own, `control-NN`, from their own
+seed stream (`seed ^ CONTROL_STREAM`), so adding them changed nothing in the
+first sweep's thirteen batches, which regenerate byte for byte.
 
 Indexed opcodes cycle through **twenty forms** — the five-bit, eight-bit and
 sixteen-bit constant offsets, the three accumulator offsets, all four
 auto-modifying forms, sixteen-bit PC-relative, extended indirect, and the
-indirect variants of all of them. Eight-bit PC-relative is absent and that is a
-limitation rather than an oversight: the program lives at `$6000` and the
-window at `$7000`, four kilobytes apart and out of reach of a signed byte.
+indirect variants of all of them. For the instructions that touch the window,
+eight-bit PC-relative is absent, and that is a limitation rather than an
+oversight: the program lives at `$6000` and the window at `$7000`, four
+kilobytes apart and out of reach of a signed byte. `JMP` and `JSR` have a
+**twenty-first form** that is not subject to it, because their target is a
+landing in the code: that is where eight-bit `n,PCR` is covered.
 
 Undocumented opcodes are absent by policy: they trap in `m6809`, so there is
 nothing to compare. The eleven that do not trap are absent too, for a
@@ -191,7 +298,9 @@ compares the two over the whole input space rather than on sampled cases.
 
 ## What came out
 
-**31 cases of 7072 disagreed, across three behaviours.** The full report is
+**31 cases of 8512 disagreed, across three behaviours, all of them in the first
+7072.** The 1440 control-flow cases added by the third pass disagreed nowhere;
+see "Control flow" below. The full report is
 [`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md); in one line each:
 
 1. **A sixteen-bit store through an auto-modifying postbyte.** We wrote the
@@ -237,15 +346,35 @@ either reading.
 
 ### The cycle tables, audited for the first time
 
-**685 distinct (opcode, cycle-count) pairs across all 221 opcodes, including
-the extra cycles the indexed postbyte adds, and not one contradicts MAME.**
+**685 distinct (opcode, cycle-count) pairs across the first 221 opcodes,
+including the extra cycles the indexed postbyte adds, and not one contradicts
+MAME. The control sweep adds 71 more, across the other 41 — `5(6)` for the long
+conditional branches, `LBRN` at 5, `BSR` 7, `LBSR` 9, `JSR` and `JMP` by mode,
+`RTS` 5 — for 756 in all, and again not one contradicts it.**
 
 Those 268 numbers were transcribed from the datasheet by hand, one line per
 opcode, and until now nothing independent had ever looked at them.
 
+### Control flow
+
+**1440 cases in five batches, zero discards, zero disagreements.** Thirty-two
+each for the 40 opcodes that have a case of their own, and 160 `RTS`, one per
+call. 923 went the way of `taken` and 517 `not taken`.
+
+Every one of the 28 conditional branches went both ways at least six times:
+`BHI` and `LBHI` were the thinnest, taken six times in thirty-two, which is what
+one in four predicts. Short offsets run from −126 to +123 and long ones from
+−3869 to +3797, all from placement alone. Sixteen of the 64 indexed `JMP` and
+`JSR` cases were indirect, and they used the carrier in the way the rule says:
+ten through `Y`, six through `U`.
+
+That the first sweep's thirteen batches regenerate byte for byte, and that
+`git diff` on the six existing directories of `corpus/` is empty after the
+harvest, is the strongest proof available that the extension broke nothing.
+
 ### Discards
 
-**Zero, across all thirteen batches**, which is what the design predicts: the
+**Zero, across all eighteen batches**, which is what the design predicts: the
 debugscript sets `PC` before the first instruction, so the monitor ROM never
 runs, so the MC6846 timer is never armed and both PIA control registers stay at
 zero, so nothing can raise `IRQ` or `FIRQ` during a run. The `PC`-continuity
@@ -347,8 +476,11 @@ improve.
 
 ## Cost
 
-**About ninety minutes** for a full regeneration: thirteen batches at roughly
-six and a half minutes each, 21336 trace lines in total.
+**About ninety minutes** for the first sweep: thirteen batches at roughly
+six and a half minutes each, 21336 trace lines in total. The control sweep's five
+batches take about half an hour more. Nothing was done about the `load`
+command: the corpus is regenerated by hand, rarely, and the control batches
+were run on their own.
 
 Almost all of that is the debugger script, which pokes the program into memory
 one `b@` line at a time — around 10700 lines per batch. The forty-case batch
@@ -365,8 +497,18 @@ The corpus is only as good as the assertions around it, so they are listed here
 rather than left to be discovered:
 
 - **Every address every case touches is inside the logged window**, over the
-  whole sweep, and every address it *writes* is inside the operand range and
-  below the indirect pointer.
+  whole sweep, and every address the instruction *writes* is inside the operand
+  range. A prologue writes the carrier word and nothing else, and nothing in a
+  batch, prologues included, reaches the indirect pointer.
+- **A control batch is assembled twice, and the second pass must agree**: every
+  symbol where it was, every code byte as it was bar the direct operands that
+  are a landing's low byte. The layout predicted from the sizes must match the
+  assembler's symbols as well.
+- **A branch's target is a planned landing**, read back off the instruction's own
+  bytes, and never the fall-through. A landing outside the set is still a
+  discard, and a discard still fails the run.
+- **Every conditional branch went both ways at least four times**, or the
+  harvest fails.
 - **The assembler agrees with the layout**: each case encodes to the length the
   packing predicted, and begins with the opcode the catalog named. A prediction
   that is never confronted is how a layout quietly goes wrong.
@@ -410,14 +552,19 @@ corpus has to be read back.
 
 ## What is still open
 
-- **Branches and control flow**, with a trampoline on both the taken and the
-  fall-through path.
+- **`RTI`, `SWI`, `SWI2`, `SWI3`, `CWAI` and `SYNC`.** The only six implemented
+  opcodes outside the corpus, and a decision: they are the interrupt machinery
+  and this corpus tests nothing about interrupts. `SWI` vectors into the
+  monitor ROM, `CWAI` and `SYNC` wait for a line nothing asserts, and
+  `stack.rs` and `interrupts.rs` cover them.
 - **`PULS CC` and `PULU CC`** are generated, but the `CC` they pull comes from
   the window and cannot be chosen.
 - **`TFR` and `EXG` never name `PC`**, and never let anything but an
   accumulator flow into `CC`.
-- **Eight-bit PC-relative indexed modes**, out of reach of the current memory
-  map. The fix is to place those cases at the end of the program, just below
+- **Eight-bit PC-relative indexed modes**, for every instruction that touches
+  the window: they are out of reach of the current memory map. `JMP` and `JSR`
+  now cover the form, because their target is a landing in the code. The fix
+  for the rest is to place those cases at the end of the program, just below
   `$7000`, where the window is within reach of a signed byte.
 
 One caveat to keep visible: **the `NMI` latch behaviour was copied from MAME**,

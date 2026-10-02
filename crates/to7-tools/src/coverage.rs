@@ -20,9 +20,10 @@
 //! exact — nothing approaches the 2^53 where it would stop being.
 #![allow(clippy::cast_precision_loss)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::corpus::Case;
+use crate::catalog::{control_opcodes, is_branch, is_conditional_branch};
+use crate::corpus::{Case, Filed, Route};
 use crate::layout::{OPERANDS, SCRATCH};
 
 /// What the harvest measured about the corpus it just built.
@@ -223,6 +224,114 @@ impl std::fmt::Display for Coverage {
     }
 }
 
+/// How many taken and not-taken cases each conditional branch needs.
+///
+/// This is the control-flow equivalent of the `CLR` story. The condition of a
+/// branch is *recorded*, not chosen: `CC` is drawn as it always is, and with `N`,
+/// `Z`, `V` and `C` random most conditions go about half and half, `BHI` and
+/// `BGT` about one in four, `BLS` and `BLE` about three in four. A sweep in which
+/// `BHI` was never taken would be green and would test half of what it claims.
+pub const MIN_PER_PATH: usize = 4;
+
+/// Which way the conditional branches went, and how far the branches reach.
+#[derive(Debug, Clone, Default)]
+pub struct Branches {
+    /// Per conditional mnemonic: how many taken, how many not taken.
+    pub paths: BTreeMap<String, (usize, usize)>,
+    /// The smallest and largest offset of a short branch, from its bytes.
+    pub short: Option<(i32, i32)>,
+    /// The same for a long branch.
+    pub long: Option<(i32, i32)>,
+}
+
+/// Measures the control cases of a corpus.
+///
+/// The offsets are read off the instruction's own bytes, so they cover every
+/// branch whether or not it was taken; `BRN`'s offset is never visible in a
+/// trace and is still varied.
+#[must_use]
+pub fn measure_branches(cases: &[Filed]) -> Branches {
+    let mut out = Branches::default();
+    let widen = |range: &mut Option<(i32, i32)>, offset: i32| {
+        *range = Some(range.map_or((offset, offset), |(lo, hi)| {
+            (lo.min(offset), hi.max(offset))
+        }));
+    };
+    for filed in cases {
+        let name = filed.mnemonic.as_str();
+        if !is_branch(name) {
+            continue;
+        }
+        let bytes = &filed.case.bytes;
+        match bytes.len() {
+            2 => widen(&mut out.short, i32::from(bytes[1] as i8)),
+            3 => widen(
+                &mut out.long,
+                i32::from(i16::from_be_bytes([bytes[1], bytes[2]])),
+            ),
+            4 => widen(
+                &mut out.long,
+                i32::from(i16::from_be_bytes([bytes[2], bytes[3]])),
+            ),
+            _ => {}
+        }
+        if is_conditional_branch(name) {
+            let entry = out.paths.entry(name.to_owned()).or_default();
+            match filed.case.path {
+                Some(Route::Taken) => entry.0 += 1,
+                Some(Route::NotTaken) => entry.1 += 1,
+                None => {}
+            }
+        }
+    }
+    out
+}
+
+/// Whether every conditional branch went both ways often enough.
+///
+/// # Errors
+///
+/// If any of the 28 has fewer than [`MIN_PER_PATH`] cases on a path, or none at
+/// all. The harvest fails rather than printing a warning nobody reads.
+pub fn check_branches(branches: &Branches) -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for op in control_opcodes() {
+        if !is_conditional_branch(op.name) {
+            continue;
+        }
+        let (taken, not_taken) = branches.paths.get(op.name).copied().unwrap_or_default();
+        if taken < MIN_PER_PATH || not_taken < MIN_PER_PATH {
+            wrong.push(format!(
+                "{} was taken {taken} times and not taken {not_taken}, \
+                 under the {MIN_PER_PATH} each way it needs",
+                op.name
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n  "))
+    }
+}
+
+impl std::fmt::Display for Branches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            f,
+            "  conditional branches, taken / not taken (at least {MIN_PER_PATH} each way)"
+        )?;
+        for (name, (taken, not_taken)) in &self.paths {
+            writeln!(f, "    {name:<5} {taken:>3} / {not_taken:<3}")?;
+        }
+        let range = |r: Option<(i32, i32)>| {
+            r.map_or("none".to_owned(), |(lo, hi)| format!("{lo:+} .. {hi:+}"))
+        };
+        writeln!(f, "  short offsets        {}", range(self.short))?;
+        write!(f, "  long offsets         {}", range(self.long))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +356,7 @@ mod tests {
             initial: state(scratch.clone()),
             final_state: state(scratch),
             cycles: 2,
+            path: None,
         }
     }
 
@@ -302,5 +412,82 @@ mod tests {
         let coverage = measure(&[batch(2, 0)]);
         assert!(coverage.opening_zeros.abs() < f64::EPSILON);
         assert!(coverage.zero_drift().abs() < f64::EPSILON);
+    }
+
+    fn branch(name: &str, bytes: Vec<u8>, path: Route) -> Filed {
+        let mut case = case(vec![0; 16]);
+        case.bytes = bytes;
+        case.path = Some(path);
+        Filed {
+            group: "control".to_owned(),
+            mnemonic: name.to_owned(),
+            case,
+        }
+    }
+
+    /// Every conditional branch, `n` times each way.
+    fn all_branches(n: usize) -> Vec<Filed> {
+        let mut cases = Vec::new();
+        for op in control_opcodes() {
+            if !is_conditional_branch(op.name) {
+                continue;
+            }
+            let bytes = if op.name.starts_with('L') {
+                vec![0x10, 0x27, 0, 9]
+            } else {
+                vec![0x27, 9]
+            };
+            for _ in 0..n {
+                cases.push(branch(op.name, bytes.clone(), Route::Taken));
+                cases.push(branch(op.name, bytes.clone(), Route::NotTaken));
+            }
+        }
+        cases
+    }
+
+    #[test]
+    fn a_corpus_in_which_every_branch_goes_both_ways_passes() {
+        let branches = measure_branches(&all_branches(MIN_PER_PATH));
+        assert_eq!(branches.paths.len(), 28);
+        assert!(check_branches(&branches).is_ok(), "{branches}");
+    }
+
+    /// The failure the check exists for: a branch that is never taken, in a
+    /// sweep that is otherwise green.
+    #[test]
+    fn a_branch_that_is_never_taken_is_caught() {
+        let mut cases = all_branches(MIN_PER_PATH);
+        cases.retain(|c| !(c.mnemonic == "BHI" && c.case.path == Some(Route::Taken)));
+        let Err(reasons) = check_branches(&measure_branches(&cases)) else {
+            panic!("a BHI that is never taken passed");
+        };
+        assert!(reasons.contains("BHI was taken 0 times"), "{reasons}");
+    }
+
+    #[test]
+    fn a_branch_that_is_missing_altogether_is_caught() {
+        let mut cases = all_branches(MIN_PER_PATH);
+        cases.retain(|c| c.mnemonic != "LBLE");
+        let Err(reasons) = check_branches(&measure_branches(&cases)) else {
+            panic!("a missing LBLE passed");
+        };
+        assert!(reasons.contains("LBLE"), "{reasons}");
+    }
+
+    /// `BRA` and `BRN` have one path and are not held to the rule.
+    #[test]
+    fn the_unconditional_branches_are_not_held_to_both_ways() {
+        let mut cases = all_branches(MIN_PER_PATH);
+        cases.push(branch("BRA", vec![0x20, 0x7F], Route::Taken));
+        cases.push(branch(
+            "LBRN",
+            vec![0x10, 0x21, 0xFF, 0x80],
+            Route::NotTaken,
+        ));
+        let branches = measure_branches(&cases);
+        assert!(check_branches(&branches).is_ok());
+        assert!(!branches.paths.contains_key("BRA"));
+        assert_eq!(branches.short, Some((9, 127)));
+        assert_eq!(branches.long, Some((-128, 9)));
     }
 }

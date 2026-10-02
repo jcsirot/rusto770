@@ -1,8 +1,10 @@
 # Where we disagree with MAME
 
-The corpus in this directory was harvested from MAME's `to770` driver: 7072
-cases, 221 opcodes, 32 cases each. Replaying it against `m6809` leaves **31
-cases disagreeing, across three distinct behaviours**. This file has one entry
+The corpus in this directory was harvested from MAME's `to770` driver: 8512
+cases, 262 opcodes, 32 cases each. Replaying it against `m6809` leaves **31
+cases disagreeing, across three distinct behaviours**, all of them in the first
+7072 cases: the 1440 control-flow cases added later, branches, jumps, calls and
+returns, **disagree nowhere**. This file has one entry
 per behaviour, not one per case.
 
 **The decisions have been taken and applied.** Each entry keeps its evidence —
@@ -169,11 +171,20 @@ changed.
 Everything else. Some of it is worth naming, because it was not obvious in
 advance.
 
-**The cycle counts.** 685 distinct (opcode, cycle-count) pairs across all 221
-opcodes, including the extra cycles the indexed postbyte adds on top of the
+**The cycle counts.** 756 distinct (opcode, cycle-count) pairs across all 262
+opcodes (685 for the first 221, and 71 more for the control sweep: `5(6)` for the
+long conditional branches, `LBRN` at 5, `BSR`, `LBSR` and `JSR` by mode, `JMP` by
+mode, `RTS` at 5), including the extra cycles the indexed postbyte adds on top of the
 base count, and **not one of them contradicts MAME**. Those numbers were
 transcribed from the datasheet by hand, one line per opcode, and this is the
 first time anything independent has looked at them.
+
+**Every control-flow instruction.** 1440 cases: both ways of all 28
+conditional branches (taken at least six times and not taken at least six, for
+every one), offsets from −126 to +123 for short branches and from −3869 to +3797
+for long ones, 96 `JMP` and 96 `JSR` over twenty-one indexed forms, the
+direct-page ones with `DP` chosen by the frame, and an `RTS` for every call. No
+case was discarded and none disagreed.
 
 **Every flag except the two above**, over 7072 cases with `H`, `N`, `Z`, `V`
 and `C` randomised on entry so that a flag left alone and a flag recomputed to
@@ -192,18 +203,17 @@ mistakes cancel.
 
 ## What is not covered, and why
 
-Every opcode whose `PC` continues linearly, and only those. Absent: every
-branch short and long, `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `RTI`, the three
-`SWI`s, `CWAI` and `SYNC`. The trampoline that follows each case depends on the
-instruction falling through to it. A later task brings branches in with a
-trampoline on both the taken and the fall-through path.
+262 of the 268 implemented opcodes. Absent are the six that belong to the
+interrupt machinery: `RTI`, `SWI`, `SWI2`, `SWI3`, `CWAI` and `SYNC`. **That is
+a decision and not an oversight.** This corpus tests nothing about interrupts:
+the harness guarantees that no `IRQ` or `FIRQ` is ever raised during a run, and
+the check that discards a case that landed somewhere unplanned depends on it.
+`SWI` vectors into the monitor ROM. `CWAI` and `SYNC` wait for a line nothing
+will ever assert. `RTI` could be forced in with a prologue that builds a frame
+in the window, but `stack.rs` already checks its mechanics byte by byte and
+`interrupts.rs` covers all six.
 
-Deferred is not abandoned, and the gap is smaller than it looks: the branch
-conditions already have a *better* oracle than MAME in `branches.rs`, which
-checks all 65536 operand pairs against Rust's own `i8` and `u8` ordering, and
-the interrupt instructions have `interrupts.rs`.
-
-Three narrower gaps, each forced by the harness rather than chosen:
+Two narrower gaps, each forced by the harness rather than chosen:
 
 * **`PULS CC` and `PULU CC` are generated, but the `CC` they pull comes from
   the scratch window** and cannot be chosen. The trampoline carries an
@@ -212,11 +222,13 @@ Three narrower gaps, each forced by the harness rather than chosen:
 * **`TFR` and `EXG` never name `PC`**, and never let anything but an
   accumulator flow into `CC`. Writing `PC` is a jump; writing a `CC` with `E`
   clear ends the run at the next trampoline.
-* **Eight-bit PC-relative indexed modes are absent.** The program lives at
-  `$6000` and the scratch window at `$7000`, four kilobytes apart and out of
-  reach of a signed byte. `indexed_ea.rs` covers the decoding exhaustively;
-  what the corpus adds is the effective-address arithmetic, and the sixteen-bit
-  form walks the same path.
+
+Eight-bit PC-relative indexed modes are covered for `JMP` and `JSR`, whose
+target is a landing in the code and so within reach of a signed byte. They are
+still absent for every instruction that touches the scratch window: the program
+lives at `$6000` and the window at `$7000`, four kilobytes apart.
+`indexed_ea.rs` covers the decoding exhaustively, and the sixteen-bit form walks
+the same path.
 
 Undocumented opcodes are absent by policy: they trap in `m6809`, so there is
 nothing to compare.

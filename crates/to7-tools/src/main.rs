@@ -42,13 +42,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use to7_files::{k7, romset};
 use to7_tools::compare::{Divergence, MINIMUM_CYCLES_PER_INSTRUCTION};
 use to7_tools::config::{Configuration, Fingerprint};
 use to7_tools::{
-    bas_to_k7, batch, boot, corpus, coverage, harvest, img_to_k7, k7_to_bas, pen, probe, video, wav,
+    bas_to_k7, batch, boot, control, corpus, coverage, harvest, img_to_k7, k7_to_bas, pen, probe,
+    video, wav,
 };
 
 #[derive(Debug, Parser)]
@@ -56,6 +57,17 @@ use to7_tools::{
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+/// Which of the two sweeps `generate` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Sweep {
+    /// Both: the 13 `batch-NN` and the `control-NN`.
+    All,
+    /// The opcodes whose `PC` continues linearly.
+    Linear,
+    /// Branches, jumps, calls and returns.
+    Control,
 }
 
 #[derive(Debug, Subcommand)]
@@ -72,6 +84,11 @@ enum Command {
         /// How many cases to generate for each opcode.
         #[arg(long, default_value_t = 32)]
         cases_per_op: u32,
+        /// Which sweep to generate. `control` writes only the `control-NN`
+        /// batches and leaves the others' files alone, which is how the
+        /// control corpus is added without running MAME on the rest again.
+        #[arg(long, value_enum, default_value_t = Sweep::All)]
+        sweep: Sweep,
     },
     /// Turns the traces and their manifests into corpus JSON.
     Harvest {
@@ -355,7 +372,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             out_dir,
             seed,
             cases_per_op,
-        } => generate(&out_dir, seed, cases_per_op),
+            sweep,
+        } => generate(&out_dir, seed, cases_per_op, sweep),
         Command::Harvest {
             work_dir,
             corpus_dir,
@@ -469,6 +487,7 @@ fn generate(
     out_dir: &Path,
     seed: u64,
     cases_per_op: u32,
+    which: Sweep,
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out_dir)?;
     // MAME resolves the trace path against its own working directory, which is
@@ -477,7 +496,13 @@ fn generate(
     let absolute = std::path::absolute(out_dir)?;
     let trace_dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
 
-    let batches = batch::sweep(seed, cases_per_op, trace_dir)?;
+    let mut batches = Vec::new();
+    if which != Sweep::Control {
+        batches.extend(batch::sweep(seed, cases_per_op, trace_dir)?);
+    }
+    if which != Sweep::Linear {
+        batches.extend(control::sweep(seed, cases_per_op, trace_dir)?);
+    }
 
     for b in &batches {
         write(&out_dir.join(format!("{}.asm", b.name)), &b.source)?;
@@ -557,6 +582,16 @@ fn run_harvest(work_dir: &Path, corpus_dir: &Path) -> Result<(), Box<dyn std::er
     println!("\ncoverage:\n{}", harvested.coverage);
     if let Err(reasons) = coverage::check(&harvested.coverage) {
         return Err(format!("the corpus is thinner than it should be:\n  {reasons}").into());
+    }
+
+    // The same for the control sweep: a branch that is never taken is a green
+    // sweep that tests half of what it claims.
+    let branches = coverage::measure_branches(&harvested.cases);
+    if !branches.paths.is_empty() {
+        println!("\nbranches:\n{branches}");
+        if let Err(reasons) = coverage::check_branches(&branches) {
+            return Err(format!("a branch is not exercised both ways:\n  {reasons}").into());
+        }
     }
 
     // The expected discard count is zero, and a non-zero one is a fact about
