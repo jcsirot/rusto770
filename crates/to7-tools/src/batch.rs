@@ -125,6 +125,38 @@ pub struct Batch {
     pub manifest: Manifest,
 }
 
+/// Removes what an earlier run left behind for a sweep: `<prefix>-NN.asm`,
+/// `.dbg`, `.manifest.json` and `.trace`.
+///
+/// Generation writes only the batches of the sweep it was asked for, and
+/// `harvest` reads every manifest in the directory. Without this, a run that
+/// produces fewer batches than the last one (a lower `--cases-per-op`, a
+/// tighter packing) leaves the old ones in place, and the harvest silently
+/// mixes their cases into the corpus. Other sweeps' files are left alone.
+///
+/// # Errors
+///
+/// If the directory cannot be read or a file cannot be removed.
+pub fn remove_stale(dir: &std::path::Path, prefix: &str) -> std::io::Result<usize> {
+    let mut removed = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix(prefix).and_then(|r| r.strip_prefix('-')) else {
+            continue;
+        };
+        let (number, extension) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
+        let generated = matches!(extension, ".asm" | ".dbg" | ".manifest.json" | ".trace");
+        if generated && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+            std::fs::remove_file(&path)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 /// Generates the whole sweep: every linear opcode, `cases_per_op` cases each,
 /// packed into as many batches as it takes.
 ///
@@ -586,5 +618,42 @@ mod tests {
             assert_eq!(a.source, b.source);
             assert_eq!(a.script, b.script);
         }
+    }
+
+    #[test]
+    fn a_stale_batch_of_the_selected_sweep_is_removed_and_the_others_are_not() {
+        let dir = std::env::temp_dir().join(format!("to7-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "control-00.asm",
+            "control-07.manifest.json",
+            "control-07.trace",
+            "control-07.dbg",
+            "batch-00.asm",
+            "batch-12.trace",
+            "control-notes.md",
+            "run-mame.sh",
+        ] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+
+        assert_eq!(remove_stale(&dir, "control").unwrap(), 4);
+        for gone in [
+            "control-00.asm",
+            "control-07.manifest.json",
+            "control-07.trace",
+        ] {
+            assert!(!dir.join(gone).exists(), "{gone} survived");
+        }
+        for kept in [
+            "batch-00.asm",
+            "batch-12.trace",
+            "control-notes.md",
+            "run-mame.sh",
+        ] {
+            assert!(dir.join(kept).exists(), "{kept} was removed");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

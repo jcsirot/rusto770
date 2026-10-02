@@ -496,11 +496,16 @@ fn generate(
     let absolute = std::path::absolute(out_dir)?;
     let trace_dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
 
+    // Only the selected sweeps are regenerated, and only theirs are cleared:
+    // what an earlier run left under the same prefix would otherwise be
+    // harvested along with the new batches.
     let mut batches = Vec::new();
     if which != Sweep::Control {
+        batch::remove_stale(out_dir, "batch")?;
         batches.extend(batch::sweep(seed, cases_per_op, trace_dir)?);
     }
     if which != Sweep::Linear {
+        batch::remove_stale(out_dir, "control")?;
         batches.extend(control::sweep(seed, cases_per_op, trace_dir)?);
     }
 
@@ -571,6 +576,20 @@ fn run_harvest(work_dir: &Path, corpus_dir: &Path) -> Result<(), Box<dyn std::er
         for discard in &report.details {
             println!("    {discard}");
         }
+    }
+
+    // `write_tree` rebuilds every group directory from what was harvested, so a
+    // `work/` holding only one sweep would delete the other's corpus. Refuse
+    // before anything is touched.
+    let missing = harvest::missing_opcodes(&harvested.cases);
+    if !missing.is_empty() {
+        return Err(format!(
+            "the traces in {} do not cover the whole sweep, and writing the corpus would \
+             delete what they lack. No case harvested for: {}",
+            work_dir.display(),
+            missing.join(" ")
+        )
+        .into());
     }
 
     let written = corpus::write_tree(corpus_dir, &harvested.cases)?;

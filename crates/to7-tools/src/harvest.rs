@@ -20,6 +20,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::batch::Manifest;
+use crate::catalog::swept_opcodes;
 use crate::corpus::{Case, Filed, Route, SCRATCH_LEN, State};
 use crate::coverage::{self, Coverage};
 use crate::trace::TraceLine;
@@ -130,6 +131,24 @@ pub fn all(work_dir: &Path) -> Result<Harvest, Box<dyn std::error::Error>> {
     }
     harvest.coverage = coverage::measure(&per_batch);
     Ok(harvest)
+}
+
+/// The opcodes of the sweep that no harvested case stands for.
+///
+/// Empty for a complete harvest. A `work/` directory that holds only one of the
+/// two sweeps is the usual reason it is not, and writing the corpus from it
+/// would delete the other sweep's files.
+#[must_use]
+pub fn missing_opcodes(cases: &[Filed]) -> Vec<String> {
+    let seen: std::collections::HashSet<&str> = cases.iter().map(|f| f.mnemonic.as_str()).collect();
+    let mut missing: Vec<String> = swept_opcodes()
+        .iter()
+        .filter(|op| !seen.contains(op.name))
+        .map(|op| op.name.to_owned())
+        .collect();
+    missing.sort();
+    missing.dedup();
+    missing
 }
 
 /// Pairs each trace line that starts a case with the line that follows it.
@@ -356,6 +375,38 @@ mod tests {
         assert!(discards.is_empty(), "{discards:?}");
         assert_eq!(cases[0].case.path, Some(Route::Taken));
         assert_eq!(cases[0].case.cycles, 5);
+    }
+
+    fn filed(name: &str) -> Filed {
+        Filed {
+            group: "x".to_owned(),
+            mnemonic: name.to_owned(),
+            case: Case {
+                name: name.to_owned(),
+                bytes: vec![0],
+                initial: state(&line(0, 0)),
+                final_state: state(&line(1, 1)),
+                cycles: 1,
+                path: None,
+            },
+        }
+    }
+
+    /// A harvest with every opcode is complete, and one missing a whole sweep
+    /// names what it lacks instead of letting the corpus be rewritten without it.
+    #[test]
+    fn a_harvest_missing_a_sweep_says_which_opcodes_it_lacks() {
+        let all: Vec<Filed> = swept_opcodes().iter().map(|op| filed(op.name)).collect();
+        assert!(missing_opcodes(&all).is_empty());
+
+        let linear_only: Vec<Filed> = crate::catalog::linear_opcodes()
+            .iter()
+            .map(|op| filed(op.name))
+            .collect();
+        let missing = missing_opcodes(&linear_only);
+        // 41 opcodes, 37 mnemonics: `JMP` and `JSR` have three modes each.
+        assert_eq!(missing.len(), 37);
+        assert!(missing.contains(&"RTS".to_owned()) && missing.contains(&"BEQ".to_owned()));
     }
 
     /// A case whose first line never shows up was never run.

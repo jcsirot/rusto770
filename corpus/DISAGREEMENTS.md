@@ -1,7 +1,7 @@
 # Where we disagree with MAME
 
 The corpus in this directory was harvested from MAME's `to770` driver: 8512
-cases, 262 opcodes, 32 cases each. Replaying it against `m6809` leaves **31
+cases, 262 opcodes, 32 cases each (`RTS` has one per call, 160). Replaying it against `m6809` leaves **31
 cases disagreeing, across three distinct behaviours**, all of them in the first
 7072 cases: the 1440 control-flow cases added later, branches, jumps, calls and
 returns, **disagree nowhere**. This file has one entry

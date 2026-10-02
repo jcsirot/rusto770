@@ -30,7 +30,7 @@ at the next instruction when the interrupt is masked.
 
 **The CPU is also under an independent oracle now.** `to7-tools` drives MAME's
 `to770` driver and harvests a corpus of 8512 cases — 262 of the 268
-implemented opcodes (all but the interrupt machinery), 32 cases each, with the machine state
+implemented opcodes (all but the interrupt machinery), 32 cases each (`RTS` has one per call), with the machine state
 before and after each instruction and the cycles it cost. Nothing in the corpus
 is computed: MAME's trace records what the state actually was, so a bug in the
 harness cannot manufacture a wrong expectation. Thirty-one cases disagreed, across three
