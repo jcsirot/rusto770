@@ -1,11 +1,12 @@
 # Building a 6809 test corpus from MAME
 
-A design record for the work that produced `crates/to7-tools`, `corpus/`, and
-`crates/m6809/tests/corpus.rs`.
+The design record, and the map, of the work that produced `crates/to7-tools`,
+`corpus/`, and `crates/m6809/tests/corpus.rs`: why it is built the way it is,
+which code does what, what it tests and what it does not.
 
-This is the *why*. For how to rebuild the corpus, see
-[`crates/to7-tools/README.md`](../crates/to7-tools/README.md); for what came
-out of it, see [`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md).
+For how to rebuild the corpus, see
+[`crates/to7-tools/README.md`](../crates/to7-tools/README.md); for where
+`m6809` and MAME differ, see [`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md).
 
 ---
 
@@ -47,14 +48,24 @@ before anything is assembled.
 
 ## The pipeline
 
-Four stages, in two passes over the work.
+Four stages, in three passes over the work.
 
 ```
 generate  ──►  run MAME  ──►  harvest  ──►  replay
  to7-tools     to770 +        to7-tools     m6809's
-               debugscript                  test suite
+               debugscript    (writes       test suite
+                               corpus/)
 ```
 
+| Stage | What runs | What it does |
+|---|---|---|
+| Generate | `to7-tools generate` | Writes, per batch, an assembly program (`.asm`), a MAME debugger script (`.dbg`) and a manifest (`.manifest.json`). |
+| Run MAME | `work/run-mame.sh` | Runs MAME once per `.dbg` and keeps its `.trace`. |
+| Harvest | `to7-tools harvest` | Pairs consecutive trace lines with the manifest and writes `corpus/<group>/<mnemonic>.json`. |
+| Replay | `crates/m6809/tests/corpus.rs` | Loads each case's "before" state, runs **one** instruction on `m6809`, and compares everything with MAME's "after". |
+
+`work/` (programs, scripts, traces) is gitignored; `corpus/` is committed. The
+committed JSON is what the test suite consumes.
 It was built in three passes. **The first** built all four stages at forty cases
 on `ADDA`/`ADDB` — small enough that every field of the resulting JSON could be
 read by hand before anything was scaled up, and the place where the design was
@@ -62,6 +73,25 @@ confirmed. **The second** widened it to every opcode whose `PC` continues
 linearly and produced the disagreement report. **The third** brought in the 41
 opcodes that move `PC`, as a group of their own with its own batches, and left
 the first two passes' files exactly as they were.
+
+## Which code does what
+
+All of it is in `crates/to7-tools/src/` unless stated otherwise.
+
+| File | Role |
+|---|---|
+| [`catalog.rs`](../crates/to7-tools/src/catalog.rs) | Decides which opcodes are covered, from `m6809`'s own opcode tables, so the sweep cannot drift from the dispatcher. Defines the groups (`Group`), what each instruction does to memory (`shape`), and three lists: `linear_opcodes()` (221), `control_opcodes()` (41) and `swept_opcodes()` (262). |
+| [`case.rs`](../crates/to7-tools/src/case.rs) | Builds **one case**: the starting register frame, the instruction text and the complete set of addresses it reads or writes, computed constructively (pick the target, derive the register and offset that reach it). Holds the indexed forms, the prologues and the `Fixup`s. |
+| [`control.rs`](../crates/to7-tools/src/control.rs) | The control sweep: block layout, landing placement, two-pass assembly, and the manifest with its set of landings. |
+| [`batch.rs`](../crates/to7-tools/src/batch.rs) | Packs cases into batches, assembles with `asm6809`, checks the assembler agreed with the planned layout, writes the debugger script and the manifest, and clears stale batches (`remove_stale`). |
+| [`layout.rs`](../crates/to7-tools/src/layout.rs) | The memory map and its constants. |
+| [`rng.rs`](../crates/to7-tools/src/rng.rs) | `SplitMix64` and a Fisher-Yates shuffle. |
+| [`trace.rs`](../crates/to7-tools/src/trace.rs) | Parses one MAME trace line (registers, cycles, the 16-byte window). |
+| [`harvest.rs`](../crates/to7-tools/src/harvest.rs) | Pairs a case's two trace lines with its manifest entry. It is also **the only interrupt detector**: a `PC` that lands outside the planned set is a *discard*, and a discard fails the run. |
+| [`corpus.rs`](../crates/to7-tools/src/corpus.rs) | The JSON schema (`Case`, `State`, `Route`), the line-per-state writer, `index.json` and `write_tree`. |
+| [`coverage.rs`](../crates/to7-tools/src/coverage.rs) | Measures how *rich* the corpus is rather than whether it is correct: see "And now it is checked", and the branch check. |
+| [`main.rs`](../crates/to7-tools/src/main.rs) | The command line: `generate --sweep all\|linear\|control` and `harvest`. |
+| [`crates/m6809/tests/corpus.rs`](../crates/m6809/tests/corpus.rs) | The replay test, described below. |
 
 ## The shape of a case
 
@@ -329,6 +359,16 @@ sweep changed nothing; a human decided each entry afterwards; a third pass
 applied the decisions. Closing a gap by editing our side at the moment of
 discovery is the failure mode a differential corpus exists to catch.
 
+### What the replay compares
+
+For each case the test loads the instruction's bytes at `PC` and the 16-byte
+window, sets `A B X Y U S DP CC PC` to the "before" state, runs one
+`Cpu::step`, and compares with MAME's "after": the eight registers, `PC` (so a
+jump is checked), the cycle count, `CC` bit by bit, and the window (so a write,
+such as a `JSR`'s push, is checked). Every case is replayed before anything is
+reported, and the failures are grouped by behaviour (which instruction, which
+field) before individual cases are shown.
+
 The replay test now runs rather than being ignored. The twenty `DAA` cases are
 declared in a `KNOWN_DIVERGENCES` table, and an entry there is not a pass: it
 names one flag and what our value must be, redirects that flag to the rule we
@@ -478,9 +518,8 @@ improve.
 
 **About ninety minutes** for the first sweep: thirteen batches at roughly
 six and a half minutes each, 21336 trace lines in total. The control sweep's five
-batches take about half an hour more. Nothing was done about the `load`
-command: the corpus is regenerated by hand, rarely, and the control batches
-were run on their own.
+batches take about half an hour more, and were run on their own, since
+`generate --sweep control` leaves the first sweep's files alone.
 
 Almost all of that is the debugger script, which pokes the program into memory
 one `b@` line at a time — around 10700 lines per batch. The forty-case batch
@@ -489,7 +528,8 @@ task 1 started from had 900 lines and took twenty seconds.
 **That number says the corpus should not be regenerated in CI.** The committed
 JSON is what the test suite consumes; regeneration is a deliberate act. If it
 ever needs to be faster, MAME's `load` command reads a raw binary in one go and
-would turn 10700 debugger statements into one.
+would turn 10700 debugger statements into one. That has not been done: the
+corpus is regenerated by hand, rarely.
 
 ## What the pipeline checks about itself
 
@@ -524,6 +564,17 @@ rather than left to be discovered:
 - **`corpus/index.json` lists every file and its case count**, and the replay
   test fails on any file that is absent or the wrong size. Without it a corpus
   file that went missing would simply stop being replayed.
+- **A partial `work/` can neither mix in stale batches nor delete the other
+  sweep's corpus.** `generate` clears the previous run's files for the sweeps it
+  regenerates, so a run that yields fewer batches leaves no old manifest for the
+  harvest to read; and the harvest refuses to write the corpus when some swept
+  opcode has no case, because `write_tree` rebuilds every group directory from
+  what was harvested.
+
+Unit tests next to this code cover the catalog counts (262 opcodes, the six
+excluded ones absent), the control-case invariants, the layout, the harvest on
+synthetic traces (taken, not taken, an unplanned landing, an `RTS` pair) and the
+branch-richness check.
 
 The reader in the replay test deliberately does not share the schema with the
 writer, and does not use `serde`'s derive. A writer and a reader that agree
@@ -540,7 +591,7 @@ trace.
 
 It does **not** take `rand`. A corpus has to be reproducible in five years, and
 that means owning the sampling algorithm rather than depending on a crate's
-staying the same. `SplitMix64` is sixteen lines, and its published reference
+staying the same. `SplitMix64` (`rng.rs`) is sixteen lines, and its published reference
 vector is a test — if that test ever changes, every committed corpus stops
 being reproducible.
 
@@ -553,10 +604,7 @@ corpus has to be read back.
 ## What is still open
 
 - **`RTI`, `SWI`, `SWI2`, `SWI3`, `CWAI` and `SYNC`.** The only six implemented
-  opcodes outside the corpus, and a decision: they are the interrupt machinery
-  and this corpus tests nothing about interrupts. `SWI` vectors into the
-  monitor ROM, `CWAI` and `SYNC` wait for a line nothing asserts, and
-  `stack.rs` and `interrupts.rs` cover them.
+  opcodes outside the corpus, and a decision: see "What is covered".
 - **`PULS CC` and `PULU CC`** are generated, but the `CC` they pull comes from
   the window and cannot be chosen.
 - **`TFR` and `EXG` never name `PC`**, and never let anything but an
