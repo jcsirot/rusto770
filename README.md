@@ -28,19 +28,6 @@ edge-triggered and inhibited until the first `LDS`, `IRQ` sets `I` alone so a
 datasheet describes — `CWAI` without stacking a second frame, `SYNC` resuming
 at the next instruction when the interrupt is masked.
 
-**The CPU is also under an independent oracle now.** `to7-tools` drives MAME's
-`to770` driver and harvests a corpus of 8512 cases — 262 of the 268
-implemented opcodes (all but the interrupt machinery), 32 cases each (`RTS` has one per call), with the machine state
-before and after each instruction and the cycles it cost. Nothing in the corpus
-is computed: MAME's trace records what the state actually was, so a bug in the
-harness cannot manufacture a wrong expectation. Thirty-one cases disagreed, across three
-behaviours; `corpus/DISAGREEMENTS.md` records each one with its evidence, the
-decision taken, and what was done about it. One was a bug on our side and is
-fixed — a 16-bit store through an auto-modifying postbyte writes the register
-from *after* the modification. One is ours to keep, and `DAA`'s `V` is declared
-as a known divergence narrow enough that a regression still fails. Two were
-expected and turned out not to exist.
-
 **And the boot is measured.** `to7-tools` runs the machine against a MAME trace
 of the monitor actually booting and reports how many instructions the two
 execute identically. That number is the progress meter for everything that
@@ -638,9 +625,6 @@ the stack. It is the only thing standing between us and a symmetric bug.
 
 ## Design records
 
-- [Building a 6809 test corpus from MAME](docs/corpus-from-mame.md) — why the
-  corpus is harvested rather than predicted, how a case is shaped, what the
-  memory map costs, and the four things that went wrong on the way.
 - [The cassette](docs/cassette.md) — technical reference: the signal
   encoding, the demodulated input pin, the motor line, the `.k7` block format
   and checksum, and the ROM routines that read a tape.
