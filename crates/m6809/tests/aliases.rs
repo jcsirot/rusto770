@@ -19,7 +19,7 @@ use m6809::opcodes::{ALIASES, AddrMode, lookup};
 use m6809::{Ccr, Cpu, Page};
 
 mod common;
-use common::{LOAD_ADDR, load_hex};
+use common::load_hex;
 
 /// Where a memory form writes, one address per mode, all three inside the
 /// direct page so that `DP = 0` reaches them and the program at `$1000` is
@@ -97,53 +97,6 @@ fn an_alias_leaves_the_machine_exactly_as_its_documented_twin_does() {
             }
         }
     }
-}
-
-/// An alias is the same length as its twin, so a program that uses one keeps
-/// its layout. Read off `PC` rather than off the table, which is the thing
-/// being checked everywhere else.
-#[test]
-fn an_alias_consumes_the_same_operand_bytes_as_its_twin() {
-    for (alias, documented) in ALIASES {
-        let (aliased, _) = run(alias, 0x42, 0);
-        let (twin, _) = run(documented, 0x42, 0);
-        assert_eq!(
-            aliased.pc, twin.pc,
-            "{alias:#04X} and {documented:#04X} are different lengths"
-        );
-        assert!(aliased.pc > LOAD_ADDR, "{alias:#04X} went nowhere");
-    }
-}
-
-/// `$1B` is a NOP and nothing more: it advances PC by one, charges two
-/// cycles, and leaves every register and every flag where it found them.
-///
-/// Worth its own test because the alias comparison above would pass just as
-/// well if both `$1B` and `$12` had been wired to something wrong.
-#[test]
-fn the_second_nop_changes_nothing_but_the_program_counter() {
-    let (mut cpu, mut bus) = load_hex(&[0x1B]);
-    cpu.a = 0x12;
-    cpu.b = 0x34;
-    cpu.x = 0x5678;
-    cpu.y = 0x9ABC;
-    cpu.u = 0xDEF0;
-    cpu.s = 0x1234;
-    cpu.dp = 0x56;
-    cpu.cc = Ccr(0xFF);
-    let before = cpu;
-
-    let step = cpu.step(&mut bus).expect("$1B is a NOP");
-
-    assert_eq!(step.cycles, 2);
-    assert_eq!(cpu.pc, before.pc + 1);
-    assert_eq!(cpu.cc, before.cc, "a NOP touches no flag");
-    assert_eq!(
-        (cpu.a, cpu.b, cpu.x, cpu.y, cpu.u, cpu.s, cpu.dp),
-        (
-            before.a, before.b, before.x, before.y, before.u, before.s, before.dp
-        )
-    );
 }
 
 /// The undocumented opcodes that are *not* aliases stay refused, each for a

@@ -11,9 +11,58 @@
 
 use core::fmt;
 
+/// What answers in a region, in a form a test can act on.
+///
+/// The [`Region::name`] is for people and this is for the checks: each kind
+/// promises a behaviour — a ROM keeps no write, RAM keeps every one, nothing
+/// reads zero — that the machine's decoder can be held to address by address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The cartridge slot's window: the image when one is plugged in, the
+    /// filler when none is, and never a write.
+    Cartridge,
+    /// One of the two 8 KB video pages, whichever the MC6846's bit 0 selects.
+    VideoRam,
+    /// RAM that neither the video page nor the RAM bank ever moves.
+    BaseRam,
+    /// RAM seen through one of six banks, chosen through the system PIA.
+    BankedRam,
+    /// Nothing answers: a read is zero and a write goes nowhere.
+    Nothing,
+    /// The registers of one of the machine's chips.
+    Chip(Chip),
+    /// One of the two ROMs: it reads its image and keeps no write.
+    Rom(Rom),
+}
+
+/// Which ROM a [`Kind::Rom`] region shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rom {
+    /// The monitor, at the top of the map with the vectors.
+    Monitor,
+    /// The MC6846's own ROM. Not the chip, whose registers are
+    /// [`Chip::Mc6846`]: the same part, two regions.
+    Mc6846,
+}
+
+/// Whose registers a [`Kind::Chip`] region holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chip {
+    /// The MC6846's port, timer and status. Its ROM is [`Rom::Mc6846`].
+    Mc6846,
+    /// The PIA on `FIRQ`: keyboard, cassette and the RAM bank.
+    SystemPia,
+    /// The PIA on `IRQ`: joysticks and sound.
+    GamePia,
+    /// The video gate array: the beam's position, or the light pen's.
+    GateArray,
+}
+
 /// One region of the map, and what lives there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
+    /// What answers there, as the checks read it.
+    pub kind: Kind,
     pub start: u16,
     pub end: u16,
     /// A noun phrase, so it reads inside a sentence.
@@ -29,66 +78,79 @@ impl fmt::Display for Region {
 /// Every address, in order, with no gap and no overlap.
 pub const REGIONS: [Region; 13] = [
     Region {
+        kind: Kind::Cartridge,
         start: 0x0000,
         end: 0x3FFF,
         name: "the cartridge window, four banks, $39 with nothing plugged in",
     },
     Region {
+        kind: Kind::VideoRam,
         start: 0x4000,
         end: 0x5FFF,
         name: "the video window, one of two 8 KB pages chosen by the MC6846's bit 0",
     },
     Region {
+        kind: Kind::BaseRam,
         start: 0x6000,
         end: 0x9FFF,
         name: "base RAM, never banked",
     },
     Region {
+        kind: Kind::BankedRam,
         start: 0xA000,
         end: 0xDFFF,
         name: "banked RAM, six banks chosen through the system PIA",
     },
     Region {
+        kind: Kind::Nothing,
         start: 0xE000,
         end: 0xE7BF,
         name: "the extension ROM, nothing plugged in",
     },
     Region {
+        kind: Kind::Chip(Chip::Mc6846),
         start: 0xE7C0,
         end: 0xE7C7,
         name: "the MC6846: its port, its timer and its status",
     },
     Region {
+        kind: Kind::Chip(Chip::SystemPia),
         start: 0xE7C8,
         end: 0xE7CB,
         name: "the system PIA: keyboard, cassette, RAM bank",
     },
     Region {
+        kind: Kind::Chip(Chip::GamePia),
         start: 0xE7CC,
         end: 0xE7CF,
         name: "the game PIA: joysticks and sound",
     },
     Region {
+        kind: Kind::Nothing,
         start: 0xE7D0,
         end: 0xE7E3,
         name: "the extension's I/O, nothing plugged in",
     },
     Region {
+        kind: Kind::Chip(Chip::GateArray),
         start: 0xE7E4,
         end: 0xE7E7,
         name: "the video gate array",
     },
     Region {
+        kind: Kind::Nothing,
         start: 0xE7E8,
         end: 0xE7FF,
         name: "unmapped I/O",
     },
     Region {
+        kind: Kind::Rom(Rom::Mc6846),
         start: 0xE800,
         end: 0xEFFF,
         name: "the MC6846's own ROM",
     },
     Region {
+        kind: Kind::Rom(Rom::Monitor),
         start: 0xF000,
         end: 0xFFFF,
         name: "the monitor ROM",

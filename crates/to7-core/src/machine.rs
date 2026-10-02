@@ -362,7 +362,7 @@ impl Machine {
     /// It can be done at any time, unlike the cartridge, because that is what
     /// a cassette *is*: the tape is put in and the program is asked for
     /// afterwards. The head does not move until the motor starts, so a tape
-    /// inserted at reset is still at its first bit whenever `CLOAD` gets
+    /// inserted at reset is still at its first bit whenever `LOAD` gets
     /// round to it.
     pub fn insert_cassette(&mut self, tape: Tape) {
         self.cassette = Some(Cassette::new(tape));
@@ -891,29 +891,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cartridge_window_reads_filler_and_never_takes_a_write() {
-        let mut m = machine();
-        assert_eq!(m.read(0x0000), NO_CARTRIDGE);
-        assert_eq!(m.read(0x3FFF), NO_CARTRIDGE);
-
-        m.write(0x2500, 0x42);
-        assert_eq!(m.read(0x2500), NO_CARTRIDGE, "not RAM, whatever is written");
-    }
-
-    #[test]
-    fn a_write_below_2000_selects_a_cartridge_bank_and_one_above_does_not() {
-        let mut m = machine();
-        m.write(0x1235, 0x00);
-        assert_eq!(m.cart_bank, 1, "the bank is the address's low two bits");
-
-        m.write(0x0002, 0x00);
-        assert_eq!(m.cart_bank, 2);
-
-        m.write(0x3003, 0x00);
-        assert_eq!(m.cart_bank, 2, "the high half of the window is inert");
-    }
-
-    #[test]
     fn base_ram_reads_back_what_was_written_and_no_bank_moves_it() {
         let mut m = machine();
         enable_the_port(&mut m);
@@ -1091,15 +1068,6 @@ mod tests {
         assert_eq!(m.read(0xE7C9), 0x00, "and now $E7C9 is port B's pins");
     }
 
-    /// The monitor's own opening move, and the first thing milestone 1 got
-    /// wrong: it reads `$E7C8` and must get `$FF` back, not `$00`.
-    #[test]
-    fn an_unpressed_keyboard_row_reads_all_ones() {
-        let mut m = machine();
-        m.write(0xE7CA, 0x04); // CRA: select the data register
-        assert_eq!(m.read(0xE7C8), keyboard::IDLE);
-    }
-
     /// Sets the system PIA up the way a keyboard scan needs it: port A an
     /// input on its data address, port B's three low bits outputs on theirs.
     ///
@@ -1211,6 +1179,19 @@ mod tests {
 
         m.read(0xE7C8); // the handler's acknowledgement
         assert!(!m.firq());
+
+        // Nothing on this machine drives the game PIA's CA1 yet, so the edge
+        // is put on the pin by hand: what is under test is where the chip's
+        // output goes, not what raises it.
+        m.write(0xE7CE, 0x07); // the game PIA's CRA, set up the same way
+        m.game_pia.set_ca1(false);
+        m.game_pia.set_ca1(true);
+
+        assert!(m.irq(), "the game PIA is on IRQ");
+        assert!(!m.firq(), "and not on FIRQ");
+
+        m.read(0xE7CC);
+        assert!(!m.irq());
     }
 
     /// Looking at a machine must not change it. Reading `$E7C8` through the

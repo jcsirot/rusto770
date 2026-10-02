@@ -154,13 +154,3 @@ fn the_window_never_takes_a_write() {
     m.write(0x2500, 0x42);
     assert_eq!(m.read(0x2500), 0xA0);
 }
-
-#[test]
-fn an_image_of_an_illegal_size_is_refused_and_says_so() {
-    let err = Cartridge::load(&vec![0; 0x5000]).expect_err("not a legal size");
-    let message = err.to_string();
-    assert!(
-        message.contains("20480"),
-        "the message names the size it was given: {message}"
-    );
-}

@@ -130,7 +130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ///
 /// The names go on stdout because they are information: a tape has no
 /// directory, so the names on it are the only way to know what to ask for —
-/// `CLOAD` takes the next program and `CLOAD"NAME"` hunts for one. The defects
+/// `LOAD` takes the next program and `LOAD"NAME"` hunts for one. The defects
 /// go on stderr with everything else in this file that is a complaint. Neither
 /// stops anything: a dump's defects are tolerated, and said. See
 /// `to7_files::k7`.

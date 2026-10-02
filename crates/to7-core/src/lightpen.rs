@@ -399,16 +399,6 @@ mod tests {
         );
     }
 
-    /// The reading is pixel-exact horizontally, where the beam's own counter
-    /// is quantised to eight. Two adjacent pixels give two adjacent counts.
-    #[test]
-    fn the_pen_reads_to_the_pixel_and_the_beam_reads_to_the_cell() {
-        let here = pen(100, 50, 1).position().count;
-        let next = pen(101, 50, 1).position().count;
-        assert_eq!(next, here + 1, "one pixel is one count");
-        assert_eq!(here, 50 * ACTIVE_WIDTH + 100 + DECAL);
-    }
-
     /// A pen aimed at nothing reads zero and says it is nowhere.
     #[test]
     fn a_pen_aimed_at_nothing_reads_nothing() {

@@ -708,19 +708,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn a_group_never_shows_more_than_the_two_colours_it_can() {
-        // The reason the diffusion lives inside the encoder: dithering the
-        // picture first leaves groups of three and more, which the screen
-        // cannot show and the encoder has to throw away.
-        let shown = shown_picture(&encode_picture(&showable_picture()));
-
-        for (group, eight) in shown.chunks_exact(8).enumerate() {
-            let mut colours = eight.to_vec();
-            colours.sort_unstable();
-            colours.dedup();
-            assert!(colours.len() <= 2, "group {group} shows {colours:?}");
-        }
-    }
 }

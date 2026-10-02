@@ -34,9 +34,8 @@ cargo run -p to7-desktop -- roms/to770.zip --cartridge roms/basic.m7 \
     --cassette ~/tapes/something.k7
 ```
 
-Then `LOAD` at BASIC's prompt — **not** `CLOAD`, which BASIC 1.0 does not
-have. `docs/cassette.md` explains the format and what the machine does with
-it. The tapes the tests use are **synthetic**, built from the block format in
+Then `LOAD` at BASIC's prompt. `docs/cassette.md` explains the format and
+what the machine does with it. The tapes the tests use are **synthetic**, built from the block format in
 the test itself, so there is nothing to install for them.
 
 ## What looks for it

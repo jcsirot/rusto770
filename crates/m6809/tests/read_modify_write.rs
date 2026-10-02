@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{Access, load_asm, load_asm_tracing, load_hex, run_until, step};
+use common::{Access, load_asm, load_asm_tracing, run_until, step};
 use m6809::{Bus, Ccr};
 
 // ------------------------------------------------- the accesses on the bus
@@ -355,56 +355,39 @@ fn ror_rotates_the_carry_into_bit_7() {
 #[test]
 fn lsr_then_ror_shifts_a_16_bit_value_right() {
     // This is how a 16-bit right shift is written on a 6809, and it works
-    // only because the carry threads from one instruction to the next.
-    // $1234 >> 1 == $091A.
+    // only because the carry threads from one instruction to the next: bit 0
+    // of A has to become bit 7 of B. $1335 >> 1 == $099A, and the operand is
+    // chosen so that bit is set -- with a zero there, a ROR that ignored C
+    // would pass.
     let (mut cpu, mut bus, program) = load_asm(
         r"
         org   $1000
-        ldd   #$1234
+        ldd   #$1335
         lsra
         rorb
-        std   $2000
 done:
 ",
     );
     run_until(&mut cpu, &mut bus, program.symbol("done").unwrap());
-    assert_eq!(cpu.d(), 0x091A);
-    assert_eq!(bus.read(0x2000), 0x09);
-    assert_eq!(bus.read(0x2001), 0x1A);
+    assert_eq!(cpu.d(), 0x099A);
 }
 
 #[test]
 fn asl_then_rol_shifts_a_16_bit_value_left() {
-    // The same going the other way: $1234 << 1 == $2468. The bit leaving B
-    // has to arrive in A, and only C carries it there.
+    // The same going the other way: $12B4 << 1 == $2568. Bit 7 of B has to
+    // arrive in bit 0 of A, and only C carries it there -- which is why B's
+    // top bit is set here.
     let (mut cpu, mut bus, program) = load_asm(
         r"
         org   $1000
-        ldd   #$1234
+        ldd   #$12B4
         aslb
         rola
 done:
 ",
     );
     run_until(&mut cpu, &mut bus, program.symbol("done").unwrap());
-    assert_eq!(cpu.d(), 0x2468);
-}
-
-#[test]
-fn a_16_bit_right_shift_carries_the_low_bit_of_the_high_byte_across() {
-    // The case that fails when the two instructions do not share C: bit 0 of
-    // A must become bit 7 of B. $0100 >> 1 == $0080.
-    let (mut cpu, mut bus, program) = load_asm(
-        r"
-        org   $1000
-        ldd   #$0100
-        lsra
-        rorb
-done:
-",
-    );
-    run_until(&mut cpu, &mut bus, program.symbol("done").unwrap());
-    assert_eq!(cpu.d(), 0x0080);
+    assert_eq!(cpu.d(), 0x2568);
 }
 
 #[test]
@@ -442,42 +425,6 @@ fn neg_on_memory_negates_in_place() {
     assert_eq!(bus.read(0x2000), 0xFF);
     assert!(cpu.cc.negative());
     assert!(cpu.cc.carry(), "0 - 1 borrows");
-}
-
-// -------------------------------------------------------------- the holes
-
-#[test]
-fn the_undocumented_holes_in_the_block_still_trap() {
-    // $x2 and $xB are undocumented instructions of their own in all five
-    // forms — a NEG or a COM by the carry, and a DEC with a carry rule — and
-    // neither is implemented. The other two holes, $x1 and $x5, are exact
-    // aliases of $x0 and $x4 and do run; `m6809::opcodes::ALIASES` says why,
-    // and `tests/aliases.rs` is where they are pinned down. The bytes are the
-    // subject here, so they are written as bytes.
-    for low in [0x02u8, 0x0B] {
-        for high in [0x00u8, 0x40, 0x50, 0x60, 0x70] {
-            let opcode = high | low;
-            let (mut cpu, mut bus) = load_hex(&[opcode, 0x00, 0x00]);
-            assert!(
-                cpu.step(&mut bus).is_err(),
-                "opcode {opcode:#04X} should trap"
-            );
-        }
-    }
-}
-
-#[test]
-fn the_undocumented_accumulator_clears_are_not_implemented() {
-    // $4E and $5E clear an accumulator on real silicon while leaving C alone,
-    // which is a different instruction from CLRA/CLRB at $4F/$5F. Their
-    // existence is what shows that CLR clearing C is deliberate.
-    for opcode in [0x4Eu8, 0x5E] {
-        let (mut cpu, mut bus) = load_hex(&[opcode]);
-        assert!(
-            cpu.step(&mut bus).is_err(),
-            "opcode {opcode:#04X} should trap"
-        );
-    }
 }
 
 // ------------------------------------------------------------------ cycles

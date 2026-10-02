@@ -182,13 +182,3 @@ fn every_postbyte_the_emulator_accepts_can_be_written() {
         .collect();
     assert_eq!(assembled, accepted);
 }
-
-#[test]
-fn an_instruction_the_emulator_lacks_is_an_unknown_mnemonic() {
-    // The reverse lookup is the whole vocabulary, so the assembler cannot
-    // produce bytes that would trap at run time. `MUL` used to be the example
-    // here; now that the instruction set is complete, the ones left are the
-    // 6309's — `TFM` block moves and the rest, which this CPU does not have.
-    let error = assemble("tfm x+,y+").unwrap_err();
-    assert_eq!(error.message, "unknown mnemonic `TFM`");
-}

@@ -80,6 +80,6 @@ pub use lightpen::LightPen;
 pub use machine::{MC6846_ROM_LEN, MONITOR_LEN, Machine};
 pub use mc6846::Mc6846;
 pub use pia::Pia;
-pub use regions::{REGIONS, Region, region_of};
+pub use regions::{Chip, Kind, REGIONS, Region, Rom, region_of};
 pub use snapshot::{Fingerprint, Snapshot, SnapshotError};
 pub use video::{Frame, HEIGHT, WIDTH};

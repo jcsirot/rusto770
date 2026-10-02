@@ -81,7 +81,7 @@
 //! # The motor is not optional
 //!
 //! [`Cassette::advance`] moves the tape only while the motor is on, so a tape
-//! inserted long before `CLOAD` runs is still at its first bit when the
+//! inserted long before `LOAD` runs is still at its first bit when the
 //! machine finally asks for it. The line that decides is the system PIA's
 //! `CA2` and the machine wires it; see [`crate::machine`]. **With the motor
 //! off the pin reads 1**, which is MAME's `to7_get_cassette` returning 1 for

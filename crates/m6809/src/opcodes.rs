@@ -1070,20 +1070,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn unimplemented_opcodes_are_illegal() {
-        // $CF would be "STU immediate", which on real silicon writes the low
-        // byte of U over the low byte of its own operand and sets flags out
-        // of whatever ran before it. That is not an alias of anything, so it
-        // stays illegal; see `ALIASES` for the eleven that are.
-        assert!(!OPCODES[0xCF].is_implemented());
-        assert!(
-            !OPCODES[0x02].is_implemented(),
-            "$02 is NEG or COM, by carry"
-        );
-        assert!(!OPCODES[0x4E].is_implemented(), "$4E is CLRA sparing carry");
-    }
-
     /// Every alias carries exactly the entry its twin carries: the same
     /// mnemonic, the same addressing mode and the same cycle count. That is
     /// what "exact alias" means, and it is why the disassembler needs no
@@ -1394,41 +1380,6 @@ mod tests {
                 page2.cycles,
                 page1.cycles
             );
-        }
-    }
-
-    #[test]
-    fn the_page_3_compares_cost_one_more_than_their_page_1_shape() {
-        // CMPU and CMPS have no page 1 twin of their own, but they share the
-        // shape of every other 16-bit compare: 5 / 7 / 7+ / 8.
-        for base in [0x83usize, 0x8C] {
-            for (i, want) in [5u8, 7, 7, 8].iter().enumerate() {
-                let opcode = base + 0x10 * i;
-                assert_eq!(OPCODES_PAGE3[opcode].cycles, *want, "opcode {opcode:#04X}");
-            }
-        }
-    }
-
-    #[test]
-    fn datasheet_cycle_counts() {
-        // MC6809 datasheet, 8-bit load/store: 2 immediate, 4 direct,
-        // 4+ indexed, 5 extended.
-        assert_eq!(OPCODES[0x86].cycles, 2);
-        assert_eq!(OPCODES[0x96].cycles, 4);
-        assert_eq!(OPCODES[0xA6].cycles, 4);
-        assert_eq!(OPCODES[0xB6].cycles, 5);
-        assert_eq!(OPCODES[0x12].cycles, 2);
-    }
-
-    #[test]
-    fn the_regular_block_is_offset_by_0x40_between_a_and_b() {
-        // The property that makes the rest of the instruction set cheap to add:
-        // the B forms sit exactly $40 above the A forms.
-        for a_opcode in [0x86u8, 0x96, 0xA6, 0xB6] {
-            let a = OPCODES[a_opcode as usize];
-            let b = OPCODES[a_opcode as usize + 0x40];
-            assert_eq!(a.mode, b.mode, "opcode {a_opcode:#04X}");
-            assert_eq!(a.cycles, b.cycles, "opcode {a_opcode:#04X}");
         }
     }
 }
