@@ -402,9 +402,9 @@ is the first thing audio will have to revisit.
 
 ## What is not here, deliberately
 
-No sound, no joysticks, no `SAVE` to tape. No debugger, and no menu beyond the
-cassette's — the menu bar has room for a `Debug` one and it is deliberately
-empty until there is something to put in it.
+No sound, no joysticks. No debugger, and no menu beyond the About box, the
+cassette's and the save states' — the menu bar has room for a `Debug` one and
+it is deliberately empty until there is something to put in it.
 
 And **no machine behaviour**. If something needs fixing about timing, the
 keyboard matrix or a peripheral, it belongs in `to7-core`, where the tests and
