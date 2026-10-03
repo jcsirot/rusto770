@@ -1,11 +1,12 @@
 # Where we disagree with MAME
 
 The corpus in this directory was harvested from MAME's `to770` driver: 8512
-cases, 262 opcodes, 32 cases each (`RTS` has one per call, 160). Replaying it against `m6809` leaves **31
-cases disagreeing, across three distinct behaviours**, all of them in the first
-7072 cases: the 1440 control-flow cases added later, branches, jumps, calls and
-returns, **disagree nowhere**. This file has one entry
-per behaviour, not one per case.
+cases, 262 opcodes, 32 cases each (`RTS` has one per call, 160). Replaying it
+against `m6809` leaves **31 cases disagreeing, across two distinct behaviours**,
+all of them in the first 7072 cases: the 1440 control-flow cases added later,
+branches, jumps, calls and returns, **disagree nowhere**. This file has one
+entry per behaviour, not one per case, plus a third for the two disagreements
+that were expected and did not happen.
 
 **The decisions have been taken and applied.** Each entry keeps its evidence —
 that is the record — and now carries the decision and what was done about it.

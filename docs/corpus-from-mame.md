@@ -1,16 +1,47 @@
 # Building a 6809 test corpus from MAME
 
-The design record, and the map, of the work that produced `crates/to7-tools`,
-`corpus/`, and `crates/m6809/tests/corpus.rs`: why it is built the way it is,
-which code does what, what it tests and what it does not.
+This design record explains how the 6809 differential test corpus was built from MAME, why it is structured the way it is, what it actually validates, and what the work uncovered.
 
-For how to rebuild the corpus, see
-[`crates/to7-tools/README.md`](../crates/to7-tools/README.md); for where
-`m6809` and MAME differ, see [`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md).
+The corpus is **harvested, not predicted**: the generator chooses machine states and instructions, MAME records the resulting state, and the committed corpus replays those observations against `m6809`. The generator never computes the expected CPU result itself.
 
----
+## TL;DR
 
-## Why
+| Metric | Result |
+|---|---:|
+| Implemented opcodes | **268** |
+| Covered opcodes | **262** |
+| Linear cases | **7,072** |
+| Control-flow cases | **1,440** |
+| Total cases | **8,512** |
+| Disagreements found | **31** |
+| Control-flow disagreements | **0** |
+| Discards | **0** |
+| Distinct `(opcode, cycle-count)` pairs checked | **756** |
+
+The 31 disagreements occurred in the first 7,072 cases and fell into two actual disagreement behaviours. Eleven exposed an implementation bug in 16-bit stores through auto-modifying postbytes; twenty concerned `DAA` and `V`, where the implementation deliberately follows logic-analyzer captures rather than MAME. Two other behaviours that had been expected to disagree did not. See [Results](#results) for the decisions.
+
+The six implemented opcodes deliberately outside the corpus are `RTI`, `SWI`, `SWI2`, `SWI3`, `CWAI` and `SYNC`; their mechanics are covered elsewhere.
+
+For rebuilding the corpus, see [`crates/to7-tools/README.md`](../crates/to7-tools/README.md). For where `m6809` and MAME differ, see [`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md).
+
+## Contents
+
+1. [Why build this corpus?](#why-build-this-corpus)
+2. [Design principles](#design-principles)
+3. [Pipeline](#pipeline)
+4. [Code map](#code-map)
+5. [Test-case architecture](#test-case-architecture)
+6. [Memory layout](#memory-layout)
+7. [Coverage](#coverage)
+8. [Replay and comparison](#replay-and-comparison)
+9. [Results](#results)
+10. [Self-checks and coverage quality](#self-checks-and-coverage-quality)
+11. [Engineering lessons](#engineering-lessons)
+12. [Cost and reproducibility](#cost-and-reproducibility)
+13. [Dependencies](#dependencies)
+14. [Open work](#open-work)
+
+## Why build this corpus?
 
 `CLAUDE.md` has said since day one that there is **no ready-made 6809 test
 suite** — no `SingleStepTests` JSON set, no ZEXALL equivalent. Every test in
@@ -25,7 +56,7 @@ an independent implementation with a machine-readable output. This work drives
 it, harvests what comes out, and freezes the result as a corpus the test suite
 replays with no MAME, no ROM and no network.
 
-## The rule everything else follows from
+## Design principles
 
 **The corpus is harvested, not predicted.**
 
@@ -46,9 +77,9 @@ is why the generator computes the complete set of addresses each instruction
 will touch, constructively, and asserts they are all inside the logged window
 before anything is assembled.
 
-## The pipeline
+## Pipeline
 
-Four stages, in three passes over the work.
+Four stages.
 
 ```
 generate  ──►  run MAME  ──►  harvest  ──►  replay
@@ -66,7 +97,8 @@ generate  ──►  run MAME  ──►  harvest  ──►  replay
 
 `work/` (programs, scripts, traces) is gitignored; `corpus/` is committed. The
 committed JSON is what the test suite consumes.
-It was built in three passes. **The first** built all four stages at forty cases
+
+The pipeline was built in three passes. **The first** built all four stages at forty cases
 on `ADDA`/`ADDB` — small enough that every field of the resulting JSON could be
 read by hand before anything was scaled up, and the place where the design was
 confirmed. **The second** widened it to every opcode whose `PC` continues
@@ -74,7 +106,7 @@ linearly and produced the disagreement report. **The third** brought in the 41
 opcodes that move `PC`, as a group of their own with its own batches, and left
 the first two passes' files exactly as they were.
 
-## Which code does what
+## Code map
 
 All of it is in `crates/to7-tools/src/` unless stated otherwise.
 
@@ -89,11 +121,25 @@ All of it is in `crates/to7-tools/src/` unless stated otherwise.
 | [`trace.rs`](../crates/to7-tools/src/trace.rs) | Parses one MAME trace line (registers, cycles, the 16-byte window). |
 | [`harvest.rs`](../crates/to7-tools/src/harvest.rs) | Pairs a case's two trace lines with its manifest entry. It is also **the only interrupt detector**: a `PC` that lands outside the planned set is a *discard*, and a discard fails the run. |
 | [`corpus.rs`](../crates/to7-tools/src/corpus.rs) | The JSON schema (`Case`, `State`, `Route`), the line-per-state writer, `index.json` and `write_tree`. |
-| [`coverage.rs`](../crates/to7-tools/src/coverage.rs) | Measures how *rich* the corpus is rather than whether it is correct: see "And now it is checked", and the branch check. |
+| [`coverage.rs`](../crates/to7-tools/src/coverage.rs) | Measures how *rich* the corpus is rather than whether it is correct: see [Richness bands](#richness-bands), and the branch check. |
 | [`main.rs`](../crates/to7-tools/src/main.rs) | The command line: `generate --sweep all\|linear\|control` and `harvest`. |
 | [`crates/m6809/tests/corpus.rs`](../crates/m6809/tests/corpus.rs) | The replay test, described below. |
 
-## The shape of a case
+## Test-case architecture
+
+The corpus uses a small number of recurring case shapes. The table below gives the problem each shape solves before the detailed mechanics.
+
+| Case type | Special problem | Solution |
+|---|---|---|
+| Linear instruction | Need a deterministic next case | Standard trampoline using `LDS` + `RTI` |
+| `PSHS` / `PULS` | `S` cannot be selected by the interrupt frame | Prologue places `S` in the scratch window |
+| `PULS CC` / `PULU CC` | Pulled `CC` can clear `E` and break the trampoline | `ORCC #$D0` guard |
+| Conditional branch | Instruction has multiple valid destinations | Multiple planned landing trampolines |
+| `BSR` / `LBSR` / `JSR` | Call pushes a return address through `S` | `S` prologue; return is chained to `RTS` |
+| `RTS` | Needs a real return address | One `RTS` case per generated call |
+| Indirect control transfer | Target must vary without uncontrolled memory reads | Carrier at `$700C-$700D` |
+
+### Standard linear case
 
 ```
 case_N:   <the instruction under test>
@@ -114,7 +160,7 @@ so, and the case would remain valid, merely testing a state nobody intended.
 `S` is the one register a frame cannot choose: after the `RTI` it is whatever
 the frame layout leaves. That is fine for almost everything — the corpus does
 not need to *control* `S`, only to vary it, and the trace records what it
-really was — but it forces one of the two variations below.
+really was — but it forces the prologue described below for every case that pushes or pulls through it.
 
 ### Variation 1: a prologue, for `PSHS` and `PULS`
 
@@ -145,7 +191,7 @@ Everywhere else the value flowing into `CC` is one the generator chose, and it
 is chosen with `E`, `F` and `I` set — including `ANDCC`'s mask and whatever a
 `TFR`/`EXG` moves into `CC`.
 
-## The memory map, and why every boundary is where it is
+## Memory layout
 
 ```
 $6000 ┌──────────────────────────┐
@@ -195,7 +241,7 @@ below it.
 
 ### The one place that rule bends: the carrier
 
-The rule used to read "nothing writes above `$700B`". The control sweep breaks
+The original rule was "nothing writes above `$700B`". The control sweep bends
 it, **explicitly and narrowly**: an indirect `JMP` or `JSR` reads its target out
 of a pointer, and the fixed pointer cannot serve, because the landing it must
 reach is different in every case. So the frame puts the landing's address in a
@@ -203,7 +249,7 @@ spare register, a prologue stores it at `$700C-$700D`, and the case's postbyte
 points there (`[,X]` with `X = $700C`, `[n,X]`, `[,X++]`, `[B,X]`, `[n,PCR]`,
 `[$700C]` and so on).
 
-The rule is now: *the instruction under test* never writes above `$700B`;
+The rule as it stands: *the instruction under test* never writes above `$700B`;
 *a prologue* may write `$700C-$700D` and nothing else; `$700E-$700F` is touched
 by nothing. Three tests hold it. The carrier register is `Y`, or `U` when `Y` is
 the index register — **never the index register itself** — and that is a
@@ -212,16 +258,23 @@ function with a test of its own.
 The prologue's `STY` sets `N`, `Z` and `V`. It looks like a bug and is not: a
 case's "before" state is the trace line taken *after* the prologue.
 
-## What is covered
+## Coverage
 
 **262 of the 268 implemented opcodes**, thirty-two cases each (the `RTS` aside),
 in seven groups.
 
-* **221 whose `PC` continues linearly**: 7072 cases, six groups.
-* **41 that move it**, in a seventh group, `control`, whose counterpart in the
-  hand-written suite is `branches.rs`: the 16 short branches, the 16 long ones
-  (`LBRA` and fifteen on page two), `BSR`, `LBSR`, `JSR` and `JMP` in each
-  addressing mode, and `RTS`.
+| Coverage | Opcodes | Cases |
+|---|---:|---:|
+| Linear `PC` | 221 | **7,072** |
+| Control flow | 41 | **1,440** |
+| Covered total | **262** | **8,512** |
+| Implemented but deliberately excluded | 6 | — |
+
+The 221 linear opcodes are covered in six groups. The 41 control-flow opcodes
+are covered in a seventh group, `control`, whose counterpart in the hand-written
+suite is `branches.rs`: the 16 short branches, the 16 long ones (`LBRA` and
+fifteen on page two), `BSR`, `LBSR`, `JSR` and `JMP` in each addressing mode,
+and `RTS`.
 
 **The six left out are the interrupt machinery, and that is a decision.**
 `RTI`, `SWI`, `SWI2`, `SWI3`, `CWAI` and `SYNC` belong to something this corpus
@@ -300,7 +353,7 @@ pass is checked to have every symbol where it was and every code byte as it was
 Direct mode sets `DP`; extended mode needs nothing; indexed mode picks a
 register (and `A`, `B` or `D` for the accumulator forms) so that the effective
 address is the landing, auto-modifying forms included; `S` is never the index
-register. Eight-bit `n,PCR` is covered here for the first time. The indirect
+register. Eight-bit `n,PCR` is covered here, and nowhere else in the corpus. The indirect
 forms use the carrier described above.
 
 Control cases are generated in batches of their own, `control-NN`, from their own
@@ -326,12 +379,43 @@ A trace would add nothing either: an alias is right exactly when it does what
 its twin does, the twin is in the sweep, and `crates/m6809/tests/aliases.rs`
 compares the two over the whole input space rather than on sampled cases.
 
-## What came out
+## Replay and comparison
 
-**31 cases of 8512 disagreed, across three behaviours, all of them in the first
-7072.** The 1440 control-flow cases added by the third pass disagreed nowhere;
-see "Control flow" below. The full report is
-[`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md); in one line each:
+For each case the test loads the instruction's bytes at `PC` and the 16-byte
+window, sets `A B X Y U S DP CC PC` to the "before" state, runs one
+`Cpu::step`, and compares with MAME's "after": the eight registers, `PC` (so a
+jump is checked), the cycle count, `CC` bit by bit, and the window (so a write,
+such as a `JSR`'s push, is checked). Every case is replayed before anything is
+reported, and the failures are grouped by behaviour (which instruction, which
+field) before individual cases are shown.
+
+The twenty `DAA` cases are declared in a `KNOWN_DIVERGENCES` table, and an entry there is not a pass: it
+names one flag and what our value must be, redirects that flag to the rule we
+claim to follow, and still checks every other field — the accumulator, the
+other flags, the cycle count, the scratch window — against MAME. A known
+divergence that changes shape becomes a failure again, and a test proves the
+assertion is that strong by breaking one field at a time and requiring each
+break to be caught.
+
+Two things the corpus could not see were covered by hand alongside the first finding in [Results](#results):
+**`STS ,S+`**, which the generator cannot produce because `S` is the one
+register a frame cannot choose, and **N and Z**, which the corpus cannot
+separate because every address it uses is `$70xx` — non-zero and positive under
+either reading.
+
+## Results
+
+**31 cases of 8,512 disagreed, all of them in the first 7,072 linear cases.**
+The 1,440 control-flow cases added by the third pass disagreed nowhere;
+see [Control flow](#control-flow) below. The full report is [`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md).
+
+| Finding | Cases | Decision |
+|---|---:|---|
+| 16-bit store through an auto-modifying postbyte | **11** | **`m6809` was wrong**; compute the effective address first, then read the register |
+| `DAA` and `V` | **20** | **Keep `m6809`'s behaviour**, following logic-analyzer captures rather than MAME |
+| `SEX` leaves `V` alone; `H` survives `SUB`/`CMP`/`NEG` | **0 disagreements** | MAME agrees; no decision required |
+
+The details and the evidence for each decision follow below:
 
 1. **A sixteen-bit store through an auto-modifying postbyte.** We wrote the
    register value from before the auto-modification, MAME the value from after.
@@ -351,40 +435,16 @@ see "Control flow" below. The full report is
    thirteen `SEX` cases with `V` set on entry, 579 subtract-family cases with
    `H` set — and MAME agrees with us on both. Nothing to decide.
 
-MAME is therefore not consistent with itself: it follows the measured silicon
-on the third pair and the datasheet on `DAA`.
+MAME is therefore not consistent with itself on these two flag behaviours: it
+agrees with the measured-silicon evidence for `SEX`/`H`, but follows the
+datasheet for `DAA`/`V`.
 
 **Finding and deciding were kept apart, and that is what made this work.** The
 sweep changed nothing; a human decided each entry afterwards; a third pass
 applied the decisions. Closing a gap by editing our side at the moment of
 discovery is the failure mode a differential corpus exists to catch.
 
-### What the replay compares
-
-For each case the test loads the instruction's bytes at `PC` and the 16-byte
-window, sets `A B X Y U S DP CC PC` to the "before" state, runs one
-`Cpu::step`, and compares with MAME's "after": the eight registers, `PC` (so a
-jump is checked), the cycle count, `CC` bit by bit, and the window (so a write,
-such as a `JSR`'s push, is checked). Every case is replayed before anything is
-reported, and the failures are grouped by behaviour (which instruction, which
-field) before individual cases are shown.
-
-The replay test now runs rather than being ignored. The twenty `DAA` cases are
-declared in a `KNOWN_DIVERGENCES` table, and an entry there is not a pass: it
-names one flag and what our value must be, redirects that flag to the rule we
-claim to follow, and still checks every other field — the accumulator, the
-other flags, the cycle count, the scratch window — against MAME. A known
-divergence that changes shape becomes a failure again, and a test proves the
-assertion is that strong by breaking one field at a time and requiring each
-break to be caught.
-
-Two things the corpus could not see were covered by hand alongside decision 1:
-**`STS ,S+`**, which the generator cannot produce because `S` is the one
-register a frame cannot choose, and **N and Z**, which the corpus cannot
-separate because every address it uses is `$70xx` — non-zero and positive under
-either reading.
-
-### The cycle tables, audited for the first time
+### The cycle tables, audited
 
 **685 distinct (opcode, cycle-count) pairs across the first 221 opcodes,
 including the extra cycles the indexed postbyte adds, and not one contradicts
@@ -393,7 +453,7 @@ conditional branches, `LBRN` at 5, `BSR` 7, `LBSR` 9, `JSR` and `JMP` by mode,
 `RTS` 5 — for 756 in all, and again not one contradicts it.**
 
 Those 268 numbers were transcribed from the datasheet by hand, one line per
-opcode, and until now nothing independent had ever looked at them.
+opcode, and nothing independent had looked at them before this corpus.
 
 ### Control flow
 
@@ -421,7 +481,99 @@ zero, so nothing can raise `IRQ` or `FIRQ` during a run. The `PC`-continuity
 check that would catch one anyway is still there — it is the only evidence an
 interrupt would leave, since a vector fetch produces no trace line at all.
 
-## What cost time, and what it taught
+## Self-checks and coverage quality
+
+> **Correctness and coverage are different properties.**
+>
+> MAME provides the observed result. The generator determines which states are exercised. A generator bug therefore primarily threatens **coverage**; a harvesting or replay bug threatens **correctness**. The pipeline has assertions for both.
+
+### Richness bands
+
+The sweep is shuffled before packing, because the opcode table is not in a
+random order and the instructions that zero their operand would otherwise run
+before the ones that read it (see [The opcode table is not a random
+order](#the-opcode-table-is-not-a-random-order)). That fix was applied by reasoning, and reasoning
+is what produced the defect in the first place. So the harvest measures the
+corpus it just built and fails if any figure leaves a band:
+
+| figure | measured | band |
+|---|---|---|
+| zero bytes in the operand range | **3.70 %** | under 8 % |
+| distinct byte values seen | **253** of 256 | at least 240 |
+| zero drift across a batch | **−0.62 points** | under 10 points |
+
+The zero share is nine times what a uniform draw would give — `CLR` writes
+zeros for a living — and that is the point of quoting the yardstick rather than
+demanding it. What the band catches is that figure moving by a factor of two,
+which is what an ordering accident does.
+
+The drift is the load-bearing figure. The distinct count is taken over the
+whole corpus and every batch starts from a freshly randomised window, so it
+would stay near 253 even if every batch decayed completely; only a comparison
+between a batch's opening and its closing can see decay at all. It comes out
+**negative**: batches end marginally *less* zero-heavy than they start. The
+shuffle did not merely help, it removed the decay.
+
+(Distinct byte values within a batch do still drift down slightly — around 38
+at the opening against 34 at the close, over a fifth of a batch each. That is
+the window holding twelve bytes and changing only when a case writes to it,
+rather than anything decaying, and it is too small a sample to band usefully.)
+
+The bands are guards against a future regression, not a demand that this corpus
+improve.
+
+The corpus is only as good as the assertions around it, so they are listed here
+rather than left to be discovered:
+
+- **Every address every case touches is inside the logged window**, over the
+  whole sweep, and every address the instruction *writes* is inside the operand
+  range. A prologue writes the carrier word and nothing else, and nothing in a
+  batch, prologues included, reaches the indirect pointer.
+- **A control batch is assembled twice, and the second pass must agree**: every
+  symbol where it was, every code byte as it was bar the direct operands that
+  are a landing's low byte. The layout predicted from the sizes must match the
+  assembler's symbols as well.
+- **A branch's target is a planned landing**, read back off the instruction's own
+  bytes, and never the fall-through. A landing outside the set is still a
+  discard, and a discard still fails the run.
+- **Every conditional branch went both ways at least four times**, or the
+  harvest fails.
+- **The assembler agrees with the layout**: each case encodes to the length the
+  packing predicted, and begins with the opcode the catalog named. A prediction
+  that is never confronted is how a layout quietly goes wrong.
+- **No generated `CC` can clear `E`** without the case asking for the
+  trampoline guard, and no register postbyte names `PC` where writing it would
+  jump.
+- **Regeneration is deterministic**: the same seed produces byte-identical
+  assembly, scripts and manifests. Verified after the fact against the files
+  MAME actually ran.
+- **The corpus writer round-trips**: what it produces is parsed back through
+  `serde` and compared, so a field added to the schema and forgotten in the
+  hand-written JSON layout fails as a missing field.
+- **`corpus/index.json` lists every file and its case count**, and the replay
+  test fails on any file that is absent or the wrong size. Without it a corpus
+  file that went missing would simply stop being replayed.
+- **A partial `work/` can neither mix in stale batches nor delete the other
+  sweep's corpus.** `generate` clears the previous run's files for the sweeps it
+  regenerates, so a run that yields fewer batches leaves no old manifest for the
+  harvest to read; and the harvest refuses to write the corpus when some swept
+  opcode has no case, because `write_tree` rebuilds every group directory from
+  what was harvested.
+
+Unit tests next to this code cover the catalog counts (262 opcodes, the six
+excluded ones absent), the control-case invariants, the layout, the harvest on
+synthetic traces (taken, not taken, an unplanned landing, an `RTS` pair) and the
+branch-richness check.
+
+The reader in the replay test deliberately does not share the schema with the
+writer, and does not use `serde`'s derive. A writer and a reader that agree
+because they are the same code agree about nothing.
+
+## Engineering lessons
+
+The following incidents did not invalidate the corpus, but they exposed places
+where the harness could have failed silently. They are kept here as engineering
+lessons rather than mixed into the architecture above.
 
 Four things went wrong. Each is worth recording because none of them announced
 itself.
@@ -482,39 +634,10 @@ green and smaller than it looked. It is the clearest illustration of why the
 harvested-not-predicted rule matters: it bounds the damage a harness bug can do
 to coverage, and coverage is checkable.
 
-### And now it is checked
+## Cost and reproducibility
 
-The shuffle was applied by reasoning, and reasoning is what produced the defect
-in the first place. So the harvest now measures the corpus it just built and
-fails if any figure leaves a band:
-
-| figure | measured | band |
-|---|---|---|
-| zero bytes in the operand range | **3.70 %** | under 8 % |
-| distinct byte values seen | **253** of 256 | at least 240 |
-| zero drift across a batch | **−0.62 points** | under 10 points |
-
-The zero share is nine times what a uniform draw would give — `CLR` writes
-zeros for a living — and that is the point of quoting the yardstick rather than
-demanding it. What the band catches is that figure moving by a factor of two,
-which is what an ordering accident does.
-
-The drift is the load-bearing figure. The distinct count is taken over the
-whole corpus and every batch starts from a freshly randomised window, so it
-would stay near 253 even if every batch decayed completely; only a comparison
-between a batch's opening and its closing can see decay at all. It comes out
-**negative**: batches end marginally *less* zero-heavy than they start. The
-shuffle did not merely help, it removed the decay.
-
-(Distinct byte values within a batch do still drift down slightly — around 38
-at the opening against 34 at the close, over a fifth of a batch each. That is
-the window holding twelve bytes and changing only when a case writes to it,
-rather than anything decaying, and it is too small a sample to band usefully.)
-
-The bands are guards against a future regression, not a demand that this corpus
-improve.
-
-## Cost
+Regeneration is intentionally an offline, deliberate operation; the committed
+JSON is the artifact used by CI and by the replay test.
 
 **About ninety minutes** for the first sweep: thirteen batches at roughly
 six and a half minutes each, 21336 trace lines in total. The control sweep's five
@@ -530,55 +653,6 @@ JSON is what the test suite consumes; regeneration is a deliberate act. If it
 ever needs to be faster, MAME's `load` command reads a raw binary in one go and
 would turn 10700 debugger statements into one. That has not been done: the
 corpus is regenerated by hand, rarely.
-
-## What the pipeline checks about itself
-
-The corpus is only as good as the assertions around it, so they are listed here
-rather than left to be discovered:
-
-- **Every address every case touches is inside the logged window**, over the
-  whole sweep, and every address the instruction *writes* is inside the operand
-  range. A prologue writes the carrier word and nothing else, and nothing in a
-  batch, prologues included, reaches the indirect pointer.
-- **A control batch is assembled twice, and the second pass must agree**: every
-  symbol where it was, every code byte as it was bar the direct operands that
-  are a landing's low byte. The layout predicted from the sizes must match the
-  assembler's symbols as well.
-- **A branch's target is a planned landing**, read back off the instruction's own
-  bytes, and never the fall-through. A landing outside the set is still a
-  discard, and a discard still fails the run.
-- **Every conditional branch went both ways at least four times**, or the
-  harvest fails.
-- **The assembler agrees with the layout**: each case encodes to the length the
-  packing predicted, and begins with the opcode the catalog named. A prediction
-  that is never confronted is how a layout quietly goes wrong.
-- **No generated `CC` can clear `E`** without the case asking for the
-  trampoline guard, and no register postbyte names `PC` where writing it would
-  jump.
-- **Regeneration is deterministic**: the same seed produces byte-identical
-  assembly, scripts and manifests. Verified after the fact against the files
-  MAME actually ran.
-- **The corpus writer round-trips**: what it produces is parsed back through
-  `serde` and compared, so a field added to the schema and forgotten in the
-  hand-written JSON layout fails as a missing field.
-- **`corpus/index.json` lists every file and its case count**, and the replay
-  test fails on any file that is absent or the wrong size. Without it a corpus
-  file that went missing would simply stop being replayed.
-- **A partial `work/` can neither mix in stale batches nor delete the other
-  sweep's corpus.** `generate` clears the previous run's files for the sweeps it
-  regenerates, so a run that yields fewer batches leaves no old manifest for the
-  harvest to read; and the harvest refuses to write the corpus when some swept
-  opcode has no case, because `write_tree` rebuilds every group directory from
-  what was harvested.
-
-Unit tests next to this code cover the catalog counts (262 opcodes, the six
-excluded ones absent), the control-case invariants, the layout, the harvest on
-synthetic traces (taken, not taken, an unplanned landing, an `RTS` pair) and the
-branch-richness check.
-
-The reader in the replay test deliberately does not share the schema with the
-writer, and does not use `serde`'s derive. A writer and a reader that agree
-because they are the same code agree about nothing.
 
 ## Dependencies
 
@@ -601,10 +675,10 @@ still has none and `cargo check -p m6809 --no-default-features` is unaffected.
 The rule was not quietly abandoned; it was applied to the one place where the
 corpus has to be read back.
 
-## What is still open
+## Open work
 
 - **`RTI`, `SWI`, `SWI2`, `SWI3`, `CWAI` and `SYNC`.** The only six implemented
-  opcodes outside the corpus, and a decision: see "What is covered".
+  opcodes outside the corpus, and a decision: see [Coverage](#coverage).
 - **`PULS CC` and `PULU CC`** are generated, but the `CC` they pull comes from
   the window and cannot be chosen.
 - **`TFR` and `EXG` never name `PC`**, and never let anything but an
