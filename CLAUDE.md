@@ -125,8 +125,9 @@ dependency, and it will be linked into a frontend that has its own opinion
 about pixels.
 
 **Indexed decoding stays pure.** `indexed::decode` takes a postbyte plus two
-operand bytes and returns an `IndexMode`. It touches neither CPU nor bus.
-`Cpu::eval_indexed` is where side effects live. Execution and the disassembler
+operand bytes and returns an `Indexed` — an `IndexMode` and the indirection
+flag. It touches neither CPU nor bus. `Cpu::eval_indexed` is where side
+effects live. Execution and the disassembler — not written yet, and coming —
 must consume the same decoder so they cannot diverge.
 
 **Everything counts its cycles**, even where nothing consumes them yet. TO7
@@ -135,9 +136,9 @@ writes, the waveform cannot be reconstructed.
 
 **No dependencies without asking.** `m6809` has zero by default, and that is a
 feature.
-`asm6809` has exactly one, `logos`, for its lexer; it also dev-depends the
-other way round, which is a cycle Cargo allows and which is what keeps `m6809`
-itself clean.
+`asm6809` has exactly one outside the workspace, `logos`, for its lexer,
+beside `m6809` itself; `m6809` dev-depends on it in turn, which is a cycle
+Cargo allows and which is what keeps `m6809` itself clean.
 
 `to7-dev-tools` depends on `m6809` itself: the corpus sweep is driven by the
 opcode table rather than by a second copy of it, so it covers exactly the
@@ -240,8 +241,10 @@ this order and say which one you used:
    — what the silicon actually does where the datasheet is silent or wrong.
    Notably: `H` is left *unchanged* by `ASL`, `ASR`, `CMP`, `NEG`, `SBC` and
    `SUB` even though the datasheet calls it undefined; `SEX` leaves `V` alone.
-3. **[raybellis/usim](https://github.com/raybellis/usim)** (C++, MPL-2.0) or
-   MAME's `m6809` — oracles for differential testing, not authorities.
+3. **MAME's `m6809`** — the oracle for differential testing, not an
+   authority. The corpus is harvested from it: see `docs/corpus-from-mame.md`.
+   [raybellis/usim](https://github.com/raybellis/usim) (C++, MPL-2.0) is a
+   candidate second oracle and is not used today.
 4. **[6809.uk](https://6809.uk/)** — an online assembler and single-stepper.
    Useful for building test cases fast. It is a workbench, not an oracle: it
    documents neither cycles nor undefined opcodes, so cross-check anything
@@ -298,15 +301,31 @@ tests are the only safety net. Treat them accordingly.
   overflow is "the exact result does not fit in an `i8`", not a repeat of the
   XOR expression. Then run it over the whole input space. See `alu`'s tests.
 
+## Documentation
+
+`README.md` is the entry page: what the project is, a status table, a summary
+of the evidence, and how to run it. It is not a development log. The detail
+lives in `docs/`: `verification.md` holds the evidence for each subsystem,
+`architecture.md` the design decisions, `build.md` the release build, and
+`corpus-from-mame.md`, `cassette.md` and `savestate.md` their own subjects.
+
+Every claim says what backs it, and the words are not interchangeable:
+*harvested from MAME*, *compared with MAME*, *measured with a probe*,
+*transcribed from MAME*, *checked by the ROMs*, *self-consistency*. A change
+that adds or strengthens evidence updates `docs/verification.md` and the
+README's two tables together. Never let a summary say more than the evidence
+under it — a transcription is not a comparison, and a declared divergence is
+not a bug.
+
 ## Conventions
 
 - Instruction dispatch is an explicit `match` over all 256 opcodes per page,
   each arm one line delegating to a helper. **Do not** generate it with a macro
   or a build script: being able to grep for `0x6E` is worth more than the
   saved typing.
-- A parallel `OpInfo` table per page feeds the disassembler and the test
-  generator, and is checked against the `match` — see the two
-  `the_table_and_the_dispatcher_agree_*` tests. Adding an instruction means one
+- A parallel `OpInfo` table per page feeds the assembler and the corpus
+  sweep, and will feed the disassembler once it is written. It is checked
+  against the `match` by the two `the_table_and_the_dispatcher_agree_*` tests. Adding an instruction means one
   line in the table and one arm in the dispatcher; forget either and they fail.
 - There are three opcode pages. `$10` escapes to page 2, `$11` to page 3.
   Cycle counts on pages 2 and 3 include the prefix fetch, so the prefix itself
@@ -327,7 +346,7 @@ tests are the only safety net. Treat them accordingly.
   protection, which is what brought this up.
 - An alias has no spelling. `asm6809` skips them when it reads the table
   backwards, so the assembler emits the documented encoding and only that; the
-  disassembler still reads `$01` back as `NEG`. The MAME sweep skips them too,
+  disassembler, once written, reads `$01` back as `NEG` from the same table. The MAME sweep skips them too,
   and `crates/m6809/tests/aliases.rs` says why: an alias is right exactly when
   it matches its twin, the twin is already in the corpus, and that test
   compares the two over the whole input space.
