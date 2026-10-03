@@ -210,6 +210,8 @@ enum Command {
     Rewind,
     /// Put a fresh blank tape in, to record on.
     BlankTape,
+    /// Take the tape out.
+    Eject,
     /// Write what is on the tape out as a `.k7`.
     SaveCassette,
 }
@@ -281,14 +283,15 @@ const fn shortcut(code: KeyCode, modifiers: ModifiersState) -> Option<Command> {
         // no menu, and a frontend where a feature exists on two platforms out
         // of three is a frontend with two behaviours to remember.
         KeyCode::KeyA => Some(Command::About),
-        // The deck, on its four initials: Record, Blank, and `K` for the `.k7`
-        // it writes. Rewind is on `B` because it goes *back* — `W` is where
+        // The deck, on its initials: Record, Blank, Eject, and `K` for the
+        // `.k7` it writes. Rewind is on `B` because it goes *back* — `W` is where
         // macOS closes a window, and a shortcut the window system eats is a
         // shortcut that does not exist. The same wall the function keys ran
         // into; `H`, `M` and `Q` are behind it too.
         KeyCode::KeyR => Some(Command::Record),
         KeyCode::KeyB => Some(Command::Rewind),
         KeyCode::KeyN => Some(Command::BlankTape),
+        KeyCode::KeyE => Some(Command::Eject),
         KeyCode::KeyK => Some(Command::SaveCassette),
         _ => match slot_of(code) {
             Some(slot) if modifiers.contains(SAVE_MODIFIER) => Some(Command::SaveState(slot)),
@@ -879,10 +882,15 @@ impl Emulator {
     }
 
     /// Takes the tape out, of the deck and of the machine at once.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    ///
+    /// On a key as well as in the menu, because Linux has no menu: putting a
+    /// tape in can wait for the command line, but a tape that can never come
+    /// out is a reader that is full until the program is quit.
     fn eject_cassette(&mut self) {
-        self.deck.eject();
-        self.deck.fit(self.system.bus_mut());
+        if self.deck_items().eject {
+            self.deck.eject();
+            self.deck.fit(self.system.bus_mut());
+        }
     }
 
     /// The deck's rules, asked rather than assumed.
@@ -1287,6 +1295,7 @@ impl Emulator {
             Command::Record => self.toggle_recording(),
             Command::Rewind => self.rewind_cassette(),
             Command::BlankTape => self.blank_tape(),
+            Command::Eject => self.eject_cassette(),
             Command::SaveCassette => self.save_cassette(),
         }
     }
@@ -1722,6 +1731,7 @@ mod tests {
             KeyCode::KeyR,
             KeyCode::KeyB,
             KeyCode::KeyN,
+            KeyCode::KeyE,
             KeyCode::KeyK,
         ]
         .into_iter()
@@ -1737,11 +1747,12 @@ mod tests {
             Command::Fullscreen,
             Command::Screenshot,
             Command::About,
-            // The deck. These four matter more than the rest: Linux has no
+            // The deck. These five matter more than the rest: Linux has no
             // menu, so a key is the only way to reach them there at all.
             Command::Record,
             Command::Rewind,
             Command::BlankTape,
+            Command::Eject,
             Command::SaveCassette,
         ];
         wanted.extend(
