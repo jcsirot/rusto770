@@ -21,10 +21,10 @@ use crate::rng::{self, SplitMix64};
 
 /// A twelve-byte interrupt frame: `CC A B DP X Y U PC`, the stacking order
 /// `stack.rs` defines.
-const FRAME_SIZE: u16 = 12;
+pub(crate) const FRAME_SIZE: u16 = 12;
 
 /// `lds #frame` is four bytes on page two, `rti` is one.
-const TRAMPOLINE_SIZE: u16 = 5;
+pub(crate) const TRAMPOLINE_SIZE: u16 = 5;
 
 /// `orcc #$D0`.
 const GUARD_SIZE: u16 = 2;
@@ -76,12 +76,41 @@ pub struct ManifestCase {
     pub addressing_mode: String,
     /// The instruction's bytes, opcode first.
     pub bytes: Vec<u8>,
-    /// Where the trampoline that follows it begins.
+    /// Where the trampoline that follows it begins. `None` for the one case
+    /// with no trampoline of its own: an `RTS`, which returns to its call's.
     ///
-    /// The harvester checks the second trace line landed exactly here. That
-    /// check is the only evidence an interrupt was taken between the two
-    /// lines: the vector fetch produces no trace line at all.
-    pub trampoline: u16,
+    /// For a case that falls through, the harvester checks the second trace
+    /// line landed exactly here. That check is the only evidence an interrupt
+    /// was taken between the two lines: the vector fetch produces no trace line
+    /// at all.
+    ///
+    /// Serialised as the bare address when there is one and left out when there
+    /// is not, so that the manifests of the first sweep are what they always
+    /// were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trampoline: Option<u16>,
+    /// Every address the case may legitimately land on, when that is more than
+    /// the trampoline: a branch's target, a subroutine, a return address.
+    /// Empty for a case that only ever falls through, and left out of the
+    /// manifest then.
+    ///
+    /// Landing anywhere else is still a discard, and a discard still fails the
+    /// run: that check is the only interrupt detector there is, and it now also
+    /// catches a branch MAME took somewhere nobody planned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub landings: Vec<u16>,
+}
+
+impl ManifestCase {
+    /// The addresses the instruction may land on.
+    #[must_use]
+    pub fn allowed(&self) -> Vec<u16> {
+        if self.landings.is_empty() {
+            self.trampoline.into_iter().collect()
+        } else {
+            self.landings.clone()
+        }
+    }
 }
 
 /// Everything one batch produces.
@@ -94,6 +123,38 @@ pub struct Batch {
     /// The MAME debugger script.
     pub script: String,
     pub manifest: Manifest,
+}
+
+/// Removes what an earlier run left behind for a sweep: `<prefix>-NN.asm`,
+/// `.dbg`, `.manifest.json` and `.trace`.
+///
+/// Generation writes only the batches of the sweep it was asked for, and
+/// `harvest` reads every manifest in the directory. Without this, a run that
+/// produces fewer batches than the last one (a lower `--cases-per-op`, a
+/// tighter packing) leaves the old ones in place, and the harvest silently
+/// mixes their cases into the corpus. Other sweeps' files are left alone.
+///
+/// # Errors
+///
+/// If the directory cannot be read or a file cannot be removed.
+pub fn remove_stale(dir: &std::path::Path, prefix: &str) -> std::io::Result<usize> {
+    let mut removed = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix(prefix).and_then(|r| r.strip_prefix('-')) else {
+            continue;
+        };
+        let (number, extension) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
+        let generated = matches!(extension, ".asm" | ".dbg" | ".manifest.json" | ".trace");
+        if generated && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+            std::fs::remove_file(&path)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 /// Generates the whole sweep: every linear opcode, `cases_per_op` cases each,
@@ -162,7 +223,7 @@ fn pack(cases: &[Case]) -> Vec<&[Case]> {
 
 /// How many bytes of program one case costs, prologue and trampoline included.
 fn program_size(case: &Case) -> u16 {
-    let prologue = if case.prologue.is_some() { 4 } else { 0 };
+    let prologue = case.prologue_len();
     let guard = if case.guard { GUARD_SIZE } else { 0 };
     prologue + case.encoded_len() + guard + TRAMPOLINE_SIZE
 }
@@ -174,11 +235,7 @@ fn assemble(
     cases: &[Case],
     trace: &str,
 ) -> Result<Batch, asm6809::Error> {
-    // The scratch window is random except for its last word, which is the
-    // pointer the indirect indexed modes dereference.
-    let mut scratch: Vec<u8> = (0..scratch_len()).map(|_| rng.next_u8()).collect();
-    let pointer = (POINTER - SCRATCH.start()) as usize;
-    scratch[pointer..pointer + 2].copy_from_slice(&POINTER_TARGET.to_be_bytes());
+    let scratch = fresh_scratch(rng);
 
     let source = source(cases);
     let assembled = asm6809::assemble(&source)?;
@@ -199,10 +256,32 @@ fn assemble(
             group: case.op.group.dir().to_owned(),
             addressing_mode: format!("{:?}", case.op.mode).to_lowercase(),
             bytes,
-            trampoline,
+            trampoline: Some(trampoline),
+            landings: Vec::new(),
         });
     }
 
+    check_segments(name, &assembled);
+
+    Ok(Batch {
+        name: name.to_owned(),
+        source,
+        script: script(&assembled, &scratch, trace),
+        manifest,
+    })
+}
+
+/// The scratch window is random except for its last word, which is the pointer
+/// the indirect indexed modes dereference.
+pub(crate) fn fresh_scratch(rng: &mut SplitMix64) -> Vec<u8> {
+    let mut scratch: Vec<u8> = (0..scratch_len()).map(|_| rng.next_u8()).collect();
+    let pointer = (POINTER - SCRATCH.start()) as usize;
+    scratch[pointer..pointer + 2].copy_from_slice(&POINTER_TARGET.to_be_bytes());
+    scratch
+}
+
+/// Every byte of the program is in base RAM and none of it is in the window.
+pub(crate) fn check_segments(name: &str, assembled: &asm6809::Assembled) {
     for (addr, bytes) in assembled.segments() {
         for i in 0..bytes.len() {
             let addr = addr.wrapping_add(i as u16);
@@ -216,13 +295,6 @@ fn assemble(
             );
         }
     }
-
-    Ok(Batch {
-        name: name.to_owned(),
-        source,
-        script: script(&assembled, &scratch, trace),
-        manifest,
-    })
 }
 
 /// Confronts the plan with what the assembler produced.
@@ -230,7 +302,7 @@ fn assemble(
 /// A wrong length would put every later case at the wrong address, and a wrong
 /// opcode would mean the sweep silently tested something other than what it
 /// set out to. Both are cheap to check and expensive to miss.
-fn check(case: &Case, address: u16, bytes: &[u8]) {
+pub(crate) fn check(case: &Case, address: u16, bytes: &[u8]) {
     assert_eq!(
         bytes.len() as u16,
         case.encoded_len(),
@@ -265,7 +337,7 @@ fn source(cases: &[Case]) -> String {
 
     for (i, case) in cases.iter().enumerate() {
         let _ = writeln!(out, "\n; --- {} ---", case.name);
-        if let Some(prologue) = &case.prologue {
+        if !case.prologue.is_empty() {
             out.push_str(
                 "; `S` is the one register a frame cannot choose: after the RTI it is\n\
                  ; whatever the frame layout leaves, which is out among the frames. A push\n\
@@ -273,7 +345,13 @@ fn source(cases: &[Case]) -> String {
                  ; through the frames of later cases. So this case's frame points here, one\n\
                  ; instruction earlier, and the LDS puts S inside the scratch window.\n",
             );
-            let _ = writeln!(out, "pre_{i}:   {prologue}");
+            for (n, prologue) in case.prologue.iter().enumerate() {
+                if n == 0 {
+                    let _ = writeln!(out, "pre_{i}:   {}", prologue.text());
+                } else {
+                    let _ = writeln!(out, "        {}", prologue.text());
+                }
+            }
         }
         let _ = writeln!(out, "case_{i}:  {}", case.body);
         if case.guard {
@@ -295,23 +373,28 @@ fn source(cases: &[Case]) -> String {
         // The last frame lands on the halt instruction the breakpoint watches.
         let landing = match cases.get(i) {
             None => "halt".to_owned(),
-            Some(case) if case.prologue.is_some() => format!("pre_{i}"),
+            Some(case) if !case.prologue.is_empty() => format!("pre_{i}"),
             Some(_) => format!("case_{i}"),
         };
         let frame = cases.get(i).map_or(Frame::CLOSING, |case| case.frame);
-        let _ = writeln!(out, "frame_{i}: fcb   ${:02X}       ; CC", frame.cc);
-        let _ = writeln!(out, "        fcb   ${:02X}       ; A", frame.a);
-        let _ = writeln!(out, "        fcb   ${:02X}       ; B", frame.b);
-        let _ = writeln!(out, "        fcb   ${:02X}       ; DP", frame.dp);
-        let _ = writeln!(out, "        fdb   ${:04X}     ; X", frame.x);
-        let _ = writeln!(out, "        fdb   ${:04X}     ; Y", frame.y);
-        let _ = writeln!(out, "        fdb   ${:04X}     ; U", frame.u);
-        let _ = writeln!(out, "        fdb   {landing}       ; PC");
+        write_frame(&mut out, i, frame, &landing);
     }
 
     let _ = writeln!(out, "\n        org   ${HALT:04X}");
     out.push_str("halt:   nop\n");
     out
+}
+
+/// One twelve-byte interrupt frame, as assembly.
+pub(crate) fn write_frame(out: &mut String, i: usize, frame: Frame, landing: &str) {
+    let _ = writeln!(out, "frame_{i}: fcb   ${:02X}       ; CC", frame.cc);
+    let _ = writeln!(out, "        fcb   ${:02X}       ; A", frame.a);
+    let _ = writeln!(out, "        fcb   ${:02X}       ; B", frame.b);
+    let _ = writeln!(out, "        fcb   ${:02X}       ; DP", frame.dp);
+    let _ = writeln!(out, "        fdb   ${:04X}     ; X", frame.x);
+    let _ = writeln!(out, "        fdb   ${:04X}     ; Y", frame.y);
+    let _ = writeln!(out, "        fdb   ${:04X}     ; U", frame.u);
+    let _ = writeln!(out, "        fdb   {landing}       ; PC");
 }
 
 /// The debugger script: the bytes, the entry point, the breakpoint, the trace.
@@ -332,7 +415,7 @@ fn source(cases: &[Case]) -> String {
 ///
 /// `0x` in front of both sides settles both, and it settles them for the whole
 /// class rather than for the two members of it we happened to trip over.
-fn script(assembled: &asm6809::Assembled, scratch: &[u8], trace: &str) -> String {
+pub(crate) fn script(assembled: &asm6809::Assembled, scratch: &[u8], trace: &str) -> String {
     let mut s = String::new();
     s.push_str("# Generated by to7-tools. Do not edit.\n");
     s.push_str("# The monitor never runs: this script sets PC before the first\n");
@@ -403,14 +486,14 @@ fn poke(script: &mut String, addr: u16, byte: u8) {
 
 /// A label's address, or a panic: every label this module asks for is one it
 /// emitted itself a few lines earlier.
-fn symbol(assembled: &asm6809::Assembled, name: &str) -> u16 {
+pub(crate) fn symbol(assembled: &asm6809::Assembled, name: &str) -> u16 {
     assembled
         .symbol(name)
         .unwrap_or_else(|| panic!("`{name}` was emitted and then not found"))
 }
 
 /// `len` bytes of the assembled program, starting at `addr`.
-fn extract(assembled: &asm6809::Assembled, addr: u16, len: usize) -> Vec<u8> {
+pub(crate) fn extract(assembled: &asm6809::Assembled, addr: u16, len: usize) -> Vec<u8> {
     for (base, bytes) in assembled.segments() {
         let Some(offset) = addr.checked_sub(base).map(usize::from) else {
             continue;
@@ -476,7 +559,7 @@ mod tests {
         for batch in batches() {
             for case in &batch.manifest.cases {
                 assert_eq!(
-                    case.trampoline - case.address,
+                    case.trampoline.unwrap() - case.address,
                     case.bytes.len() as u16,
                     "{}",
                     case.name
@@ -535,5 +618,42 @@ mod tests {
             assert_eq!(a.source, b.source);
             assert_eq!(a.script, b.script);
         }
+    }
+
+    #[test]
+    fn a_stale_batch_of_the_selected_sweep_is_removed_and_the_others_are_not() {
+        let dir = std::env::temp_dir().join(format!("to7-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "control-00.asm",
+            "control-07.manifest.json",
+            "control-07.trace",
+            "control-07.dbg",
+            "batch-00.asm",
+            "batch-12.trace",
+            "control-notes.md",
+            "run-mame.sh",
+        ] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+
+        assert_eq!(remove_stale(&dir, "control").unwrap(), 4);
+        for gone in [
+            "control-00.asm",
+            "control-07.manifest.json",
+            "control-07.trace",
+        ] {
+            assert!(!dir.join(gone).exists(), "{gone} survived");
+        }
+        for kept in [
+            "batch-00.asm",
+            "batch-12.trace",
+            "control-notes.md",
+            "run-mame.sh",
+        ] {
+            assert!(dir.join(kept).exists(), "{kept} was removed");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

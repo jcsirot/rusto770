@@ -19,13 +19,20 @@
 //!
 //! # What is not covered
 //!
-//! Every opcode whose `PC` continues linearly, and only those. Branches,
-//! `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `RTI`, the three `SWI`s, `CWAI` and
-//! `SYNC` are absent, because the trampoline that follows each case depends on
-//! the instruction falling through to it. They are deferred, not abandoned —
-//! and the branch conditions already have a better oracle than MAME in
-//! `branches.rs`, which checks all 65536 operand pairs against Rust's own
-//! `i8` and `u8` ordering.
+//! The six interrupt instructions, and only those: `RTI`, `SWI`, `SWI2`,
+//! `SWI3`, `CWAI` and `SYNC`. All six belong to the interrupt machinery, and
+//! this corpus tests nothing about interrupts: the harness guarantees that no
+//! `IRQ` or `FIRQ` is ever raised during a run, and the check that discards a
+//! case that landed somewhere unplanned depends on it. `SWI` vectors into the
+//! monitor ROM, `CWAI` and `SYNC` wait for a line nothing will ever assert, and
+//! `RTI` could only be forced in with a prologue that builds a frame -- while
+//! `stack.rs` already checks its mechanics byte by byte and `interrupts.rs`
+//! covers all six. It is a decision, not an oversight.
+//!
+//! Everything else is here, branches and calls included. A control-flow case
+//! carries a `path`, `taken` or `not taken`, read from the trace by the
+//! harvester; this reader ignores it except to say it in a failure report, so
+//! that it stays independent of the writer.
 //!
 //! # On failure
 //!
@@ -74,6 +81,8 @@ struct Case {
     initial: State,
     final_state: State,
     cycles: u64,
+    /// `taken` or `not taken`, for a branch, jump, call or return.
+    path: Option<String>,
 }
 
 /// A case that came out differently, and how.
@@ -397,8 +406,12 @@ const FLAGS: [(u8, &str); 8] = [
 /// `ADDA direct #3 (<$07)  [9B 07]  at $6039`
 fn header(case: &Case) -> String {
     let bytes: Vec<String> = case.bytes.iter().map(|b| format!("{b:02X}")).collect();
+    let path = case
+        .path
+        .as_ref()
+        .map_or(String::new(), |p| format!("  ({p})"));
     format!(
-        "{}  [{}]  at ${:04X}",
+        "{}  [{}]  at ${:04X}{path}",
         case.name,
         bytes.join(" "),
         case.initial.pc
@@ -474,6 +487,7 @@ fn case(value: &Value) -> Case {
         initial: state(&value["initial"]),
         final_state: state(&value["final"]),
         cycles: value["cycles"].as_u64().expect("cycles"),
+        path: value["path"].as_str().map(str::to_owned),
     }
 }
 

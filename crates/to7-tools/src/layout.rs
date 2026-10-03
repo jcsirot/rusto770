@@ -6,7 +6,7 @@
 //!       │  their trampolines       │
 //! $7000 ├──────────────────────────┤
 //!       │  $7000-$700B  operands   │  the only memory the trace records
-//!       │  $700C-$700D  headroom   │
+//!       │  $700C-$700D  carrier    │  written by a prologue, never by a case
 //!       │  $700E-$700F  pointer    │  for the indirect indexed modes
 //! $7010 ├──────────────────────────┤
 //!       │  interrupt frames        │
@@ -14,6 +14,15 @@
 //!       │  halt                    │
 //! $9FFF └──────────────────────────┘
 //! ```
+//!
+//! # Who may write where
+//!
+//! *The instruction under test* never writes above `$700B`. *A prologue* may
+//! write `$700C-$700D` and nothing else: the control sweep's indirect `JMP` and
+//! `JSR` store the landing address there (`sty <$0C`) so that the postbyte has a
+//! pointer that follows the case, and nothing else in a batch reads or writes
+//! that word. `$700E-$700F` is touched by nothing at all, prologues included, so
+//! the fixed pointer planted at the start of a batch survives the whole run.
 //!
 //! Everything outside `$6000-$9FFF` is off limits: `$4000-$5FFF` is video RAM,
 //! `$A000-$DFFF` is banked, `$E7C0-$E7FF` is the MC6846 and the two PIAs — a
@@ -42,8 +51,8 @@ pub const SCRATCH: RangeInclusive<u16> = 0x7000..=0x700F;
 /// Where operands live.
 ///
 /// Twelve bytes rather than the whole window, because the top four are spoken
-/// for: `$700C-$700D` is headroom and `$700E-$700F` holds the indirect
-/// pointer. `PSHS` with `S` at `$700C` writes exactly this range, which is
+/// for: `$700C-$700D` is [`CARRIER`], which only a prologue writes, and
+/// `$700E-$700F` holds the indirect pointer. `PSHS` with `S` at `$700C` writes exactly this range, which is
 /// what fixes its lower bound.
 pub const OPERANDS: RangeInclusive<u16> = 0x7000..=0x700B;
 
@@ -64,10 +73,28 @@ pub const TARGETS: RangeInclusive<u16> = 0x7004..=0x700B;
 /// case would overwrite it before a later case reads it.
 ///
 /// So it lives above [`OPERANDS`], where **nothing in a batch ever writes**:
-/// eight-bit writes stop at `$700B`, sixteen-bit ones at `$700A`, and a full
-/// `PSHS` writes `$7000-$700B`. Planted once at batch start, it survives the
-/// whole run. [`crate::batch`] asserts that.
+/// eight-bit writes stop at `$700B`, sixteen-bit ones at `$700A`, a full
+/// `PSHS` writes `$7000-$700B`, and a prologue writes `$700C-$700D` and no
+/// further. Planted once at batch start, it survives the whole run.
+/// [`crate::batch`] asserts that.
 pub const POINTER: u16 = 0x700E;
+
+/// The word a prologue writes: `$700C-$700D`.
+///
+/// An indirect `JMP` or `JSR` needs a pointer that holds *this case's* landing
+/// address, and the fixed pointer at [`POINTER`] cannot, because the landing
+/// differs from one case to the next. So the frame puts the landing in a spare
+/// index register and a prologue stores it here; the case's postbyte points at
+/// it. This is the one place the rule "nothing writes above `$700B`" bends, and
+/// it bends for a prologue only: the instruction under test still never does.
+///
+/// A prologue's `STY` sets `N`, `Z` and `V`. That is harmless and looks like a
+/// bug: a case's "before" state is the trace line taken *after* the prologue.
+pub const CARRIER: u16 = 0x700C;
+
+/// Where `S` may be put for a call, so that the two bytes it pushes land at
+/// `S-2..S-1`, inside [`OPERANDS`].
+pub const CALL_STACK: RangeInclusive<u16> = 0x7002..=0x700C;
 
 /// What the pointer points at: a byte well inside the operand range, with room
 /// for a sixteen-bit access after it.
@@ -83,6 +110,11 @@ pub const STACK_BOTTOM: u16 = *OPERANDS.start();
 
 /// The direct page register every case runs with, so that direct-mode operands
 /// land in the scratch window.
+///
+/// **Not quite every case.** A direct-mode `JMP` or `JSR` takes its target from
+/// the direct page, so its frame sets `DP` to the high byte of the landing
+/// address (`$60-$6F`) and the operand is the low byte. That is the only place
+/// in the corpus where `DP` is not `$70`.
 pub const DP: u8 = (*SCRATCH.start() >> 8) as u8;
 
 /// `E`, `F` and `I`.
@@ -123,6 +155,10 @@ mod tests {
     fn nothing_that_can_be_written_reaches_the_pointer() {
         assert!(*OPERANDS.end() < POINTER);
         assert!(STACK_TOP > *OPERANDS.end());
+        // The carrier sits between the operands and the pointer, and a
+        // prologue's two bytes end exactly where the pointer begins.
+        assert_eq!(CARRIER, *OPERANDS.end() + 1);
+        assert_eq!(CARRIER + 2, POINTER);
         assert!(SCRATCH.contains(&POINTER));
         assert!(SCRATCH.contains(&(POINTER + 1)));
     }
@@ -142,6 +178,18 @@ mod tests {
         assert!(last_target(1) <= *OPERANDS.end());
         assert!(last_target(2) < *OPERANDS.end());
         assert!(*TARGETS.start() >= *SCRATCH.start() + 2);
+    }
+
+    /// A call pushes two bytes below `S`: from every `S` it may be given they
+    /// must land in the operand range.
+    #[test]
+    fn a_call_pushes_inside_the_operand_range_from_any_permitted_s() {
+        for s in CALL_STACK {
+            assert!(
+                OPERANDS.contains(&(s - 2)) && OPERANDS.contains(&(s - 1)),
+                "S=${s:04X}"
+            );
+        }
     }
 
     #[test]

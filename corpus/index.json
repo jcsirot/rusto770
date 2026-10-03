@@ -150,6 +150,228 @@
     "cases": 128
   },
   {
+    "group": "control",
+    "mnemonic": "BCC",
+    "file": "control/bcc.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BCS",
+    "file": "control/bcs.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BEQ",
+    "file": "control/beq.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BGE",
+    "file": "control/bge.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BGT",
+    "file": "control/bgt.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BHI",
+    "file": "control/bhi.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BLE",
+    "file": "control/ble.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BLS",
+    "file": "control/bls.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BLT",
+    "file": "control/blt.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BMI",
+    "file": "control/bmi.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BNE",
+    "file": "control/bne.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BPL",
+    "file": "control/bpl.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BRA",
+    "file": "control/bra.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BRN",
+    "file": "control/brn.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BSR",
+    "file": "control/bsr.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BVC",
+    "file": "control/bvc.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "BVS",
+    "file": "control/bvs.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "JMP",
+    "file": "control/jmp.json",
+    "cases": 96
+  },
+  {
+    "group": "control",
+    "mnemonic": "JSR",
+    "file": "control/jsr.json",
+    "cases": 96
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBCC",
+    "file": "control/lbcc.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBCS",
+    "file": "control/lbcs.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBEQ",
+    "file": "control/lbeq.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBGE",
+    "file": "control/lbge.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBGT",
+    "file": "control/lbgt.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBHI",
+    "file": "control/lbhi.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBLE",
+    "file": "control/lble.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBLS",
+    "file": "control/lbls.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBLT",
+    "file": "control/lblt.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBMI",
+    "file": "control/lbmi.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBNE",
+    "file": "control/lbne.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBPL",
+    "file": "control/lbpl.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBRA",
+    "file": "control/lbra.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBRN",
+    "file": "control/lbrn.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBSR",
+    "file": "control/lbsr.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBVC",
+    "file": "control/lbvc.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "LBVS",
+    "file": "control/lbvs.json",
+    "cases": 32
+  },
+  {
+    "group": "control",
+    "mnemonic": "RTS",
+    "file": "control/rts.json",
+    "cases": 160
+  },
+  {
     "group": "loads",
     "mnemonic": "LDA",
     "file": "loads/lda.json",
