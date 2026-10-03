@@ -113,8 +113,8 @@ The full evidence, including what was **not** compared, is in
 - Reset, fullscreen, screenshots
 - A cassette given at start-up or swapped from a native `Cassette` menu, with
   the motor shown on the cursor and the tape's progress in the title
-- A blank tape, a recording head, a rewind and a `.k7` written out, all four
-  on keys because Linux has no menu
+- A blank tape, an eject, a recording head, a rewind and a `.k7` written out,
+  all five on keys because Linux has no menu
 - Nine save state slots, on the keyboard and in a `State` menu
 - Menus on macOS and Windows only: `muda` needs a GTK window on Linux
 - No sound
@@ -146,8 +146,7 @@ to the monitor. A cassette goes in with `--cassette <IMAGE>`.
 
 On macOS and Windows there is a menu bar; on Linux there is not. There, a
 cassette goes in only at start-up with `--cassette`, and the blank tape,
-recording head, rewind, `.k7` export and save states are on keys. Inserting
-or ejecting a tape while running is menu-only. Keys, options, save state
+eject, recording head, rewind, `.k7` export and save states are on keys. Keys, options, save state
 locations and the light pen are documented in
 [crates/to7-desktop/README.md](crates/to7-desktop/README.md).
 

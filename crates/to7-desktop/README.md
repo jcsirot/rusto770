@@ -97,10 +97,11 @@ any time — but a tape pulled out mid-block makes BASIC report an I/O error
 about the tape rather than about the person who pulled it, and a head lifted
 mid-`SAVE` would cut the file short. The door of a running deck does not open.
 
-`New Blank Tape`, `Record`, `Rewind` and `Save Cassette` also have keys — see
-"The keys" below — and the keys ask the same question before acting: there is
-nothing to grey on a keyboard. `Insert Cassette…` and `Eject Cassette` have
-none; without the menu, a tape goes in at start-up with `--cassette`.
+`New Blank Tape`, `Eject Cassette`, `Record`, `Rewind` and `Save Cassette`
+also have keys — see "The keys" below — and the keys ask the same question
+before acting: there is nothing to grey on a keyboard. `Insert Cassette…` has
+none, because it is a file dialog; without the menu, a tape goes in at
+start-up with `--cassette`.
 
 ### Recording a tape
 
@@ -290,11 +291,12 @@ The frontend keeps one key for itself and puts everything else behind the
 | `Cmd`+`1` … `9` | load that save state slot |
 | `Cmd`+`Option`+`1` … `9` | save to that slot (`Alt` rather than `Option` off a Mac) |
 | `Cmd`+`N` | a fresh blank tape, to record on |
+| `Cmd`+`E` | take the tape out |
 | `Cmd`+`R` | the recording head down, or up |
 | `Cmd`+`B` | rewind — **b**ack to the start |
 | `Cmd`+`K` | write the tape out as a `.k7` |
 
-The four deck keys matter more than the rest: Linux has no menu, so a key is
+The five deck keys matter more than the rest: Linux has no menu, so a key is
 the only way to reach them there. `Cmd`+`B` rather than `W` because macOS
 closes a window on `W`, and `H`, `M` and `Q` are behind the same wall.
 
