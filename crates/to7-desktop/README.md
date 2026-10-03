@@ -97,8 +97,10 @@ any time — but a tape pulled out mid-block makes BASIC report an I/O error
 about the tape rather than about the person who pulled it, and a head lifted
 mid-`SAVE` would cut the file short. The door of a running deck does not open.
 
-Every entry has a key, listed above, and the keys ask the same question before
-acting: there is nothing to grey on a keyboard.
+`New Blank Tape`, `Record`, `Rewind` and `Save Cassette` also have keys — see
+"The keys" below — and the keys ask the same question before acting: there is
+nothing to grey on a keyboard. `Insert Cassette…` and `Eject Cassette` have
+none; without the menu, a tape goes in at start-up with `--cassette`.
 
 ### Recording a tape
 
@@ -402,9 +404,9 @@ is the first thing audio will have to revisit.
 
 ## What is not here, deliberately
 
-No sound, no joysticks, no `SAVE` to tape. No debugger, and no menu beyond the
-cassette's — the menu bar has room for a `Debug` one and it is deliberately
-empty until there is something to put in it.
+No sound, no joysticks. No debugger, and no menu beyond the About box, the
+cassette's and the save states' — the menu bar has room for a `Debug` one and
+it is deliberately empty until there is something to put in it.
 
 And **no machine behaviour**. If something needs fixing about timing, the
 keyboard matrix or a peripheral, it belongs in `to7-core`, where the tests and
