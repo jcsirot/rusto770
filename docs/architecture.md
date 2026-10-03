@@ -88,10 +88,11 @@ the sequence of accesses so the tests can assert it, and the same bus holds the
 three interrupt lines: an `IRQ` a handler forgets to acknowledge re-enters for
 ever, and only a bus that drops a line *because it was read* can show it.
 
-**Everything counts its cycles from the start**, even though the main loop does
-nothing with them yet. TO7 sound comes out of a 1-bit DAC toggled by hand by the
-CPU: without cycle timestamps on the writes, no correct waveform reconstruction
-is possible.
+**Everything counts its cycles from the start.** `System::step` already
+spends them, advancing the peripherals by what each instruction cost, and the
+frontend paces frames by them. Sound will need them too: TO7 sound comes out of
+a 1-bit DAC toggled by hand by the CPU, and without cycle timestamps on the
+writes, no correct waveform reconstruction is possible.
 
 **Branch conditions are tested against what a comparison means**, not against a
 second copy of the flag formula. Every signed branch is run over all 65536

@@ -97,8 +97,10 @@ any time — but a tape pulled out mid-block makes BASIC report an I/O error
 about the tape rather than about the person who pulled it, and a head lifted
 mid-`SAVE` would cut the file short. The door of a running deck does not open.
 
-Every entry has a key, listed above, and the keys ask the same question before
-acting: there is nothing to grey on a keyboard.
+`New Blank Tape`, `Record`, `Rewind` and `Save Cassette` also have keys — see
+"The keys" below — and the keys ask the same question before acting: there is
+nothing to grey on a keyboard. `Insert Cassette…` and `Eject Cassette` have
+none; without the menu, a tape goes in at start-up with `--cassette`.
 
 ### Recording a tape
 

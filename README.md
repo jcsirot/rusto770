@@ -29,7 +29,7 @@ kind of evidence backs it.
 
 | Component | Status | Verification |
 |---|---|---|
-| 6809 instruction set | ✅ 268 opcodes across three pages, plus eleven exact aliases | MAME-harvested corpus |
+| 6809 instruction set | ✅ 268 opcodes across three pages, plus eleven exact aliases | MAME-harvested corpus for 262 opcodes; the six interrupt instructions by unit tests; the aliases against their documented twins |
 | Indexed addressing modes | ✅ decoded, evaluated, tested | unit tests; twenty forms in the MAME-harvested corpus |
 | Interrupts | ✅ `SWI`/`RTI`, `NMI`/`FIRQ`/`IRQ`, `CWAI`/`SYNC` wake-up | unit tests; outside the corpus |
 | Disassembler | ⬜ | — |
@@ -144,8 +144,10 @@ Use `--release`: a debug build is too slow to keep a frame and the window
 stays empty long enough to look broken. Without a cartridge the machine boots
 to the monitor. A cassette goes in with `--cassette <IMAGE>`.
 
-On macOS and Windows there is a menu bar; on Linux there is not, and
-everything in it is reachable from the keyboard. Keys, options, save state
+On macOS and Windows there is a menu bar; on Linux there is not. There, a
+cassette goes in only at start-up with `--cassette`, and the blank tape,
+recording head, rewind, `.k7` export and save states are on keys. Inserting
+or ejecting a tape while running is menu-only. Keys, options, save state
 locations and the light pen are documented in
 [crates/to7-desktop/README.md](crates/to7-desktop/README.md).
 
