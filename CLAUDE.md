@@ -102,7 +102,7 @@ and do not raise one from a run of the other.
 owns both and exposes one `step`; the CPU is reachable only by shared
 reference, so a caller can read it and cannot advance it. A tool that needs to
 interpose on the bus implements `Clocked` on its wrapper and passes the cycles
-through — `to7-tools`' `Watched` is the example. Do not add a second path that
+through — `to7-dev-tools`' `Watched` is the example. Do not add a second path that
 drives `Cpu::step` against a `Machine` directly: an interface with a
 synchronisation step to remember is one that will be forgotten, which is the
 same argument `bus.rs` makes about the interrupt lines.
@@ -120,7 +120,7 @@ from the oracle and the only one in `lightpen.rs`.
 **`to7-core` renders to palette indices and stops there.** A frame is 320 x
 200 indices plus the border's, computed from video RAM on demand — no beam, no
 `tick`, no scheduler, because nothing in the boot waits for the screen. Turning
-that into an image file is `to7-tools`' job: the core crate takes no image
+that into an image file is the tools' job: the core crate takes no image
 dependency, and it will be linked into a frontend that has its own opinion
 about pixels.
 
@@ -139,7 +139,7 @@ feature.
 other way round, which is a cycle Cargo allows and which is what keeps `m6809`
 itself clean.
 
-`to7-tools` also depends on `m6809` itself: the corpus sweep is driven by the
+`to7-dev-tools` depends on `m6809` itself: the corpus sweep is driven by the
 opcode table rather than by a second copy of it, so it covers exactly the
 opcodes the dispatcher implements and cannot drift from them. That decides
 *what* is tested; every expectation still comes from MAME's trace.
@@ -194,9 +194,16 @@ tables, so a layout change means updating that document too.
 purity — `m6809` and nothing else — has survived every milestone. Reading files
 is neither the machine's job nor a tool's speciality.
 
-`to7-tools` is a tool crate, not `no_std`, and nothing ships it, so it takes
-dependencies freely: `serde`, `serde_json`, `clap`, and `to7-files` for
-everything that touches a path.
+`to7-tools` and `to7-dev-tools` are tool crates, not `no_std`, and nothing
+ships them, so they take dependencies freely. `to7-tools` is for people who use
+the emulator — the `.wav`, `.k7`, `.bas` and picture converters — and takes
+`clap`, `hound`, `image`, `asm6809`, `to7-core` and `to7-files`, which does
+everything that touches a path. `to7-dev-tools` is for the project's
+developers — the MAME corpus, the boot comparator, the video and probe
+captures — and takes `serde`, `serde_json`, `clap`, `m6809`, `asm6809`,
+`to7-core` and `to7-files`. Neither depends on the other: a converter that
+needed the comparator would drag MAME's oracle into a user's build, and the
+comparator has no business with a tape's file name.
 
 `to7-desktop` is the frontend, so its dependencies are the window system's:
 `winit`, `pixels`, `clap`, and `dirs` — which asks the platform where user

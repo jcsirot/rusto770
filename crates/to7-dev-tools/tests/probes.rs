@@ -24,11 +24,11 @@
 
 use std::path::{Path, PathBuf};
 
-use to7_files::romset::{self, Roms};
-use to7_tools::probe::{
+use to7_dev_tools::probe::{
     self, CASSETTE_BITS, FIRQ_EDGES, INIT_EDGES, KEYBOARD_1, KEYBOARD_E, KEYBOARD_N,
     KEYBOARD_SHIFT, Probe,
 };
+use to7_files::romset::{self, Roms};
 
 /// The repository root, from this crate's manifest.
 fn root() -> PathBuf {
@@ -464,7 +464,7 @@ fn the_probes_agree_with_mame_byte_for_byte() {
         if !dump.exists() {
             eprintln!(
                 "skipped {}: no capture at {} — \
-                 `cargo run -p to7-tools -- probe-script` then the runner it names",
+                 `cargo run -p to7-dev-tools -- probe-script` then the runner it names",
                 probe.name,
                 dump.display()
             );

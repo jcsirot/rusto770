@@ -893,7 +893,7 @@ The output agrees with BASIC 1.0's own routines:
 * the tokeniser gives the same bytes as the routine at `$29A7`, called
   directly on the emulated machine, for every keyword of both tables in
   upper and lower case, for fifty lines exercising the rules, and for three
-  hundred seeded random lines (`crates/to7-tools/tests/tokeniser_oracle.rs`);
+  hundred seeded random lines (`crates/to7-dev-tools/tests/tokeniser_oracle.rs`);
 * a program written from its text loads with `LOAD` into the bytes it was
   tokenised to.
 
@@ -994,11 +994,11 @@ tape, the tape is decoded and parsed, and a second machine loads it back.
 | `crates/to7-tools/tests/k7_to_bas.rs` | `k7-to-bas` run on the fixtures |
 | `crates/to7-tools/tests/bas_to_k7.rs` | `bas-to-k7` run on the fixtures |
 | `crates/to7-tools/tests/picture_load.rs` | `LOADM` of a tape `img-to-k7` wrote, drawn by the machine itself |
-| `crates/to7-tools/tests/tokeniser_oracle.rs` | the tokeniser against the ROM's own routine at `$29A7`, on the emulated machine |
+| `crates/to7-dev-tools/tests/tokeniser_oracle.rs` | the tokeniser against the ROM's own routine at `$29A7`, on the emulated machine |
 | `crates/to7-core/tests/cassette.rs` | the wiring, driven through the register addresses |
 | `crates/to7-tools/tests/cassette_load.rs` | BASIC's `LOAD` reading synthetic tapes and a tape BASIC saved |
 | `crates/to7-tools/tests/cassette_save.rs` | BASIC's `SAVE` writing a tape, and a second machine loading it back |
 | `crates/to7-tools/tests/common/mod.rs` | booting with the cartridge, typing at the keyboard, reading memory |
 | `crates/to7-files/tests/fixtures/` | two programs written by BASIC's `SAVE`, as `.k7`, with their `.bas` source |
 | `crates/to7-files/tests/fixtures.rs` | the fixtures against the format and the block builders |
-| `crates/to7-tools/probes/cassette-bits.asm` | a program that samples the input pin eight times per bit |
+| `crates/to7-dev-tools/probes/cassette-bits.asm` | a program that samples the input pin eight times per bit |

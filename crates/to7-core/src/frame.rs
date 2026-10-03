@@ -139,7 +139,7 @@ pub const INIT_RISES: u32 = INIT_FALLS + CYCLES_PER_LINE * ACTIVE_HEIGHT - 24;
 /// instruction is four cycles, not one, so that is not it. What is known is
 /// that applying this puts the beam exactly where the oracle has it, and that
 /// it moves the two `INIT` edges by the same cycle — which is the right thing
-/// for a single clock that was uniformly late. `to7-tools`' `video` command
+/// for a single clock that was uniformly late. `to7-dev-tools`' `video` command
 /// re-measures it on every capture and says so if it ever moves.
 pub const MAME_PHASE: u32 = 1;
 

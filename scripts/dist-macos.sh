@@ -19,7 +19,8 @@
 set -eu
 
 # The shipped binaries. One entry today, and the same one as the Dockerfile's
-# `BINARIES`: `to7-tools` is this repository's own instrumentation, and
+# `BINARIES`: `to7-tools` (converters) and `to7-dev-tools` (this repository's own
+# instrumentation) are not shipped, and
 # `asm6809` is a library with no binary target.
 BINARIES="rusto770"
 

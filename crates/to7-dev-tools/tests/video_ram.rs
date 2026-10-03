@@ -24,9 +24,9 @@
 
 use std::path::{Path, PathBuf};
 
+use to7_dev_tools::config::{Configuration, Fingerprint};
+use to7_dev_tools::{boot, video};
 use to7_files::romset;
-use to7_tools::config::{Configuration, Fingerprint};
-use to7_tools::{boot, video};
 
 /// How far our machine may run looking for the anchor before giving up.
 const ANCHOR_SEARCH_LIMIT: u64 = 20_000_000;
@@ -110,7 +110,7 @@ fn matches_the_capture(configuration: &Configuration) {
         if !artefact.exists() {
             missing.push(format!(
                 "  {} : MAME's video RAM for the {} configuration — \
-                 `cargo run -p to7-tools -- video-script` then the runner it names",
+                 `cargo run -p to7-dev-tools -- video-script` then the runner it names",
                 artefact.display(),
                 configuration.name()
             ));

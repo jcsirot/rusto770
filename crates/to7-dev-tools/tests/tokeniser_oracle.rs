@@ -20,9 +20,9 @@ use std::path::{Path, PathBuf};
 
 use m6809::{Bus, Ccr, Cpu};
 use to7_core::{Cartridge, Key, Machine, System};
+use to7_dev_tools::rng::SplitMix64;
 use to7_files::basic::{FUNCTIONS, STATEMENTS, tokenise_line};
 use to7_files::romset;
-use to7_tools::rng::SplitMix64;
 
 /// The tokeniser's entry point: it reads from the address in BASIC's text
 /// pointer and writes to [`OUTPUT`].

@@ -22,7 +22,7 @@ The 31 disagreements occurred in the first 7,072 cases and fell into two actual 
 
 The six implemented opcodes deliberately outside the corpus are `RTI`, `SWI`, `SWI2`, `SWI3`, `CWAI` and `SYNC`; their mechanics are covered elsewhere.
 
-For rebuilding the corpus, see [`crates/to7-tools/README.md`](../crates/to7-tools/README.md). For where `m6809` and MAME differ, see [`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md).
+For rebuilding the corpus, see [`crates/to7-dev-tools/README.md`](../crates/to7-dev-tools/README.md). For where `m6809` and MAME differ, see [`corpus/DISAGREEMENTS.md`](../corpus/DISAGREEMENTS.md).
 
 ## Contents
 
@@ -83,16 +83,16 @@ Four stages.
 
 ```
 generate  ──►  run MAME  ──►  harvest  ──►  replay
- to7-tools     to770 +        to7-tools     m6809's
+ to7-dev-tools     to770 +        to7-dev-tools     m6809's
                debugscript    (writes       test suite
                                corpus/)
 ```
 
 | Stage | What runs | What it does |
 |---|---|---|
-| Generate | `to7-tools generate` | Writes, per batch, an assembly program (`.asm`), a MAME debugger script (`.dbg`) and a manifest (`.manifest.json`). |
+| Generate | `to7-dev-tools generate` | Writes, per batch, an assembly program (`.asm`), a MAME debugger script (`.dbg`) and a manifest (`.manifest.json`). |
 | Run MAME | `work/run-mame.sh` | Runs MAME once per `.dbg` and keeps its `.trace`. |
-| Harvest | `to7-tools harvest` | Pairs consecutive trace lines with the manifest and writes `corpus/<group>/<mnemonic>.json`. |
+| Harvest | `to7-dev-tools harvest` | Pairs consecutive trace lines with the manifest and writes `corpus/<group>/<mnemonic>.json`. |
 | Replay | `crates/m6809/tests/corpus.rs` | Loads each case's "before" state, runs **one** instruction on `m6809`, and compares everything with MAME's "after". |
 
 `work/` (programs, scripts, traces) is gitignored; `corpus/` is committed. The
@@ -108,21 +108,21 @@ the first two passes' files exactly as they were.
 
 ## Code map
 
-All of it is in `crates/to7-tools/src/` unless stated otherwise.
+All of it is in `crates/to7-dev-tools/src/` unless stated otherwise.
 
 | File | Role |
 |---|---|
-| [`catalog.rs`](../crates/to7-tools/src/catalog.rs) | Decides which opcodes are covered, from `m6809`'s own opcode tables, so the sweep cannot drift from the dispatcher. Defines the groups (`Group`), what each instruction does to memory (`shape`), and three lists: `linear_opcodes()` (221), `control_opcodes()` (41) and `swept_opcodes()` (262). |
-| [`case.rs`](../crates/to7-tools/src/case.rs) | Builds **one case**: the starting register frame, the instruction text and the complete set of addresses it reads or writes, computed constructively (pick the target, derive the register and offset that reach it). Holds the indexed forms, the prologues and the `Fixup`s. |
-| [`control.rs`](../crates/to7-tools/src/control.rs) | The control sweep: block layout, landing placement, two-pass assembly, and the manifest with its set of landings. |
-| [`batch.rs`](../crates/to7-tools/src/batch.rs) | Packs cases into batches, assembles with `asm6809`, checks the assembler agreed with the planned layout, writes the debugger script and the manifest, and clears stale batches (`remove_stale`). |
-| [`layout.rs`](../crates/to7-tools/src/layout.rs) | The memory map and its constants. |
-| [`rng.rs`](../crates/to7-tools/src/rng.rs) | `SplitMix64` and a Fisher-Yates shuffle. |
-| [`trace.rs`](../crates/to7-tools/src/trace.rs) | Parses one MAME trace line (registers, cycles, the 16-byte window). |
-| [`harvest.rs`](../crates/to7-tools/src/harvest.rs) | Pairs a case's two trace lines with its manifest entry. It is also **the only interrupt detector**: a `PC` that lands outside the planned set is a *discard*, and a discard fails the run. |
-| [`corpus.rs`](../crates/to7-tools/src/corpus.rs) | The JSON schema (`Case`, `State`, `Route`), the line-per-state writer, `index.json` and `write_tree`. |
-| [`coverage.rs`](../crates/to7-tools/src/coverage.rs) | Measures how *rich* the corpus is rather than whether it is correct: see [Richness bands](#richness-bands), and the branch check. |
-| [`main.rs`](../crates/to7-tools/src/main.rs) | The command line: `generate --sweep all\|linear\|control` and `harvest`. |
+| [`catalog.rs`](../crates/to7-dev-tools/src/catalog.rs) | Decides which opcodes are covered, from `m6809`'s own opcode tables, so the sweep cannot drift from the dispatcher. Defines the groups (`Group`), what each instruction does to memory (`shape`), and three lists: `linear_opcodes()` (221), `control_opcodes()` (41) and `swept_opcodes()` (262). |
+| [`case.rs`](../crates/to7-dev-tools/src/case.rs) | Builds **one case**: the starting register frame, the instruction text and the complete set of addresses it reads or writes, computed constructively (pick the target, derive the register and offset that reach it). Holds the indexed forms, the prologues and the `Fixup`s. |
+| [`control.rs`](../crates/to7-dev-tools/src/control.rs) | The control sweep: block layout, landing placement, two-pass assembly, and the manifest with its set of landings. |
+| [`batch.rs`](../crates/to7-dev-tools/src/batch.rs) | Packs cases into batches, assembles with `asm6809`, checks the assembler agreed with the planned layout, writes the debugger script and the manifest, and clears stale batches (`remove_stale`). |
+| [`layout.rs`](../crates/to7-dev-tools/src/layout.rs) | The memory map and its constants. |
+| [`rng.rs`](../crates/to7-dev-tools/src/rng.rs) | `SplitMix64` and a Fisher-Yates shuffle. |
+| [`trace.rs`](../crates/to7-dev-tools/src/trace.rs) | Parses one MAME trace line (registers, cycles, the 16-byte window). |
+| [`harvest.rs`](../crates/to7-dev-tools/src/harvest.rs) | Pairs a case's two trace lines with its manifest entry. It is also **the only interrupt detector**: a `PC` that lands outside the planned set is a *discard*, and a discard fails the run. |
+| [`corpus.rs`](../crates/to7-dev-tools/src/corpus.rs) | The JSON schema (`Case`, `State`, `Route`), the line-per-state writer, `index.json` and `write_tree`. |
+| [`coverage.rs`](../crates/to7-dev-tools/src/coverage.rs) | Measures how *rich* the corpus is rather than whether it is correct: see [Richness bands](#richness-bands), and the branch check. |
+| [`main.rs`](../crates/to7-dev-tools/src/main.rs) | The command line: `generate --sweep all\|linear\|control` and `harvest`. |
 | [`crates/m6809/tests/corpus.rs`](../crates/m6809/tests/corpus.rs) | The replay test, described below. |
 
 ## Test-case architecture
@@ -656,7 +656,7 @@ corpus is regenerated by hand, rarely.
 
 ## Dependencies
 
-`to7-tools` is a tool crate, not `no_std`, and nothing ships it, so it takes
+`to7-dev-tools` is a tool crate, not `no_std`, and nothing ships it, so it takes
 `serde`, `serde_json` and `clap` freely. It also depends on `m6809` itself: the
 sweep is driven by the opcode table rather than by a second copy of it, so it
 covers exactly the opcodes the dispatcher implements and cannot drift from

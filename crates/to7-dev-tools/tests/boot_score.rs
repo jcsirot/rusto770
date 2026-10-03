@@ -51,9 +51,9 @@
 
 use std::path::{Path, PathBuf};
 
-use to7_tools::boot::{self, MAME_RESET_CHARGE, Record};
-use to7_tools::compare::Divergence;
-use to7_tools::config::Configuration;
+use to7_dev_tools::boot::{self, MAME_RESET_CHARGE, Record};
+use to7_dev_tools::compare::Divergence;
+use to7_dev_tools::config::Configuration;
 
 /// The repository root, from this crate's manifest.
 fn root() -> PathBuf {
@@ -104,7 +104,7 @@ fn check(record: &Record) {
     if !trace.exists() {
         missing.push(format!(
             "  {} : MAME's boot trace for the {} configuration — \
-             `cargo run -p to7-tools -- boot-script{}` then the runner it names",
+             `cargo run -p to7-dev-tools -- boot-script{}` then the runner it names",
             trace.display(),
             record.configuration,
             record
@@ -139,7 +139,7 @@ fn check(record: &Record) {
         eprintln!(
             "skipped: the two {} traces never disagreed, and MAME's ran out after {} \n\
              instructions — fewer than the {} this record was written against.\n  \
-             capture a longer one: cargo run -p to7-tools -- boot-script",
+             capture a longer one: cargo run -p to7-dev-tools -- boot-script",
             record.configuration, run.outcome.matched, record.min_score,
         );
         return;

@@ -28,7 +28,7 @@ edge-triggered and inhibited until the first `LDS`, `IRQ` sets `I` alone so a
 datasheet describes — `CWAI` without stacking a second frame, `SYNC` resuming
 at the next instruction when the interrupt is masked.
 
-**And the boot is measured.** `to7-tools` runs the machine against a MAME trace
+**And the boot is measured.** `to7-dev-tools` runs the machine against a MAME trace
 of the monitor actually booting and reports how many instructions the two
 execute identically. That number is the progress meter for everything that
 follows, a test keeps it from going backwards, and where it stops is what says
@@ -48,7 +48,7 @@ from a save state where the last stopped, and the record is a high-water mark:
 **And the machine has a screen.** `to7-core` turns the two video pages into a
 320 x 200 frame of palette indices — the colour encoding, the palette and the
 border taken from MAME's `to_video.cpp` and `thomson_m.cpp` and cited where
-they are used — and `to7-tools` renders it to a PNG and compares the bytes
+they are used — and `to7-dev-tools` renders it to a PNG and compares the bytes
 behind it against MAME's own video RAM.
 
 ![the TO7/70 startup screen](docs/to770-boot-screen.png)
@@ -111,7 +111,7 @@ enables it and never looks.
 
 **And now we can ask the hardware a question of our own.** Until here the guest
 has always been the monitor: we watch what it happens to do and infer what we
-can. `to7-tools` now has a **probe facility** — a 6809 program of ours,
+can. `to7-dev-tools` now has a **probe facility** — a 6809 program of ours,
 assembled by `asm6809`, loaded into both emulators, run, and its buffer
 compared byte for byte. Both sides run the same instructions, so the comparison
 is exact: any difference at all is a real difference in the machine.
@@ -294,7 +294,7 @@ screen and draws a calibration target at the middle of it:
 Point at the target and it returns to the menu, having written **17** at
 `$60D2` — the same `TO7_LIGHTPEN_DECAL`, arrived at from the other side, by
 code nobody here wrote. It moves one for one with the aim, which also confirms
-the pixel-exact horizontal reading. `to7-tools pen` does that run and
+the pixel-exact horizontal reading. `to7-dev-tools pen` does that run and
 `tests/lightpen_menu.rs` keeps it.
 
 BASIC agrees too. `INPEN X,Y` with the pen on (248, 120) prints `248 120`, and
@@ -422,7 +422,8 @@ crates/
   to7-core/   the machine around the CPU: memory map and peripherals
   to7-desktop/ the window, the event pump and the machine at its own speed
   to7-files/  romsets, cartridge and cassette images in, screenshots out
-  to7-tools/  the corpus pipeline, the boot trace comparator and the probes
+  to7-tools/  the converters: `.wav`, `.k7`, `.bas` and pictures
+  to7-dev-tools/ the corpus pipeline, the boot trace comparator and the probes
 corpus/       the harvested cases, one file per mnemonic
 scripts/      the macOS half of a release build, run where the SDK is
 ```
@@ -461,8 +462,8 @@ The first command needs Docker with buildx and nothing else — no Rust
 toolchain on the host, no development packages. The second needs Xcode's
 command line tools, because it is the one that cannot be containerised.
 
-Only the frontend is shipped. `to7-tools` is instrumentation for this
-repository's own measurements, and `asm6809` is a library with no binary
+Only the frontend is shipped. `to7-tools` is a set of converters and `to7-dev-tools` is
+instrumentation for this repository's own measurements, and `asm6809` is a library with no binary
 target at all. ROMs are neither built nor bundled: they are not
 redistributable, `.dockerignore` keeps `roms/` out of the build context
 entirely, and the binary reads a romset zip at run time.

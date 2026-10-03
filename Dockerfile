@@ -30,8 +30,8 @@ FROM --platform=linux/amd64 rust:1.85-bookworm AS base
 ENV CARGO_TERM_COLOR=never
 
 # The only binary this workspace has that anyone would want to run.
-# `to7-tools` is instrumentation for this repository's own measurements and is
-# not shipped, and `asm6809` is a library with no binary target at all — its
+# `to7-tools` (converters) and `to7-dev-tools` (instrumentation for this
+# repository's own measurements) are not shipped, and `asm6809` is a library with no binary target at all — its
 # own documentation calls it a test tool rather than a product, and giving it a
 # command-line front end is a feature, not a packaging decision. If one is ever
 # added, it goes in this list and in `scripts/dist-macos.sh`'s, which are the
@@ -48,20 +48,21 @@ COPY crates/asm6809/Cargo.toml crates/asm6809/
 COPY crates/m6809/Cargo.toml crates/m6809/
 COPY crates/to7-core/Cargo.toml crates/to7-core/
 COPY crates/to7-desktop/Cargo.toml crates/to7-desktop/
+COPY crates/to7-dev-tools/Cargo.toml crates/to7-dev-tools/
 COPY crates/to7-files/Cargo.toml crates/to7-files/
 COPY crates/to7-tools/Cargo.toml crates/to7-tools/
 # Cargo refuses to read a manifest whose targets do not exist on disk, so the
 # dependency-only layer needs a source file per crate to parse at all. They are
 # overwritten by the real ones below; the list is every crate's `src/lib.rs`
-# plus a `src/main.rs` for the two crates that declare a binary, and it must
+# plus a `src/main.rs` for the three crates that declare a binary, and it must
 # not name a file the real crate does not have — a stray `main.rs` would
 # survive the copy and become a phantom binary target.
 RUN set -eux; \
-    for crate in asm6809 m6809 to7-core to7-desktop to7-files to7-tools; do \
+    for crate in asm6809 m6809 to7-core to7-desktop to7-dev-tools to7-files to7-tools; do \
       mkdir -p "crates/$crate/src"; \
       : > "crates/$crate/src/lib.rs"; \
     done; \
-    for crate in to7-desktop to7-tools; do \
+    for crate in to7-desktop to7-dev-tools to7-tools; do \
       echo 'fn main() {}' > "crates/$crate/src/main.rs"; \
     done
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

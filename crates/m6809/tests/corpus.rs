@@ -4,7 +4,7 @@
 //! the state after it, and what MAME charged in cycles. Nothing in it was
 //! computed: both states were transcribed from a trace of a real `to770`
 //! driver, so this is an implementation other than ours saying what a 6809
-//! does. See `crates/to7-tools/README.md` for how it is regenerated.
+//! does. See `crates/to7-dev-tools/README.md` for how it is regenerated.
 //!
 //! # What agreement here does and does not prove
 //!
