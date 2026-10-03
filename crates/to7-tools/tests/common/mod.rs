@@ -136,7 +136,7 @@ impl Session {
 /// repository, so every test that wants one skips rather than fails.
 ///
 /// `1` is held from the reset because that is the key the monitor's menu
-/// wants and a held key needs no timing — the same trick `to7-tools`' video
+/// wants and a held key needs no timing — the same trick `to7-dev-tools`' video
 /// captures use. It types itself a few times before it is let go, so the
 /// first thing typed here is an `Enter` to clear the line.
 pub fn at_the_prompt(tape: Tape) -> Option<Session> {

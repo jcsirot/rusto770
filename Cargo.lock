@@ -3243,6 +3243,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "to7-dev-tools"
+version = "0.1.0"
+dependencies = [
+ "asm6809",
+ "clap",
+ "m6809",
+ "serde",
+ "serde_json",
+ "to7-core",
+ "to7-files",
+]
+
+[[package]]
 name = "to7-files"
 version = "0.1.0"
 dependencies = [
@@ -3262,9 +3275,6 @@ dependencies = [
  "clap",
  "hound",
  "image",
- "m6809",
- "serde",
- "serde_json",
  "to7-core",
  "to7-files",
 ]

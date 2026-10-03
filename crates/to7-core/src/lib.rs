@@ -54,7 +54,7 @@
 //! [`snapshot`].
 //!
 //! The gaps are not hidden. Reads of an unbuilt peripheral return zero, and
-//! `crates/to7-tools`'s boot comparator stops at the first place where that
+//! `crates/to7-dev-tools`'s boot comparator stops at the first place where that
 //! answer differs from MAME's — which names the next thing to build instead of
 //! guessing at it.
 

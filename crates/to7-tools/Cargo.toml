@@ -1,6 +1,6 @@
 [package]
 name = "to7-tools"
-description = "Tools around the emulator: the MAME-harvested test corpus, for now"
+description = "Converters between the TO7/70's files and today's: .wav, .k7, .bas, pictures"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,22 +9,15 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# `img-to-k7` assembles the routine that draws the picture.
 asm6809 = { path = "../asm6809" }
-# The sweep is driven by `m6809`'s own opcode table, so it covers exactly the
-# opcodes the dispatcher implements and cannot drift from them. That decides
-# *what* is tested; every expectation still comes from MAME's trace.
-m6809 = { path = "../m6809" }
-# The boot comparator drives the real machine. Milestone 0's stand-in is gone:
-# a crude machine kept "just in case" is a second implementation to keep in
-# step with this one.
+# The video geometry `img-to-k7` scales to.
 to7-core = { path = "../to7-core" }
-# The ROMs, the cartridge images and the PNG the screen leaves as. Reading
-# files is neither the machine's job nor a tool's speciality, and `to7-desktop`
-# needs the same three: it lives in a crate both depend on rather than here.
+# The `.k7` parser and writer, BASIC's tokeniser, the ROM-side file formats.
+# Reading files is neither the machine's job nor a tool's speciality, and
+# `to7-desktop` needs the same: it lives in a crate both depend on.
 to7-files = { path = "../to7-files" }
 clap = { version = "4", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 # A cassette recorded by MAME comes out as a `.wav`: its `.k7` format has no
 # writer. The container is not this project's subject — the same argument
 # `to7-files` makes about `png` — so a crate reads it and `wav.rs` starts at

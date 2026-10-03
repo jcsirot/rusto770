@@ -40,9 +40,9 @@ the test itself, so there is nothing to install for them.
 
 ## What looks for it
 
-`cargo run -p to7-tools -- boot` and `crates/to7-tools/tests/boot_score.rs`,
+`cargo run -p to7-dev-tools -- boot` and `crates/to7-dev-tools/tests/boot_score.rs`,
 which compare our machine's boot against a MAME trace;
-`crates/to7-tools/tests/video_ram.rs`, which compares its video RAM; and
+`crates/to7-dev-tools/tests/video_ram.rs`, which compares its video RAM; and
 `crates/to7-tools/tests/cassette_load.rs`, which needs both the romset and
 `basic.m7` — it boots into BASIC and has it read a tape. Each **skips** when
 the romset, the trace or the cartridge image is absent, naming what is
@@ -52,9 +52,9 @@ The cartridge is what `--cartridge roms/basic.m7` names, on every subcommand
 that runs a machine:
 
 ```sh
-cargo run -p to7-tools -- video-script --cartridge roms/basic.m7
+cargo run -p to7-dev-tools -- video-script --cartridge roms/basic.m7
 MAME_HOME=~/Games/mame work/run-video-basic.sh
-cargo run -p to7-tools -- video --cartridge roms/basic.m7
+cargo run -p to7-dev-tools -- video --cartridge roms/basic.m7
 ```
 
 Without it the slot is empty, which is the machine every milestone before the

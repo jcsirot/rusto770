@@ -34,8 +34,8 @@
 use std::path::{Path, PathBuf};
 
 use to7_core::frame::Point;
-use to7_tools::config::Configuration;
-use to7_tools::pen::{self, DECAL_BYTE, Move};
+use to7_dev_tools::config::Configuration;
+use to7_dev_tools::pen::{self, DECAL_BYTE, Move};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

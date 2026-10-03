@@ -19,9 +19,9 @@
 //! And they cannot be seen on an idle machine: with nothing pressed every row
 //! reads the same byte, so a program that scans the eight rows distinguishes
 //! nothing — not the inversion, not the polarity, not even whether the
-//! selection works at all. A key has to be down. `to7-tools`' keyboard probe
+//! selection works at all. A key has to be down. `to7-dev-tools`' keyboard probe
 //! is what puts one down on both machines and compares the scans byte for
-//! byte; see `to7_tools::probe`.
+//! byte; see `to7_dev_tools::probe`.
 //!
 //! # Measured, and transcribed
 //!
