@@ -34,8 +34,10 @@ ENV CARGO_TERM_COLOR=never
 # repository's own measurements) are not shipped, and `asm6809` is a library with no binary target at all — its
 # own documentation calls it a test tool rather than a product, and giving it a
 # command-line front end is a feature, not a packaging decision. If one is ever
-# added, it goes in this list and in `scripts/dist-macos.sh`'s, which are the
-# two halves of the same decision and have to agree.
+# added, it goes in this list and in `scripts/dist-macos.sh`, which are the
+# two halves of the same decision and have to agree. On macOS a second binary
+# is a second `.app`, with its own `Info.plist` and identifier: see that
+# script.
 ENV BINARIES="rusto770"
 
 WORKDIR /src

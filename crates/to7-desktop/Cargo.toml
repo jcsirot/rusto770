@@ -66,11 +66,13 @@ muda = "0.19"
 rfd = "0.15"
 
 # The binary is `rusto770`, not `to7-desktop`, and on macOS that is not
-# cosmetic. With no `.app` bundle to read a `CFBundleName` out of — and this
-# workspace ships bare executables on all four platforms — AppKit takes the
-# application menu's title from the process name, which is the executable's
-# own file name. `muda` puts `rusto770` in that first submenu and macOS
-# overwrites it; the only way to be heard is to be called that.
+# cosmetic. A release ships it inside `rusto770.app`, whose `Info.plist`
+# (`macos/Info.plist`) gives the application menu its title through
+# `CFBundleName` — but `cargo run` starts the bare executable, with no bundle
+# around it, and then AppKit takes that title from the process name, which is
+# the executable's own file name. `muda` puts `rusto770` in that first submenu
+# and macOS overwrites it; the only way to be heard is to be called that. The
+# bundle's `CFBundleExecutable` names the same file, so the two agree.
 #
 # What it does not settle is `clap`, which names itself from `CARGO_PKG_NAME`
 # — the package — and had to be told otherwise: see `main.rs`'s `command`
@@ -79,8 +81,8 @@ rfd = "0.15"
 #
 # The *package* is still `to7-desktop` — `cargo run -p to7-desktop` is
 # unchanged, and so is every path in the tree. Only the file that comes out of
-# `target/` is renamed. `Dockerfile` and `scripts/dist-macos.sh` name it too,
-# and have to agree.
+# `target/` is renamed. `Dockerfile`, `scripts/dist-macos.sh` and
+# `macos/Info.plist` name it too, and have to agree.
 [[bin]]
 name = "rusto770"
 path = "src/main.rs"

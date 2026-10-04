@@ -160,7 +160,8 @@ docker buildx build --output type=local,dest=dist .
 The first command needs only Docker with buildx and produces Linux x86_64,
 Linux aarch64 and Windows x86_64. The second runs on macOS with Xcode's
 command line tools and produces macOS x86_64 and aarch64. The binary is
-`rusto770`; only the frontend is shipped, and no ROM is bundled.
+`rusto770`, wrapped on macOS in a `rusto770.app` bundle that carries its icon;
+only the frontend is shipped, and no ROM is bundled.
 
 `.github/workflows/release.yml` runs the same two steps and publishes archives
 on a `v*` tag; `pr.yml` and `main.yml` run formatting, Clippy, the tests and
