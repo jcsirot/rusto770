@@ -24,8 +24,10 @@ dist/
   windows-x86_64/rusto770.exe
   windows-x86_64/to7-tools.exe
   macos-x86_64/rusto770.app
+  macos-x86_64/rusto770
   macos-x86_64/to7-tools
   macos-aarch64/rusto770.app
+  macos-aarch64/rusto770
   macos-aarch64/to7-tools
 ```
 
@@ -34,12 +36,12 @@ not a preference: `cargo run` starts the executable with no bundle around it,
 and then AppKit titles the application menu with the process name, which is
 the executable's file name. See `crates/to7-desktop/Cargo.toml`.
 
-**On macOS the emulator is an application bundle; everything else is a bare
-executable.** On macOS the name in the menu bar, the icon in the Dock and the
-Finder, and the identity the system files preferences under all come from a
-bundle; an executable alone has none of the three. `to7-tools` is a
-command-line tool and needs none of them, so it sits beside the bundle as it
-sits beside `rusto770` elsewhere. See "The macOS bundle" below.
+**On macOS the emulator is also an application bundle.** On macOS the name in
+the menu bar, the icon in the Dock and the Finder, and the identity the system
+files preferences under all come from a bundle; an executable alone has none of
+the three. The bare `rusto770` is shipped beside it all the same, for the
+command line, and `to7-tools` is a command-line tool and needs no bundle at
+all. See "The macOS bundle" below.
 
 The first command needs Docker with buildx and nothing else — no Rust
 toolchain on the host, no development packages. The second needs Xcode's
@@ -137,7 +139,9 @@ open dist/macos-aarch64/rusto770.app --args "$PWD/roms/to770.zip" --cartridge "$
 ```
 
 The paths are absolute because `open` starts the application from `/`, not
-from the current directory.
+from the current directory. That is why the bare `rusto770` ships beside the
+bundle: `./rusto770 roms/to770.zip` takes relative paths as typed. It is the
+same program, without the icon and the bundle's identity.
 
 ## In CI
 

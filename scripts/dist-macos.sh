@@ -27,7 +27,11 @@
 set -eu
 
 # The emulator, which goes in the bundle, and the same name as in the
-# Dockerfile's `BINARIES`.
+# Dockerfile's `BINARIES`. It also goes beside the bundle, bare: started from
+# a terminal, `rusto770 roms/to770.zip` takes its arguments and its working
+# directory as typed, which `open rusto770.app --args` does not — `open` starts
+# the application from `/`. That copy has no icon and no identity; it is the
+# same program, for the command line.
 APP="rusto770"
 
 # The other shipped binaries, which are command-line tools and go *beside* the
@@ -99,8 +103,8 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
     cargo build --release --locked --target "$target" --bin "$bin"
   done
   mkdir -p "$out"
-  for tool in $TOOLS; do
-    cp "target/$target/release/$tool" "$out/"
+  for bin in $APP $TOOLS; do
+    cp "target/$target/release/$bin" "$out/"
   done
 
   # The layout is Apple's and is not negotiable: `Info.plist` at the top of

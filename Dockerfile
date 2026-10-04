@@ -38,8 +38,8 @@ ENV CARGO_TERM_COLOR=never
 # calls it a test tool rather than a product, and giving it a command-line front
 # end is a feature, not a packaging decision. Whatever is in this list is in
 # `scripts/dist-macos.sh` too: they are the two halves of the same decision
-# and have to agree. That script wraps the emulator in a `.app` and leaves the
-# converters beside it, as a plain executable, as here.
+# and have to agree. That script also wraps the emulator in a `.app`, beside
+# the plain executables it ships as here.
 ENV BINARIES="rusto770 to7-tools"
 
 WORKDIR /src

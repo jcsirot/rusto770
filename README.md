@@ -160,8 +160,8 @@ docker buildx build --output type=local,dest=dist .
 The first command needs only Docker with buildx and produces Linux x86_64,
 Linux aarch64 and Windows x86_64. The second runs on macOS with Xcode's
 command line tools and produces macOS x86_64 and aarch64. Two programs are
-shipped: the emulator, `rusto770` — wrapped on macOS in a `rusto770.app`
-bundle that carries its icon — and the converters, `to7-tools`. No ROM is
+shipped: the emulator, `rusto770` — on macOS also as a `rusto770.app` bundle
+that carries its icon — and the converters, `to7-tools`. No ROM is
 bundled.
 
 `.github/workflows/release.yml` runs the same two steps and publishes archives
