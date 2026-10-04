@@ -579,7 +579,14 @@ mod menu {
                 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
                 if let Ok(handle) = window.window_handle() {
                     if let RawWindowHandle::Win32(win32) = handle.as_raw() {
-                        let _ = self.root.init_for_hwnd(isize::from(win32.hwnd));
+                        // SAFETY: `init_for_hwnd` requires a valid window
+                        // handle. This one comes from `winit`, out of the
+                        // `window` borrowed for the length of this call, so it
+                        // names a window that exists while the call runs.
+                        // The only `unsafe` in the workspace: see this crate's
+                        // `Cargo.toml`.
+                        #[allow(unsafe_code)]
+                        let _ = unsafe { self.root.init_for_hwnd(isize::from(win32.hwnd)) };
                     }
                 }
             }
@@ -1481,7 +1488,7 @@ impl Emulator {
     fn toggle_fullscreen(&self) {
         if let Some(window) = self.window.as_ref() {
             let full = window.fullscreen().is_none();
-            window.set_fullscreen(full.then(|| Fullscreen::Borderless(None)));
+            window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
         }
     }
 

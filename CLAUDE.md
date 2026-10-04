@@ -64,6 +64,15 @@ interrupt; reads have side effects. Do not "simplify" this to `&self`.
 **`unsafe` is forbidden** at the workspace level. There is no reason for a
 6809 emulator to need it.
 
+**One call is the exception, and it is not the emulator's.** On Windows,
+attaching the menu bar to a window is `muda::Menu::init_for_hwnd`, which is
+`unsafe` in every version of `muda` — a window handle is a number it cannot
+check. So `to7-desktop` carries its own copy of the workspace lints with
+`unsafe_code` at `deny` rather than `forbid`, its library still says
+`#![forbid(unsafe_code)]`, and `main.rs` makes that one call inside an
+`#[allow(unsafe_code)]` with a `SAFETY` comment. Every other crate is
+untouched. A second `unsafe` anywhere is a discussion, not a precedent.
+
 **`to7-core` takes its cartridge as bytes too.** A `.m7` image is a raw dump
 and the crate opens no file to get one: `Cartridge::load` takes a slice, and
 the tool reads the file. Same rule as the ROMs, same reason — the image is not
