@@ -18,24 +18,41 @@ Together they produce all four platforms, in one directory:
 ```text
 dist/
   linux-x86_64/rusto770
+  linux-x86_64/to7-tools
   linux-aarch64/rusto770
+  linux-aarch64/to7-tools
   windows-x86_64/rusto770.exe
+  windows-x86_64/to7-tools.exe
+  macos-x86_64/rusto770.app
   macos-x86_64/rusto770
+  macos-x86_64/to7-tools
+  macos-aarch64/rusto770.app
   macos-aarch64/rusto770
+  macos-aarch64/to7-tools
 ```
 
 **The binary is `rusto770` and the crate is `to7-desktop`.** On macOS that is
-not a preference: with no `.app` bundle to read a `CFBundleName` out of, AppKit
-titles the application menu with the process name, which is the executable's
-file name. See `crates/to7-desktop/Cargo.toml`.
+not a preference: `cargo run` starts the executable with no bundle around it,
+and then AppKit titles the application menu with the process name, which is
+the executable's file name. See `crates/to7-desktop/Cargo.toml`.
+
+**On macOS the emulator is also an application bundle.** On macOS the name in
+the menu bar, the icon in the Dock and the Finder, and the identity the system
+files preferences under all come from a bundle; an executable alone has none of
+the three. The bare `rusto770` is shipped beside it all the same, for the
+command line, and `to7-tools` is a command-line tool and needs no bundle at
+all. See "The macOS bundle" below.
 
 The first command needs Docker with buildx and nothing else — no Rust
 toolchain on the host, no development packages. The second needs Xcode's
 command line tools, because it is the one that cannot be containerised.
 
-Only the frontend is shipped. `to7-tools` is a set of converters and
-`to7-dev-tools` is instrumentation for this repository's own measurements, and
-`asm6809` is a library with no binary target at all. ROMs are neither built nor
+Two programs are shipped: the emulator, and `to7-tools`, the converters
+between a TO7/70's files and today's — a recorded `.wav` to a `.k7`, a `.k7` to
+its BASIC listings and back, a picture to a tape that draws it. See
+`crates/to7-tools/README.md`. `to7-dev-tools` is instrumentation for this
+repository's own measurements and is not shipped, and `asm6809` is a library
+with no binary target at all. ROMs are neither built nor
 bundled: they are not redistributable, `.dockerignore` keeps `roms/` out of the
 build context entirely, and the binary reads a romset zip at run time.
 
@@ -80,6 +97,51 @@ targets — the arm64 one natively, the x86_64 one as a cross-build the Xcode
 toolchain supports out of the box — and writes them into the same `dist/` the
 container does. It refuses to run anywhere but macOS, rather than letting
 `rustup target add` succeed and the link fail in a pile of missing frameworks.
+
+## The macOS bundle
+
+`scripts/dist-macos.sh` wraps each macOS executable in `rusto770.app`, in the
+layout Apple fixes:
+
+```text
+rusto770.app/
+  Contents/
+    Info.plist
+    MacOS/rusto770
+    Resources/rusto770.icns
+```
+
+`Info.plist` is `crates/to7-desktop/macos/Info.plist`, with its two version
+strings filled in from `[workspace.package]` in `Cargo.toml` — the same version
+`--version` and the About box print, so the Finder cannot show another. The
+identifier is `org.chelonix.rusto770`, and it must never change once released:
+it is what macOS files the application's preferences and permissions under.
+`NSHighResolutionCapable` is set because a bundle without it is drawn at half
+resolution and magnified on a Retina screen, blurring the pixel edges
+`scale.rs` draws sharp.
+
+The icon is `crates/to7-desktop/assets/rusto770.icns`, built from
+`rusto770.svg` beside it by `scripts/make-icns.sh` and **committed**: the
+script is run by hand when the SVG changes, so neither a release build nor CI
+needs its tools. It rasterises the SVG at the ten sizes an `.icns` holds with
+`resvg` (`cargo install resvg`) and assembles them with `iconutil`.
+
+The bundle is signed **ad hoc** (`codesign --sign -`). That identifies nobody —
+Gatekeeper still asks on first launch, as it did for the bare executable — but
+it seals the executable, `Info.plist` and the icon together, and an arm64 Mac
+refuses code whose signature does not cover what is there.
+
+**The romset is still a command-line argument**, so a double-click starts
+nothing yet. The bundle is launched from a terminal:
+
+```sh
+open dist/macos-aarch64/rusto770.app --args "$PWD/roms/to770.zip" --cartridge "$PWD/roms/basic.m7"
+```
+
+The paths are absolute because `open` starts the application from `/`, not
+from the current directory. That is why the bare `rusto770` ships beside the
+bundle: `./rusto770 roms/to770.zip` takes relative paths as typed. It is the
+same program, without the icon and the bundle's identity.
 
 ## In CI
 

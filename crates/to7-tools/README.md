@@ -3,6 +3,8 @@
 Converters between what the Thomson TO7/70 kept on a cassette and what today's
 machines keep. Each is a subcommand:
 
+A release ships it as `to7-tools` beside the emulator; from a checkout:
+
 ```sh
 cargo run -p to7-tools -- wav-to-k7 recording.wav -o program.k7
 cargo run -p to7-tools -- k7-to-bas tape.k7 -o program.bas

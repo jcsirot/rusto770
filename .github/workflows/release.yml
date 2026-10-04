@@ -71,10 +71,20 @@ jobs:
       - name: Build
         run: ./scripts/dist-macos.sh
 
+      # Uploaded as one tar rather than as the tree. An artifact keeps no file
+      # modes: everything comes back non-executable, and the `chmod` in
+      # `package` only reaches what sits at the top of a platform's directory.
+      # The emulator's executable is three levels down, in
+      # `rusto770.app/Contents/MacOS/`, so without this the released bundle
+      # would not launch. A tar keeps the modes, of that file and of anything a
+      # bundle holds later.
+      - name: Keep the file modes
+        run: tar -cf dist-macos.tar -C dist .
+
       - uses: actions/upload-artifact@v4
         with:
           name: binaries-macos
-          path: dist/
+          path: dist-macos.tar
           if-no-files-found: error
 
   # One archive per platform, and — on a tag — a release holding all four.
@@ -90,6 +100,14 @@ jobs:
           pattern: binaries-*
           merge-multiple: true
           path: dist
+
+      # The macOS half arrives as the tar the `macos` job made of its own
+      # `dist/`, modes included; unpacked here beside the container's
+      # directories, which is where the archive step looks.
+      - name: Unpack the macOS builds
+        run: |
+          tar -xf dist/dist-macos.tar -C dist
+          rm dist/dist-macos.tar
 
       # The tag without its `v`, or the short SHA for a manual run, so a
       # dispatch build produces named archives rather than `refs/heads/main`.

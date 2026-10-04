@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  What macOS reads to know what `rusto770.app` is: its name, its identity, its
+  icon and the executable to start. `scripts/dist-macos.sh` copies it into
+  `rusto770.app/Contents/` beside `MacOS/rusto770` and
+  `Resources/rusto770.icns`.
+
+  The two version strings are `@VERSION@` here and are filled in by that script
+  from the workspace's `Cargo.toml`, so the bundle, `--version` and the About
+  box cannot come to disagree.
+
+  No `LSMinimumSystemVersion`. The executable already records the oldest macOS
+  it was built for, and the loader refuses it on anything older; a second copy
+  of that number here would be one more thing to keep in step with the Rust
+  toolchain, and nothing in this project measures what the right one is.
+-->
+<plist version="1.0">
+<dict>
+	<!-- The executable in `Contents/MacOS/`. It is `rusto770` and not
+	     `to7-desktop`: see `crates/to7-desktop/Cargo.toml`. -->
+	<key>CFBundleExecutable</key>
+	<string>rusto770</string>
+
+	<!-- The identity macOS files everything under: preferences, permissions,
+	     the Dock. Reverse DNS on a domain the author owns, and it must never
+	     change once released, or the system takes it for another program. -->
+	<key>CFBundleIdentifier</key>
+	<string>org.chelonix.rusto770</string>
+
+	<!-- The application menu's title and the name under the icon. It matches
+	     `about::NAME` and the executable's own name. -->
+	<key>CFBundleName</key>
+	<string>rusto770</string>
+	<key>CFBundleDisplayName</key>
+	<string>rusto770</string>
+
+	<!-- `Resources/rusto770.icns`, the extension left off as Apple's own
+	     bundles do. Built by `scripts/make-icns.sh`. -->
+	<key>CFBundleIconFile</key>
+	<string>rusto770</string>
+
+	<!-- The version people see, and the build number the system compares.
+	     One version and no separate build counter, so both are the same. -->
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+
+	<!-- An application, as opposed to a framework or a plug-in. -->
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+
+	<!-- Without it a bundled application runs in the low-resolution mode
+	     meant for programs older than Retina screens: the window is drawn at
+	     half resolution and magnified, and `scale.rs`'s sharp pixel edges are
+	     blurred by the system. A bare executable is spared this, which is why
+	     nothing needed it before the bundle. -->
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
