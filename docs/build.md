@@ -18,10 +18,15 @@ Together they produce all four platforms, in one directory:
 ```text
 dist/
   linux-x86_64/rusto770
+  linux-x86_64/to7-tools
   linux-aarch64/rusto770
+  linux-aarch64/to7-tools
   windows-x86_64/rusto770.exe
+  windows-x86_64/to7-tools.exe
   macos-x86_64/rusto770.app
+  macos-x86_64/to7-tools
   macos-aarch64/rusto770.app
+  macos-aarch64/to7-tools
 ```
 
 **The binary is `rusto770` and the crate is `to7-desktop`.** On macOS that is
@@ -29,18 +34,23 @@ not a preference: `cargo run` starts the executable with no bundle around it,
 and then AppKit titles the application menu with the process name, which is
 the executable's file name. See `crates/to7-desktop/Cargo.toml`.
 
-**macOS gets an application bundle, the others a bare executable.** On macOS
-the name in the menu bar, the icon in the Dock and the Finder, and the identity
-the system files preferences under all come from a bundle; an executable alone
-has none of the three. See "The macOS bundle" below.
+**On macOS the emulator is an application bundle; everything else is a bare
+executable.** On macOS the name in the menu bar, the icon in the Dock and the
+Finder, and the identity the system files preferences under all come from a
+bundle; an executable alone has none of the three. `to7-tools` is a
+command-line tool and needs none of them, so it sits beside the bundle as it
+sits beside `rusto770` elsewhere. See "The macOS bundle" below.
 
 The first command needs Docker with buildx and nothing else — no Rust
 toolchain on the host, no development packages. The second needs Xcode's
 command line tools, because it is the one that cannot be containerised.
 
-Only the frontend is shipped. `to7-tools` is a set of converters and
-`to7-dev-tools` is instrumentation for this repository's own measurements, and
-`asm6809` is a library with no binary target at all. ROMs are neither built nor
+Two programs are shipped: the emulator, and `to7-tools`, the converters
+between a TO7/70's files and today's — a recorded `.wav` to a `.k7`, a `.k7` to
+its BASIC listings and back, a picture to a tape that draws it. See
+`crates/to7-tools/README.md`. `to7-dev-tools` is instrumentation for this
+repository's own measurements and is not shipped, and `asm6809` is a library
+with no binary target at all. ROMs are neither built nor
 bundled: they are not redistributable, `.dockerignore` keeps `roms/` out of the
 build context entirely, and the binary reads a romset zip at run time.
 

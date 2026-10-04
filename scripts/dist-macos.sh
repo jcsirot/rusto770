@@ -11,11 +11,13 @@
 # it to Apple hardware, and `pixels` reaches the GPU through Metal, whose
 # frameworks live in that same SDK. So macOS is built where the SDK already is.
 #
-# What comes out is not a bare executable but an application bundle,
-# `rusto770.app`: the executable, `crates/to7-desktop/macos/Info.plist` and the
-# icon `scripts/make-icns.sh` builds. On macOS that is what carries a name, an
-# identity and an icon — the Finder, the Dock and the application menu read
-# them from the bundle, and an executable alone has none of the three.
+# The emulator comes out not as a bare executable but as an application
+# bundle, `rusto770.app`: the executable, `crates/to7-desktop/macos/Info.plist`
+# and the icon `scripts/make-icns.sh` builds. On macOS that is what carries a
+# name, an identity and an icon — the Finder, the Dock and the application menu
+# read them from the bundle, and an executable alone has none of the three. The
+# converters are a command-line tool and need none of that: they come out bare,
+# beside the bundle.
 #
 # `.github/workflows/release.yml` runs this very script on a `macos-14`
 # runner rather than inlining a copy of it, so a release built in CI and one
@@ -24,13 +26,21 @@
 # the `Dockerfile`, which both say `rusto770` and `<platform>/`.
 set -eu
 
-# The shipped binary, and the same one as the Dockerfile's `BINARIES`:
-# `to7-tools` (converters) and `to7-dev-tools` (this repository's own
-# instrumentation) are not shipped, and `asm6809` is a library with no binary
-# target. One name rather than a list, because a bundle is one application: a
-# second shipped program would be a second bundle, with its own `Info.plist`
-# and its own identifier, and that is a decision rather than a loop.
-BINARY="rusto770"
+# The emulator, which goes in the bundle, and the same name as in the
+# Dockerfile's `BINARIES`.
+APP="rusto770"
+
+# The other shipped binaries, which are command-line tools and go *beside* the
+# bundle as plain executables, the way they sit on the other three platforms.
+# Together with `APP` this is the Dockerfile's `BINARIES`: the emulator and the
+# converters. `to7-dev-tools` (this repository's own instrumentation) is not
+# shipped, and `asm6809` is a library with no binary target.
+#
+# A tool could go *inside* the bundle instead, in `Contents/Helpers/`, and then
+# install and update with the application as one object; but then it is
+# reached by a path nobody types, and the bundle's seal has to be made inside
+# out. Beside it, it goes wherever its user keeps such things.
+TOOLS="to7-tools"
 
 # What goes in the bundle beside the executable.
 PLIST="crates/to7-desktop/macos/Info.plist"
@@ -85,17 +95,23 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
 
   # `--locked` for the same reason the container uses it: a release build
   # resolves the dependencies `Cargo.lock` names, or it does not run.
-  cargo build --release --locked --target "$target" --bin "$BINARY"
+  for bin in $APP $TOOLS; do
+    cargo build --release --locked --target "$target" --bin "$bin"
+  done
+  mkdir -p "$out"
+  for tool in $TOOLS; do
+    cp "target/$target/release/$tool" "$out/"
+  done
 
   # The layout is Apple's and is not negotiable: `Info.plist` at the top of
   # `Contents/`, the executable in `MacOS/` under the name `CFBundleExecutable`
   # gives, the icon in `Resources/` under the name `CFBundleIconFile` gives.
   # Built from nothing each time, so a file dropped from the bundle does not
   # survive in it from an earlier run.
-  app="$out/$BINARY.app"
+  app="$out/$APP.app"
   rm -rf "${app:?}"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-  cp "target/$target/release/$BINARY" "$app/Contents/MacOS/"
+  cp "target/$target/release/$APP" "$app/Contents/MacOS/"
   cp "$ICNS" "$app/Contents/Resources/"
   sed "s/@VERSION@/$version/g" "$PLIST" > "$app/Contents/Info.plist"
   plutil -lint -s "$app/Contents/Info.plist"

@@ -20,7 +20,10 @@ use to7_files::k7;
 use to7_tools::{bas_to_k7, img_to_k7, k7_to_bas, wav};
 
 #[derive(Debug, Parser)]
-#[command(about = "Converters between the Thomson TO7/70's files and today's")]
+#[command(
+    version,
+    about = "Converters between the Thomson TO7/70's files and today's"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

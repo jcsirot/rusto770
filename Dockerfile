@@ -29,16 +29,18 @@ FROM --platform=linux/amd64 rust:1.85-bookworm AS base
 # `cargo build` in a container has no reason to look at a terminal.
 ENV CARGO_TERM_COLOR=never
 
-# The only binary this workspace has that anyone would want to run.
-# `to7-tools` (converters) and `to7-dev-tools` (instrumentation for this
-# repository's own measurements) are not shipped, and `asm6809` is a library with no binary target at all — its
-# own documentation calls it a test tool rather than a product, and giving it a
-# command-line front end is a feature, not a packaging decision. If one is ever
-# added, it goes in this list and in `scripts/dist-macos.sh`, which are the
-# two halves of the same decision and have to agree. On macOS a second binary
-# is a second `.app`, with its own `Info.plist` and identifier: see that
-# script.
-ENV BINARIES="rusto770"
+# The binaries this workspace has that anyone would want to run: the
+# emulator, and `to7-tools`, the converters between a TO7/70's files and
+# today's — a `.wav` recording, a `.k7`, a `.bas`, a picture — which is what
+# somebody with a tape and the emulator reaches for next. `to7-dev-tools`
+# (instrumentation for this repository's own measurements) is not shipped, and
+# `asm6809` is a library with no binary target at all — its own documentation
+# calls it a test tool rather than a product, and giving it a command-line front
+# end is a feature, not a packaging decision. Whatever is in this list is in
+# `scripts/dist-macos.sh` too: they are the two halves of the same decision
+# and have to agree. That script wraps the emulator in a `.app` and leaves the
+# converters beside it, as a plain executable, as here.
+ENV BINARIES="rusto770 to7-tools"
 
 WORKDIR /src
 

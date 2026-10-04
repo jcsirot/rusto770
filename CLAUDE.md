@@ -195,8 +195,11 @@ tables, so a layout change means updating that document too.
 purity — `m6809` and nothing else — has survived every milestone. Reading files
 is neither the machine's job nor a tool's speciality.
 
-`to7-tools` and `to7-dev-tools` are tool crates, not `no_std`, and nothing
-ships them, so they take dependencies freely. `to7-tools` is for people who use
+`to7-tools` and `to7-dev-tools` are tool crates, not `no_std`, and they take
+dependencies more freely than the machine does. `to7-dev-tools` is not shipped
+at all. `to7-tools` is, beside the emulator, so a dependency there ends up in a
+user's download: still not held to the core crates' rule, but weighed as
+something people install. `to7-tools` is for people who use
 the emulator — the `.wav`, `.k7`, `.bas` and picture converters — and takes
 `clap`, `hound`, `image`, `asm6809`, `to7-core` and `to7-files`, which does
 everything that touches a path. `to7-dev-tools` is for the project's
