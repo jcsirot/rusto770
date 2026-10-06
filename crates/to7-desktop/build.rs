@@ -40,6 +40,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     resource.set("ProductName", "rusto770");
     resource.set("FileDescription", "rusto770");
     resource.set("OriginalFilename", "rusto770.exe");
+    // The licence is `Cargo.toml`'s. Not ASCII: `winresource` writes the
+    // script as UTF-8 under `#pragma code_page(65001)`, which `windres` reads.
+    resource.set(
+        "LegalCopyright",
+        "© 2026 Jean-Christophe Sirot — Apache-2.0",
+    );
     resource.compile().map_err(|error| {
         format!(
             "could not compile the Windows resources ({error}). A release build for \
