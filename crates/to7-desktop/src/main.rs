@@ -1548,6 +1548,17 @@ impl ApplicationHandler for Emulator {
             .with_title(&self.title)
             .with_cursor(winit::window::CursorIcon::Crosshair)
             .with_inner_size(size);
+        // The small icon at the left of the title bar. Windows takes the
+        // taskbar's from the `.exe` by itself, but a window's own icon is the
+        // window's to set, and `winit` sets none unless asked. It is the
+        // resource `build.rs` compiles in — ID 1, `winresource`'s default — so
+        // there is no second copy of the picture and nothing to decode. A
+        // build without it, which is any debug build, gets the generic icon.
+        #[cfg(target_os = "windows")]
+        let attributes = {
+            use winit::platform::windows::IconExtWindows;
+            attributes.with_window_icon(winit::window::Icon::from_resource(1, None).ok())
+        };
 
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),

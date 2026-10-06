@@ -92,7 +92,10 @@ compiles one in with `winresource`, from `crates/to7-desktop/assets/rusto770.ico
 and sets the properties Windows shows — `ProductName` and `FileDescription` are
 `rusto770`, not the package's name. The resource compiler is mingw's
 `x86_64-w64-mingw32-windres`, which comes with the linker the image already
-installs.
+installs. The taskbar takes its icon from the `.exe` by itself; the title
+bar's is the window's own, and `main.rs` sets it from the same resource with
+`winit`'s `Icon::from_resource(1, …)`, so there is no second copy of the
+picture to decode.
 
 The script does that only for a Windows target and only in a release build.
 CI's Clippy step for Windows runs build scripts too, and has no `windres`;
