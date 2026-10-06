@@ -40,6 +40,17 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --all-features
 
+      # What only Windows compiles. `#[cfg(target_os = "windows")]` removes code
+      # before it is checked, so on this Ubuntu runner the Windows half of the
+      # menu does not exist — and that is how a call to an `unsafe` function
+      # went unseen from #24 until the first Docker build. Clippy checks without
+      # linking, so this needs Rust's Windows standard library and no mingw.
+      # The two shipped crates are the ones with anything platform-specific.
+      - name: Clippy for Windows
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          cargo clippy --target x86_64-pc-windows-gnu -p to7-desktop -p to7-tools --all-targets --all-features
+
       - name: Test
         run: cargo test --all
 

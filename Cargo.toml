@@ -9,6 +9,9 @@ rust-version = "1.85"
 license = "Apache-2.0"
 repository = "https://github.com/jcsirot/rusto770"
 
+# `crates/to7-desktop/Cargo.toml` carries a copy of these with `unsafe_code`
+# at `deny`, for one call to the Windows menu API: see the comment there. A
+# lint added here has to be added there too.
 [workspace.lints.rust]
 missing_debug_implementations = "warn"
 unsafe_code = "forbid"

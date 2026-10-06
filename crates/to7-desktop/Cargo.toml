@@ -87,5 +87,31 @@ rfd = "0.15"
 name = "rusto770"
 path = "src/main.rs"
 
-[lints]
-workspace = true
+# The workspace's lints, copied rather than inherited, with one change:
+# `unsafe_code` is `deny` here instead of `forbid`. Cargo cannot inherit a lint
+# table and override one entry of it, and `forbid` cannot be lifted from inside
+# the code at all, which is its point.
+#
+# The reason is one call. Attaching the menu bar to a window on Windows is
+# `muda::Menu::init_for_hwnd`, which is `unsafe` in every version of `muda`:
+# a window handle is a number, and `muda` cannot check that it names a window
+# that still exists. `main.rs` makes that call inside a single
+# `#[allow(unsafe_code)]` with a `SAFETY` comment. The library, `src/lib.rs`,
+# still forbids `unsafe` outright, and so does every other crate — a 6809
+# emulator has no reason to need it, and this crate's own logic does not either.
+#
+# **Keep this in step with `[workspace.lints]`** in the root `Cargo.toml`: a
+# lint added there does not reach this crate unless it is added here too.
+[lints.rust]
+missing_debug_implementations = "warn"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_lossless = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"

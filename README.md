@@ -165,8 +165,8 @@ that carries its icon — and the converters, `to7-tools`. No ROM is
 bundled.
 
 `.github/workflows/release.yml` runs the same two steps and publishes archives
-on a `v*` tag; `pr.yml` and `main.yml` run formatting, Clippy, the tests and
-the `no_std` check.
+on a `v*` tag; `pr.yml` and `main.yml` run formatting, Clippy (also for
+Windows), the tests and the `no_std` check.
 
 Details, including why macOS is built outside the container, are in
 [docs/build.md](docs/build.md).

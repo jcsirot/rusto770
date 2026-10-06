@@ -23,6 +23,10 @@
 //! binary, kept as thin as they can be so that what they contain is obvious by
 //! reading.
 
+// `unsafe_code` is only `deny` for this crate, for one call in the binary —
+// see `Cargo.toml`. Nothing in the library has a reason to need it.
+#![forbid(unsafe_code)]
+
 pub mod about;
 pub mod keymap;
 pub mod pace;

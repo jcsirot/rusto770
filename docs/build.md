@@ -162,3 +162,11 @@ Two other workflows build and test rather than release.
 `cargo test --all` and `cargo check -p m6809 --no-default-features` with
 warnings denied, on Ubuntu, and `main.yml` adds a release build of the
 workspace.
+
+Both also run Clippy **for Windows**, on `to7-desktop` and `to7-tools`, with
+`--target x86_64-pc-windows-gnu`. Code under `#[cfg(target_os = "windows")]`
+is removed before it is checked, so an Ubuntu build never sees it; that is how
+a call to an `unsafe` function in the Windows menu went unnoticed until the
+first Docker build. Clippy checks without linking, so the step needs only
+Rust's Windows standard library — no mingw, no Docker. The macOS half of the
+menu is still checked only on a developer's Mac.
