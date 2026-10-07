@@ -13,7 +13,7 @@
 #
 # The emulator comes out not as a bare executable but as an application
 # bundle, `rusto770.app`: the executable, `crates/to7-desktop/macos/Info.plist`
-# and the icon `scripts/make-icns.sh` builds. On macOS that is what carries a
+# and the icon `scripts/make-icons.sh` builds. On macOS that is what carries a
 # name, an identity and an icon — the Finder, the Dock and the application menu
 # read them from the bundle, and an executable alone has none of the three. The
 # converters are a command-line tool and need none of that: they come out bare,

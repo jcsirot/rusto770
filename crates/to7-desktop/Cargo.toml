@@ -65,6 +65,16 @@ dirs = "6"
 muda = "0.19"
 rfd = "0.15"
 
+# The Windows executable's icon, compiled into the `.exe` as a resource by
+# `build.rs`. A build dependency: it runs at compile time and none of it is in
+# the program. Without its default `toml` feature it takes one crate,
+# `version_check`, against the five of `embed-resource` (`cc` and `toml` among
+# them). Not gated by target, because a build script's dependencies follow the
+# machine *running* the build, and the Windows release is cross-compiled from
+# Linux: `build.rs` checks the target itself.
+[build-dependencies]
+winresource = { version = "0.1.31", default-features = false }
+
 # The binary is `rusto770`, not `to7-desktop`, and on macOS that is not
 # cosmetic. A release ships it inside `rusto770.app`, whose `Info.plist`
 # (`macos/Info.plist`) gives the application menu its title through

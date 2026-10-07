@@ -84,6 +84,29 @@ difference matters to someone linking C++ against us and to nobody running an
 emulator. `+crt-static` links the runtime in, and the resulting `.exe` was
 checked to import only system DLLs — it travels alone.
 
+### The Windows icon
+
+Windows takes an executable's icon out of the `.exe` itself, where it is a
+*resource* the linker puts in beside the code. `crates/to7-desktop/build.rs`
+compiles one in with `winresource`, from `crates/to7-desktop/assets/rusto770.ico`,
+and sets the properties Windows shows — `ProductName` and `FileDescription` are
+`rusto770`, not the package's name. The resource compiler is mingw's
+`x86_64-w64-mingw32-windres`, which comes with the linker the image already
+installs. The taskbar takes its icon from the `.exe` by itself; the title
+bar's is the window's own, and `main.rs` sets it from the same resource with
+`winit`'s `Icon::from_resource(1, …)`, so there is no second copy of the
+picture to decode.
+
+The script does that only for a Windows target and only in a release build.
+CI's Clippy step for Windows runs build scripts too, and has no `windres`;
+neither does a Mac checking the Windows code. A release build without it fails,
+rather than shipping an `.exe` without its icon.
+
+The `.ico` is built by `scripts/make-icons.sh`, with the `.icns`, and
+committed. It holds seven sizes, 16 to 256 px, drawn from the SVG cropped to the
+drawing itself: the margin Apple's grid asks for would make the icon look small
+in the Explorer.
+
 ## Why macOS is not in the image
 
 Cross-compiling for macOS needs Apple's SDK, which is not redistributable and
@@ -121,9 +144,10 @@ resolution and magnified on a Retina screen, blurring the pixel edges
 `scale.rs` draws sharp.
 
 The icon is `crates/to7-desktop/assets/rusto770.icns`, built from
-`rusto770.svg` beside it by `scripts/make-icns.sh` and **committed**: the
+`rusto770.svg` beside it by `scripts/make-icons.sh` and **committed**: the
 script is run by hand when the SVG changes, so neither a release build nor CI
-needs its tools. It rasterises the SVG at the ten sizes an `.icns` holds with
+needs its tools. The same script writes the Windows `.ico`; see "The Windows
+icon" above. It rasterises the SVG at the ten sizes an `.icns` holds with
 `resvg` (`cargo install resvg`) and assembles them with `iconutil`.
 
 The bundle is signed **ad hoc** (`codesign --sign -`). That identifies nobody —

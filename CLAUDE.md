@@ -231,6 +231,14 @@ Ubuntu. `muda` is pinned to 0.19 for the same reason `zip` is pinned to 7.x.
 Whatever the menu offers stays reachable from the command line and the keyboard
 on every platform; that is the condition on anything going in it.
 
+`winresource` is a **build dependency** of `to7-desktop`, without its default
+`toml` feature, which leaves it one crate of its own, `version_check`. It
+compiles the Windows icon and properties into the `.exe` from `build.rs`, at
+compile time, and none of it is in the program. It is not target-gated because
+a build script's dependencies follow the machine running the build, and the
+Windows release is cross-compiled from Linux; `build.rs` checks the target, and
+does nothing outside a Windows release build.
+
 `png` is there for the same reason as `zip`, and it replaced sixty lines that
 did the job. **An emulator is complicated enough on its own**: a file format
 that has nothing to do with a 6809 does not belong next to one, however small

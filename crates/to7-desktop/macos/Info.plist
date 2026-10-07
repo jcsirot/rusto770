@@ -36,7 +36,7 @@
 	<string>rusto770</string>
 
 	<!-- `Resources/rusto770.icns`, the extension left off as Apple's own
-	     bundles do. Built by `scripts/make-icns.sh`. -->
+	     bundles do. Built by `scripts/make-icons.sh`. -->
 	<key>CFBundleIconFile</key>
 	<string>rusto770</string>
 
