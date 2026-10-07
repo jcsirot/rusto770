@@ -115,7 +115,7 @@ The full evidence, including what was **not** compared, is in
   the motor shown on the cursor and the tape's progress in the title
 - A blank tape, an eject, a recording head, a rewind and a `.k7` written out,
   all five on keys because Linux has no menu
-- Nine save state slots, on the keyboard and in a `State` menu
+- Nine save state slots, on the keyboard and in a `Machine` menu
 - Menus on macOS and Windows only: `muda` needs a GTK window on Linux
 - No sound
 

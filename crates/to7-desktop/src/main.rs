@@ -409,6 +409,12 @@ mod menu {
         Rewind,
         /// Say what this program is.
         About,
+        /// Build the machine again, as `Escape` does.
+        Reset,
+        /// Leave, as closing the window does. Only Windows has an entry for
+        /// it; the Mac's `Quit` is the host's own.
+        #[cfg(target_os = "windows")]
+        Quit,
         /// Freeze the machine into a slot.
         SaveState(Slot),
         /// Put the machine back as a slot froze it.
@@ -429,9 +435,14 @@ mod menu {
         play: CheckMenuItem,
         record: CheckMenuItem,
         rewind: MenuItem,
-        /// `State` → `Save State` → one entry per slot, always usable.
+        reset: MenuItem,
+        /// `File` → `Exit`, which only Windows has: a Mac's application menu
+        /// carries a predefined Quit of its own.
+        #[cfg(target_os = "windows")]
+        quit: MenuItem,
+        /// `Machine` → `Save State` → one entry per slot, always usable.
         save: [MenuItem; SLOTS],
-        /// `State` → `Load State` → one entry per slot, usable when the slot
+        /// `Machine` → `Load State` → one entry per slot, usable when the slot
         /// holds something.
         load: [MenuItem; SLOTS],
         /// What was last pushed to the items, so that fifty frames a second do
@@ -463,6 +474,7 @@ mod menu {
             // frontend's and this entry only asks for it. See
             // `Emulator::show_about`.
             let about = MenuItem::new(format!("About {}", to7_desktop::about::NAME), true, None);
+            let reset = MenuItem::new("Reset Machine", true, None);
             let insert = MenuItem::new("Insert Cassette…", true, None);
             let blank = MenuItem::new("New Blank Tape", true, None);
             let eject = MenuItem::new("Eject Cassette", false, None);
@@ -512,8 +524,15 @@ mod menu {
             for item in &load {
                 load_menu.append(item).ok()?;
             }
-            let state = Submenu::new("State", true);
-            state.append_items(&[&save_menu, &load_menu]).ok()?;
+            let machine = Submenu::new("Machine", true);
+            machine
+                .append_items(&[
+                    &reset,
+                    &PredefinedMenuItem::separator(),
+                    &save_menu,
+                    &load_menu,
+                ])
+                .ok()?;
 
             let root = Menu::new();
             // On macOS the **first** submenu is the application menu, whatever
@@ -536,8 +555,17 @@ mod menu {
                 .ok()?;
                 root.append(&app).ok()?;
             }
+            // Windows keeps its way out under `File`, first in the bar.
+            #[cfg(target_os = "windows")]
+            let quit = {
+                let quit = MenuItem::new("Exit", true, None);
+                let file = Submenu::new("File", true);
+                file.append_items(&[&quit]).ok()?;
+                root.append(&file).ok()?;
+                quit
+            };
             root.append(&cassette).ok()?;
-            root.append(&state).ok()?;
+            root.append(&machine).ok()?;
             // Windows has no application menu, so the About goes where a
             // Windows program keeps it: last, under `Help`.
             #[cfg(target_os = "windows")]
@@ -557,6 +585,9 @@ mod menu {
                 play,
                 record,
                 rewind,
+                reset,
+                #[cfg(target_os = "windows")]
+                quit,
                 save,
                 load,
                 shown: None,
@@ -643,6 +674,10 @@ mod menu {
             if id == self.about.id() {
                 return Some(Action::About);
             }
+            #[cfg(target_os = "windows")]
+            if id == self.quit.id() {
+                return Some(Action::Quit);
+            }
             if id == self.insert.id() {
                 return Some(Action::Insert);
             }
@@ -663,6 +698,9 @@ mod menu {
             }
             if id == self.rewind.id() {
                 return Some(Action::Rewind);
+            }
+            if id == self.reset.id() {
+                return Some(Action::Reset);
             }
             for slot in Slot::all() {
                 if id == self.save[states::index(slot)].id() {
@@ -1065,7 +1103,8 @@ impl Emulator {
     /// count again is what `resumed` already does for the time the window
     /// system takes to come up, for the same reason.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    fn serve_the_menu(&mut self) {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+    fn serve_the_menu(&mut self, event_loop: &ActiveEventLoop) {
         let Some(action) = self.menu.as_ref().and_then(menu::Bar::poll) else {
             return;
         };
@@ -1078,6 +1117,12 @@ impl Emulator {
             menu::Action::Record => self.toggle_recording(),
             menu::Action::Rewind => self.rewind_cassette(),
             menu::Action::About => self.show_about(),
+            menu::Action::Reset => self.reset(),
+            #[cfg(target_os = "windows")]
+            menu::Action::Quit => {
+                event_loop.exit();
+                return;
+            }
             menu::Action::SaveState(slot) => self.save_state(slot),
             menu::Action::LoadState(slot) => self.load_state(slot),
         }
@@ -1092,7 +1137,7 @@ impl Emulator {
     /// is compiled on macOS and Windows only, so a link to it would dangle here.
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     #[allow(clippy::unused_self)]
-    const fn serve_the_menu(&mut self) {}
+    const fn serve_the_menu(&mut self, _event_loop: &ActiveEventLoop) {}
 
     /// Runs one frame's worth of cycles, then draws what came out.
     ///
@@ -1670,7 +1715,7 @@ impl ApplicationHandler for Emulator {
         // the way out. Doing it here means the frame this call goes on to run
         // is the first of the new count, and none of `pace`'s arithmetic ever
         // sees the gap.
-        self.serve_the_menu();
+        self.serve_the_menu(event_loop);
 
         match pace::pace(self.start.elapsed(), self.frame) {
             Pace::Run => self.run_frame(),

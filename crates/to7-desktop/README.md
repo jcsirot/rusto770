@@ -62,6 +62,12 @@ first one on a tape of three would be a guess dressed up as a fact.
 On macOS and Windows there is a menu bar. On Linux there is not, and nothing in
 it is only there: see "Not on Linux" below.
 
+### Exit
+
+Windows has a `File` menu with `Exit`, which does what closing the window does.
+macOS has its `Quit` in the application menu; elsewhere the window's close
+button is the way out.
+
 ### About
 
 `About rusto770`, in the application menu on macOS and under `Help` on Windows,
@@ -134,12 +140,14 @@ lifted just long enough to write out the burst under it, the deck takes back
 what the machine wrote, and the new machine is armed again — REC is a button
 on the deck, and a reset of the computer does not pop it.
 
-### The state menu
+### The Machine menu
 
-`State` holds two submenus, `Save State` and `Load State`, each with `Slot 1`
-to `Slot 9`: the same nine slots `Cmd`+digit reaches. Every `Save State` entry
-is usable; a `Load State` entry is greyed while its slot is empty. See "Save
-states" below.
+`Machine` starts with `Reset Machine`, which does what the `Escape` key does:
+it builds the machine again from the same ROMs, cartridge and tape, with the
+tape rewound. Below it are two submenus, `Save State` and `Load State`, each
+with `Slot 1` to `Slot 9`: the same nine slots `Cmd`+digit reaches. Every
+`Save State` entry is usable; a `Load State` entry is greyed while its slot is
+empty. See "Save states" below.
 
 No menu entry anywhere carries a keyboard accelerator, the About included:
 where an entry also has a key — as the About does — the key is bound in
@@ -165,7 +173,7 @@ and no keyboard shortcut differs between them.
 
 Nine slots. `Cmd`+`1` to `Cmd`+`9` loads one; `Cmd`+`Option`+`1` to `9` —
 `Alt` rather than `Option` off a Mac — saves to it. On macOS and Windows the
-`State` menu does the same.
+`Machine` menu does the same.
 
 A save state is **the whole machine**: the CPU to the cycle, all of RAM, both
 PIAs, the MC6846, the beam, which keys are down, where the light pen points,
