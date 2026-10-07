@@ -58,6 +58,7 @@ macro_rules! body {
             "\n",
             "No ROM is included. The Thomson ROMs are not redistributable.\n",
             "\n",
+            "Copyright © 2026 Jean-Christophe Sirot\n",
             env!("CARGO_PKG_REPOSITORY"),
             "\n",
             env!("CARGO_PKG_LICENSE"),
@@ -120,6 +121,15 @@ mod tests {
     fn the_text_says_where_the_source_and_the_licence_are() {
         assert!(TEXT.contains(REPOSITORY), "{TEXT}");
         assert!(TEXT.contains(LICENSE), "{TEXT}");
+    }
+
+    /// The program says whose it is.
+    #[test]
+    fn the_text_carries_a_copyright_line() {
+        assert!(
+            TEXT.contains("Copyright © 2026 Jean-Christophe Sirot"),
+            "{TEXT}"
+        );
     }
 
     /// No blank line at either end: one is a gap at the top of the dialog and
