@@ -69,6 +69,7 @@ pub mod mc6846;
 pub mod pia;
 pub mod regions;
 pub mod snapshot;
+pub mod sound;
 pub mod video;
 
 pub use cartridge::{Cartridge, CartridgeError};
