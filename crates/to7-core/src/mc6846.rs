@@ -72,14 +72,30 @@
 //! either, and neither is `CP1` latching — the same three MAME's own header
 //! lists as missing.
 //!
-//! # `CP1` and `CP2` are not wired on a TO7/70
+//! # `CP2` is the buzzer, and `CP1` is not wired
+//!
+//! The chip has two control lines beside its port, meant for a handshake with
+//! a peripheral. Thomson used neither for that. `CP1` is left unconnected, and
+//! `CP2` drives the buzzer: `to7_base` wires the chip's `cp2` output to a
+//! one-bit DAC.
+//!
+//! `CP2` is an output while `PCR` bit 5 is set. With bit 4 set as well it is a
+//! *direct* output and drives the level of bit 3 — MAME's `m_cp2_cpu =
+//! (data >> 3) & 1` — which is all a program does to make a sound: it writes
+//! `PCR` with bit 3 set, then clear, at the pitch it wants. With bit 4 clear
+//! it would be one of the handshake modes, which MAME logs as not implemented
+//! and which leave the pin where it was here too. [`Mc6846::cp2`] is the
+//! level. **The port's reset bit does not hold it**: MAME moves `CP2` after
+//! the reset block rather than inside it, so unlike `PDR` and `DDR` it obeys
+//! a `PCR` written with bit 7 set. The monitor's boot write, `PCR = $38`,
+//! leaves it high.
 //!
 //! The composite interrupt flag is the OR of three sources: the timer, `CP1`
-//! and `CP2`. `to770`'s machine configuration registers no `CP1` input and
-//! uses `CP2` as an output to the buzzer, so `CSR` bits 1 and 2 can never be
-//! set on this machine and only the timer's term can fire. [`Mc6846::irq`]
-//! carries all three anyway: the term that cannot fire here is what the next
-//! machine needs, and it is checkable against `update_irq` as written.
+//! and `CP2`. With no `CP1` input and `CP2` an output, `CSR` bits 1 and 2 can
+//! never be set on this machine and only the timer's term can fire.
+//! [`Mc6846::irq`] carries all three anyway: the term that cannot fire here is
+//! what the next machine needs, and it is checkable against `update_irq` as
+//! written.
 
 /// The register file.
 ///
@@ -103,6 +119,9 @@ pub struct Mc6846 {
     pdr: u8,
     /// Timer control register. `1` out of reset: the timer held in preset.
     tcr: u8,
+    /// The level `CP2` drives while `PCR` makes it a direct output.
+    /// On a TO7/70 that pin is the buzzer.
+    cp2: bool,
     /// The reload value, written high byte then low byte.
     latch: u16,
     /// What the counter reads while the timer is stopped, and what a launch
@@ -165,6 +184,9 @@ const PCR_CP1_IRQ_ENABLE: u8 = 0x01;
 const PCR_CP2_IRQ_ENABLE: u8 = 0x08;
 /// `PCR` bit 5: `CP2` is an output, and cannot raise an interrupt.
 const PCR_CP2_OUTPUT: u8 = 0x20;
+/// `PCR` bit 4, with `CP2` an output: direct mode, the pin follows bit 3.
+/// Clear, it would be the handshake modes, not implemented here (not used in the TO7/70).
+const PCR_CP2_DIRECT: u8 = 0x10;
 
 /// `CSR` bit 0: the timer has expired since it was last acknowledged.
 const CSR_TIMER: u8 = 0x01;
@@ -215,6 +237,7 @@ impl Mc6846 {
             ddr: 0,
             pdr: 0,
             tcr: TCR_AT_RESET,
+            cp2: false,
             latch: COUNTER_AT_RESET,
             preset: COUNTER_AT_RESET,
             time_msb: 0,
@@ -250,6 +273,12 @@ impl Mc6846 {
         } else {
             false
         }
+    }
+
+    /// The level on the `CP2` pin: the buzzer.
+    #[must_use]
+    pub const fn cp2(&self) -> bool {
+        self.cp2
     }
 
     /// Whether the chip is asserting its interrupt output.
@@ -469,6 +498,11 @@ impl Mc6846 {
                     self.pdr = 0;
                     self.ddr = 0;
                     self.csr &= !(CSR_CP1 | CSR_CP2);
+                }
+                // `CP2` as a direct output follows bit 3. The port's reset bit does not
+                // hold it, so a `PCR` that resets the port can still move the buzzer.
+                if value & PCR_CP2_OUTPUT != 0 && value & PCR_CP2_DIRECT != 0 {
+                    self.cp2 = value & PCR_CP2_IRQ_ENABLE != 0;
                 }
             }
             reg::DDR => {
@@ -868,5 +902,84 @@ mod tests {
         assert_eq!(chip.counter(), 100, "back to the latch");
         chip.tick(10_000);
         assert_eq!(chip.counter(), 100, "and stopped for good");
+    }
+
+    /// The monitor's own boot write, `PCR = $38`, makes `CP2` a direct output
+    /// and drives it high: the buzzer rests high on a running machine.
+    #[test]
+    fn the_monitors_pcr_drives_cp2_high() {
+        let mut chip = Mc6846::new();
+        assert!(
+            !chip.cp2(),
+            "low out of reset, as MAME's `device_reset` has it"
+        );
+
+        chip.write(reg::PCR, 0x38);
+
+        assert!(chip.cp2());
+    }
+
+    /// With bits 5 and 4 set, bit 3 is the level and nothing else is: `$30`
+    /// differs from `$38` in that bit alone.
+    #[test]
+    fn a_direct_output_follows_bit_three() {
+        let mut chip = Mc6846::new();
+
+        chip.write(reg::PCR, 0x38);
+        assert!(chip.cp2());
+        chip.write(reg::PCR, 0x30);
+        assert!(!chip.cp2());
+    }
+
+    /// Bit 4 clear is a handshake mode and bit 5 clear makes `CP2` an input.
+    /// Neither drives the pin, so it stays where the last direct write left
+    /// it — checked from both levels, since a write that forced either one
+    /// would pass from the other.
+    #[test]
+    fn the_handshake_and_input_modes_leave_cp2_where_it_was() {
+        for (setup, level) in [(0x38, true), (0x30, false)] {
+            let mut chip = Mc6846::new();
+            chip.write(reg::PCR, setup);
+
+            for value in [0x20, 0x28, 0x18, 0x08] {
+                chip.write(reg::PCR, value);
+                assert_eq!(chip.cp2(), level, "PCR = ${value:02X} from {level}");
+            }
+        }
+    }
+
+    /// The port refuses writes while `PCR` bit 7 holds it in reset, and `CP2`
+    /// does not: MAME tests `CP2` after the reset block rather than inside it.
+    #[test]
+    fn the_port_reset_does_not_hold_cp2() {
+        let mut chip = Mc6846::new();
+
+        chip.write(reg::PCR, 0xB8);
+
+        assert!(chip.cp2());
+    }
+
+    /// Every `PCR` value, from either level. The expectation is the rule as
+    /// the datasheet states it, by bit number — bits 5 and 4 both set make
+    /// `CP2` a direct output at the level of bit 3, and anything else leaves
+    /// it alone — rather than the masks `write` uses.
+    #[test]
+    fn cp2_follows_bit_three_exactly_when_bits_five_and_four_are_set() {
+        for start in [false, true] {
+            for value in 0..=255u8 {
+                let mut chip = Mc6846::new();
+                chip.write(reg::PCR, if start { 0x38 } else { 0x30 });
+
+                chip.write(reg::PCR, value);
+
+                let direct_output = (value >> 4) & 0b11 == 0b11;
+                let expected = if direct_output {
+                    (value >> 3) & 1 == 1
+                } else {
+                    start
+                };
+                assert_eq!(chip.cp2(), expected, "PCR = ${value:02X} from {start}");
+            }
+        }
     }
 }

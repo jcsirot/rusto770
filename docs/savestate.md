@@ -64,7 +64,7 @@ All multi-byte header fields are **little-endian**. The extension is `.sav`.
 | offset | size | field | value |
 |---|---|---|---|
 | 0 | 8 | magic | `TO770SAV` — `54 4F 37 37 30 53 41 56` |
-| 8 | 2 | version | `2` — `02 00` |
+| 8 | 2 | version | `3` — `03 00` |
 | 10 | 8 | payload length | bytes after the header |
 | 18 | 8 | checksum | 64-bit FNV-1a of the payload |
 | 26 | *length* | payload | see [Payload](#payload) |
@@ -72,22 +72,22 @@ All multi-byte header fields are **little-endian**. The extension is `.sav`.
 The file ends exactly where the payload does.
 
 The first 48 bytes of a real one — BASIC 1.0 in the slot, saved part-way
-through `LOAD"ESSAI"`, 132 394 bytes in all:
+through `LOAD"ESSAI"`, 132 397 bytes in all:
 
 ```
-00000000  54 4f 37 37 30 53 41 56  02 00 99 00 02 00 00 00  |TO770SAV........|
-00000010  00 00 20 c6 9e b1 0b ab  47 59 01 09 45 53 53 41  |.. .....GY..ESSA|
-00000020  49 2e 42 41 53 a5 c6 ed  f1 bc 90 83 9d b9 01 a5  |I.BAS...........|
+00000000  54 4f 37 37 30 53 41 56  03 00 13 05 02 00 00 00  |TO770SAV........|
+00000010  00 00 9b 19 31 a9 01 03  87 0c 01 09 45 53 53 41  |....1.......ESSA|
+00000020  49 2e 42 41 53 f1 e1 a6  a9 82 96 c8 bc ce 01 f1  |I.BAS...........|
 ```
 
 | bytes | what |
 |---|---|
 | `54 4f … 56` | the magic |
-| `02 00` | version 2 |
-| `99 00 02 00 00 00 00 00` | the payload is `0x20099` = 131 225 bytes, which is the file less its 26-byte header |
-| `20 c6 … 47 59` | the payload's checksum |
+| `03 00` | version 3 |
+| `13 05 02 00 00 00 00 00` | the payload is `0x20513` = 132 371 bytes, which is the file less its 26-byte header |
+| `9b 19 … 87 0c` | the payload's checksum |
 | `01 09 45 … 53` | the tape label: present, 9 bytes, `ESSAI.BAS` |
-| `a5 c6 … b9 01` | the snapshot begins: the monitor ROM's fingerprint, a `u64` taking ten varint bytes |
+| `f1 e1 … ce 01` | the snapshot begins: the monitor ROM's fingerprint, a `u64` taking ten varint bytes |
 
 **The checksum** is FNV-1a over the payload bytes: offset basis
 `0xCBF29CE484222325`, prime `0x100000001B3`, each byte XORed in and then
@@ -104,8 +104,8 @@ refusal it earns. Nothing a file contains can make the reader panic.
 |---|---|---|
 | the file is empty, or does not start with the magic | `NotASaveState` | some other file — a `.k7`, a PNG, another program's `.sav` |
 | it ends inside the magic or the version | `Truncated` | |
-| the version is above `2` | `FutureVersion` | written by a newer rusto770; nothing after the version is read, so a future layout is recognised as one |
-| the version is not `2` | `UnknownVersion` | a format this version never had or no longer reads |
+| the version is above `3` | `FutureVersion` | written by a newer rusto770; nothing after the version is read, so a future layout is recognised as one |
+| the version is not `3` | `UnknownVersion` | a format this version never had or no longer reads |
 | it ends inside the header, or the payload is shorter than its length | `Truncated` | |
 | the payload is longer than its length | `TrailingBytes` | |
 | the checksum does not match | `Corrupted` | damaged after it was written |
@@ -198,6 +198,7 @@ filler are the same cartridge to the CPU.
 | ddr | `u8` |
 | pdr | `u8` |
 | tcr | `u8` |
+| cp2 | `bool` — the level `CP2` drives, the buzzer |
 | latch | `u16` |
 | preset | `u16` |
 | time_msb | `u8` — a counter write's high byte, waiting for the low one |
