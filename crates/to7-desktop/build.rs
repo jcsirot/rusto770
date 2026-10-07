@@ -46,11 +46,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         "LegalCopyright",
         "© 2026 Jean-Christophe Sirot — Apache-2.0",
     );
+    // What to install depends on which of Rust's two Windows toolchains the
+    // target is, because `winresource` calls a different compiler for each.
+    // The release is `gnu`, cross-compiled in the `Dockerfile`; `msvc` is what
+    // `cargo build` picks by default on a Windows machine.
+    let needs = match env::var("CARGO_CFG_TARGET_ENV")?.as_str() {
+        "msvc" => {
+            "`rc.exe` from the Windows SDK — `llvm-rc` when cross-compiling — or \
+             its path in `RC_PATH`"
+        }
+        _ => {
+            "mingw's `windres` and `ar` — `x86_64-w64-mingw32-windres` when \
+             cross-compiling — or the path to them in `WINDRES` and `AR`"
+        }
+    };
     resource.compile().map_err(|error| {
         format!(
             "could not compile the Windows resources ({error}). A release build for \
-             Windows needs mingw's `windres` and `ar` — `x86_64-w64-mingw32-windres` \
-             when cross-compiling — or the path to them in `WINDRES` and `AR`"
+             Windows needs {needs}"
         )
     })?;
     Ok(())
