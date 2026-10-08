@@ -12,6 +12,8 @@ pub struct Speaker {
     filter: DcBlocker,
     /// What the card plays at: the rate the machine must be asked for.
     rate: u32,
+    /// Indicates if the speaker is muted.
+    muted: bool,
 }
 
 impl std::fmt::Debug for Speaker {
@@ -68,6 +70,7 @@ impl Speaker {
             buffer,
             filter: DcBlocker::new(rate),
             rate,
+            muted: false,
         })
     }
 
@@ -77,9 +80,22 @@ impl Speaker {
     }
 
     pub fn play(&mut self, samples: impl IntoIterator<Item = f32>) {
-        let filtered = samples.into_iter().map(|input| self.filter.filter(input));
+        let muted = self.muted;
+        let filtered = samples.into_iter().map(|input| {
+            let output = self.filter.filter(input);
+            if muted { 0.0 } else { output }
+        });
         if let Ok(mut buffer) = self.buffer.lock() {
             buffer.push(filtered);
         }
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+    }
+
+    #[must_use]
+    pub const fn muted(&self) -> bool {
+        self.muted
     }
 }

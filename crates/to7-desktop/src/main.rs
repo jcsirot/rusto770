@@ -81,6 +81,10 @@ struct Options {
     /// whatever this is.
     #[arg(long, default_value_t = DEFAULT_SCALE, value_parser = clap::value_parser!(u32).range(1..=16))]
     scale: u32,
+
+    /// Starts with the sound off. `Cmd`+`U` turns it back on.
+    #[arg(long)]
+    mute: bool,
 }
 
 /// How big the window starts.
@@ -120,6 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Deck::new(cassette.as_ref()),
         save_dir,
         options.scale,
+        options.mute,
     ))?;
     Ok(())
 }
@@ -196,6 +201,8 @@ enum Command {
     /// On `Escape`, because that is where the TO7/70's own RESET button is:
     /// large, and at the top left. See [`keymap::RESERVED`].
     Reset,
+    /// Mute the audio output.
+    Mute,
     /// Borderless fullscreen, on and off.
     Fullscreen,
     /// Write the frame as the same PNG the tools produce.
@@ -277,6 +284,9 @@ const SAVE_MODIFIER: ModifiersState = ModifiersState::ALT;
 /// moment a modifier is down, and the digit row gives `&é"'` without shift.
 const fn shortcut(code: KeyCode, modifiers: ModifiersState) -> Option<Command> {
     match code {
+        // `U` for mUte: `S` is the screenshot, and `M` is where macOS
+        // minimises a window before an application ever sees it.
+        KeyCode::KeyU => Some(Command::Mute),
         KeyCode::KeyF => Some(Command::Fullscreen),
         KeyCode::KeyS => Some(Command::Screenshot),
         // Where a Mac keeps Select All, which this window has nothing to do
@@ -413,6 +423,8 @@ mod menu {
         About,
         /// Build the machine again, as `Escape` does.
         Reset,
+        /// Turn the sound off, or back on, as `Cmd`+`U` does.
+        Sound,
         /// Leave, as closing the window does. Only Windows has an entry for
         /// it; the Mac's `Quit` is the host's own.
         #[cfg(target_os = "windows")]
@@ -438,6 +450,9 @@ mod menu {
         record: CheckMenuItem,
         rewind: MenuItem,
         reset: MenuItem,
+        /// `Machine` → `Sound`: ticked while the sound plays, greyed when
+        /// there is no sound card to play it on.
+        sound: CheckMenuItem,
         /// `File` → `Exit`, which only Windows has: a Mac's application menu
         /// carries a predefined Quit of its own.
         #[cfg(target_os = "windows")]
@@ -452,6 +467,9 @@ mod menu {
         shown: Option<Items>,
         /// The same, for the `Load State` entries.
         shown_slots: Option<[bool; SLOTS]>,
+        /// The same, for `Sound`: whether it is ticked, and whether it can be
+        /// used at all.
+        shown_sound: Option<(bool, bool)>,
     }
 
     impl std::fmt::Debug for Bar {
@@ -477,6 +495,9 @@ mod menu {
             // `Emulator::show_about`.
             let about = MenuItem::new(format!("About {}", to7_desktop::about::NAME), true, None);
             let reset = MenuItem::new("Reset Machine", true, None);
+            // Ticked and usable to begin with; `refresh_sound` puts the truth
+            // over both from the first frame on.
+            let sound = CheckMenuItem::new("Sound", true, true, None);
             let insert = MenuItem::new("Insert Cassette…", true, None);
             let blank = MenuItem::new("New Blank Tape", true, None);
             let eject = MenuItem::new("Eject Cassette", false, None);
@@ -530,6 +551,8 @@ mod menu {
             machine
                 .append_items(&[
                     &reset,
+                    &PredefinedMenuItem::separator(),
+                    &sound,
                     &PredefinedMenuItem::separator(),
                     &save_menu,
                     &load_menu,
@@ -588,12 +611,14 @@ mod menu {
                 record,
                 rewind,
                 reset,
+                sound,
                 #[cfg(target_os = "windows")]
                 quit,
                 save,
                 load,
                 shown: None,
                 shown_slots: None,
+                shown_sound: None,
             })
         }
 
@@ -662,6 +687,22 @@ mod menu {
             self.shown_slots = Some(occupied);
         }
 
+        /// Ticks `Sound` while the sound plays, and greys it when there is no
+        /// sound card.
+        ///
+        /// The tick is put back from the speaker every time, as `refresh`
+        /// does for `Record`: a click toggles the box by itself before the
+        /// emulator has done anything, and `Cmd`+`U` changes the sound without
+        /// going through the menu at all.
+        pub fn refresh_sound(&mut self, playing: bool, available: bool) {
+            if self.shown_sound == Some((playing, available)) {
+                return;
+            }
+            self.sound.set_checked(playing);
+            self.sound.set_enabled(available);
+            self.shown_sound = Some((playing, available));
+        }
+
         /// What was clicked since the last look, if anything.
         ///
         /// `muda` delivers on a channel of its own rather than through
@@ -703,6 +744,9 @@ mod menu {
             }
             if id == self.reset.id() {
                 return Some(Action::Reset);
+            }
+            if id == self.sound.id() {
+                return Some(Action::Sound);
             }
             for slot in Slot::all() {
                 if id == self.save[states::index(slot)].id() {
@@ -850,6 +894,7 @@ impl Emulator {
         deck: Deck,
         save_dir: Option<PathBuf>,
         scale: u32,
+        mute: bool,
     ) -> Self {
         let system = System::new(build(&roms, cartridge.as_ref(), &deck));
         let shelf = Shelf::new(
@@ -870,7 +915,10 @@ impl Emulator {
         let occupied = shelf.occupied();
 
         let speaker = match speaker::Speaker::open() {
-            Ok(speaker) => Some(speaker),
+            Ok(mut speaker) => {
+                speaker.set_muted(mute);
+                Some(speaker)
+            }
             Err(e) => {
                 eprintln!("no sound: {e}");
                 None
@@ -1145,6 +1193,7 @@ impl Emulator {
             menu::Action::Rewind => self.rewind_cassette(),
             menu::Action::About => self.show_about(),
             menu::Action::Reset => self.reset(),
+            menu::Action::Sound => self.toggle_sound(),
             #[cfg(target_os = "windows")]
             menu::Action::Quit => {
                 event_loop.exit();
@@ -1263,6 +1312,8 @@ impl Emulator {
                 self.deck.is_recording(),
             ));
             bar.refresh_slots(self.occupied);
+            let speaker = self.speaker.as_ref();
+            bar.refresh_sound(speaker.is_some_and(|s| !s.muted()), speaker.is_some());
         }
     }
 
@@ -1370,6 +1421,7 @@ impl Emulator {
     fn run(&mut self, command: Command) {
         match command {
             Command::Reset => self.reset(),
+            Command::Mute => self.toggle_sound(),
             Command::Fullscreen => self.toggle_fullscreen(),
             Command::Screenshot => self.screenshot(),
             Command::About => self.show_about(),
@@ -1380,6 +1432,13 @@ impl Emulator {
             Command::BlankTape => self.blank_tape(),
             Command::Eject => self.eject_cassette(),
             Command::SaveCassette => self.save_cassette(),
+        }
+    }
+
+    /// Turns the sound off, or back on. Nothing to do without a sound card.
+    fn toggle_sound(&mut self) {
+        if let Some(speaker) = &mut self.speaker {
+            speaker.set_muted(!speaker.muted());
         }
     }
 
@@ -1820,6 +1879,7 @@ mod tests {
             .collect();
         let mut combos: Vec<Command> = Vec::new();
         for code in [
+            KeyCode::KeyU,
             KeyCode::KeyF,
             KeyCode::KeyS,
             KeyCode::KeyA,
@@ -1839,6 +1899,7 @@ mod tests {
 
         let mut wanted = vec![
             Command::Reset,
+            Command::Mute,
             Command::Fullscreen,
             Command::Screenshot,
             Command::About,
