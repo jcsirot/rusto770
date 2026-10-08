@@ -47,8 +47,7 @@
 //!
 //! # What is deliberately missing
 //!
-//! No sound and no extension I/O. Reads of
-//! what is not built return zero and writes are dropped. That is not an
+//! No extension I/O. Reads of what is not built return zero and writes are dropped. That is not an
 //! oversight to fix quietly: the boot comparator stops at the first
 //! divergence, so an unimplemented peripheral the monitor depends on
 //! announces itself with an address, and that address is what says what to
@@ -60,9 +59,11 @@
 //! takes over through bit 0 of `$E7E4`, and its button on bit 1 of the
 //! MC6846's port. And **the cassette**: its motor on the system PIA's `CA2`
 //! and its demodulated bit on bit 7 of that same MC6846 port, which was the
-//! last hardcoded zero in this machine's MC6846 port pins. All of them arrive
-//! through [`Machine::tick`], which is the only thing on this machine that
-//! moves without the CPU asking.
+//! last hardcoded zero in this machine's MC6846 port pins. And **the
+//! speaker**: the buzzer on the MC6846's `CP2` and the DAC on the game PIA's
+//! port B, read as levels every tick — see [`crate::sound`]. All of them
+//! arrive through [`Machine::tick`], which is the only thing on this machine
+//! that moves without the CPU asking.
 //!
 //! `$E7E4-$E7E7` is now the one block in the map that takes a **write**: bit 0
 //! of the first register arms the pen. See [`crate::lightpen`].
@@ -198,8 +199,8 @@ pub struct Machine {
     /// rule as the keyboard: a frontend says where it is aimed through
     /// [`Machine::set_light_pen`], and the machine does the rest.
     light_pen: LightPen,
-    /// Joysticks and sound, neither of them connected to anything — and the
-    /// `IRQ` line.
+    /// Joysticks, connected to nothing, and the sound's 6-bit DAC on port B
+    /// — and the `IRQ` line.
     game_pia: Pia,
     /// Which video page the window at `$4000-$5FFF` shows: `0` or
     /// [`VIDEO_PAGE_LEN`].
@@ -656,6 +657,15 @@ impl Machine {
 
     /// Starts producing samples at `rate` per second, for a frontend to take
     /// with [`Machine::drain_sound`].
+    ///
+    /// The speaker starts at the level the pins are at, not at silence: a
+    /// machine that has booted rests with the buzzer high, and starting from
+    /// zero would be a step the first sample heard.
+    ///
+    /// A save state does not carry the speaker. [`System::restore`] builds a
+    /// new machine, which is silent until this is called on it again.
+    ///
+    /// [`System::restore`]: crate::System::restore
     pub fn enable_sound(&mut self, rate: u32) {
         let mut sound = Sound::new(rate);
         sound.advance(0, self.speaker_level());

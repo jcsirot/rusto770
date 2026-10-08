@@ -35,7 +35,7 @@ kind of evidence backs it.
 | Disassembler | ⬜ | — |
 | TO7/70 memory map | ✅ cartridge window, RAM banks, the two video pages | boot trace vs MAME |
 | Cartridge slot | ✅ `.m7` images, 1 to 4 banks, both bank selects | boot trace and video RAM vs MAME, with BASIC 1.0 |
-| MC6846 | ✅ the parallel port and the timer; four comparison modes unimplemented, as in MAME | no direct comparison |
+| MC6846 | ✅ the parallel port, the timer and `CP2`; four comparison modes unimplemented, as in MAME | no direct comparison |
 | System and game PIAs | ✅ MC6821, both instances, `FIRQ`/`IRQ` wired | system PIA: probes vs MAME |
 | Peripheral clock | ✅ instruction-level catch-up, one `step` on `System` | beam registers vs MAME |
 | Video | ✅ 320 x 200 frame, 19 968 cycles a frame, gate array at `$E7E4-$E7E7` | video RAM and beam vs MAME |
@@ -45,10 +45,10 @@ kind of evidence backs it.
 | Cassette tools | ✅ `wav-to-k7`, `k7-to-bas`, `bas-to-k7`, `img-to-k7` | `k7-to-bas` and `bas-to-k7` byte for byte against recorded programs; tokeniser against BASIC's own routine |
 | Save states | ✅ the whole machine | a resumed machine steps identically |
 | Desktop frontend | ✅ `to7-desktop` | — |
-| Sound | ⬜ | — |
+| Sound | ✅ the buzzer on `CP2` and the game PIA's 6-bit DAC, mixed and resampled at the host's rate | wiring transcribed from MAME, **not compared against it**; self-consistency; by ear |
 | Extension I/O | ⬜ | — |
 
-Sound and the extension I/O are absent, deliberately. Coming: sound (`cpal`).
+The extension I/O is absent, deliberately.
 
 ## Verification
 
@@ -70,6 +70,7 @@ are kept apart.
 | Light pen | no comparison with MAME exists; 256 000 aim-and-step combinations invert; the monitor's calibration writes 17 at `$60D2` | self-consistency; Thomson ROMs |
 | Cassette in | 256 of 256 samples agree with MAME away from a transition; BASIC's `LOAD` reads a synthetic tape | probe; Thomson ROMs |
 | Cassette out | a program BASIC saved loads back into a second machine, byte for byte | round trip |
+| Sound | the two sources and their mix transcribed from MAME; no sample gained or lost over ten seconds at four rates; a buzzer loop plays the pitch its cycles count out; `BEEP`, `PLAY` and the key click listened to | transcribed from MAME; self-consistency; by ear |
 
 ![the TO7/70 startup screen, rendered from video RAM matching MAME's](docs/to770-boot-screen.png)
 
@@ -103,6 +104,8 @@ The full evidence, including what was **not** compared, is in
 - Light pen through the gate array
 - Cassette: reading through the ROM's demodulation routine, writing through
   its timer-driven writer
+- Sound: the buzzer and the 6-bit DAC, mixed and averaged into samples at
+  whatever rate the host asks for
 - Save states
 
 ### Frontend (`to7-desktop`)
@@ -117,7 +120,8 @@ The full evidence, including what was **not** compared, is in
   all five on keys because Linux has no menu
 - Nine save state slots, on the keyboard and in a `Machine` menu
 - Menus on macOS and Windows only: `muda` needs a GTK window on Linux
-- No sound
+- Sound through `cpal`, off and on with `Cmd`+`U`, the `Machine` menu or
+  `--mute`
 
 ### Tools (`to7-tools`)
 
@@ -141,7 +145,8 @@ cargo run --release -p to7-desktop -- roms/to770.zip --cartridge roms/basic.m7
 ```
 
 Use `--release`: a debug build is too slow to keep a frame and the window
-stays empty long enough to look broken. Without a cartridge the machine boots
+stays empty long enough to look broken. On Linux, the sound needs ALSA's
+development files to build — `libasound2-dev` on Debian and Ubuntu. Without a cartridge the machine boots
 to the monitor. A cassette goes in with `--cassette <IMAGE>`.
 
 On macOS and Windows there is a menu bar; on Linux there is not. There, a

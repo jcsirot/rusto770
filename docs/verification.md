@@ -18,8 +18,9 @@ the evidence behind it, subsystem by subsystem.
 10. [Frontend](#frontend)
 11. [Light pen](#light-pen)
 12. [Cassette](#cassette)
-13. [Save states](#save-states)
-14. [Not implemented](#not-implemented)
+13. [Sound](#sound)
+14. [Save states](#save-states)
+15. [Not implemented](#not-implemented)
 
 ## Levels of evidence
 
@@ -34,9 +35,10 @@ accordingly:
 | Measured with a probe | a 6809 program of ours runs on both emulators and its buffer is compared | the `INIT` edges, `FIRQ`, the keyboard matrix, the cassette input pin |
 | Compared with MAME, anchored | both sides dump the same distance past the same event, not at the same absolute cycle | the screen after BASIC starts |
 | Checked by the Thomson ROMs | the machine's own code accepts or computes a value nobody here gave it | the cartridge checksum, the light pen calibration, `INPEN`, `LOAD` |
-| Transcribed from MAME | taken from MAME's source and cited, not compared | every key but the four measured, the light pen mechanism |
-| Self-consistency | the implementation agrees with itself, over the whole input space | the light pen geometry |
+| Transcribed from MAME | taken from MAME's source and cited, not compared | every key but the four measured, the light pen mechanism, the sound's wiring |
+| Self-consistency | the implementation agrees with itself, over the whole input space | the light pen geometry, the sound's resampling |
 | Round trip | what the machine writes is read back and compared | `SAVE` to tape (a second machine loads it), save states (a resumed machine steps identically) |
+| By ear | the frontend played it and it sounded right; nothing was measured | the sound |
 
 ## CPU
 
@@ -440,6 +442,50 @@ out as their recordings, byte for byte. The tokeniser is checked against
 BASIC's own routine, called on the emulated machine: every keyword, fifty edge
 cases and three hundred random lines give the same bytes.
 
+## Sound
+
+Two sources, mixed equally into one speaker: the buzzer, on the MC6846's
+`CP2`, and a 6-bit DAC on the game PIA's port B. The machine reads both pins
+at every instruction boundary and averages the mix into samples at whatever
+rate the frontend asks for; the frontend filters out the standing level, as
+the coupling capacitor on the board does, and plays them through `cpal`.
+
+**The wiring is transcribed from MAME, not compared against it.**
+`thomson.cpp` routes the MC6846's `cp2` to a one-bit DAC and the game PIA's
+port B to a 6-bit R-2R DAC, both at a volume of 0.5; `mc6846.cpp` drives `CP2`
+at the level of `PCR` bit 3 when bits 5 and 4 are both set, after its port
+reset block rather than inside it; `to7_game_portb_out` keeps the low six bits.
+The TO7/70 has no mute: MAME's comes from the TO8's MC6846. Each of these is
+tested over its whole input space — every `PCR` value from either level, every
+DAC byte with the buzzer up and down — against the rule written by bit number
+rather than against the masks the code uses.
+
+**The resampling is checked by self-consistency.** Each sample is the level
+averaged over its window, counted in a unit where a cycle and a sample are
+both whole, and the tests hold it to that: ten seconds of irregular
+instructions at 22.05, 44.1, 48 and 96 kHz give exactly as many samples as the
+duration times the rate; the same program handed over an instruction at a time
+or a cycle at a time gives the same samples to the bit; an edge inside a window
+weighs by the time on each side of it. End to end, programs in assembly drive
+the real chips: a buzzer loop of 497 cycles a half-period plays 1 006 Hz to
+within 0.1 Hz, the DAC at full scale is exactly half the mix, and a port B left
+as inputs drives nothing.
+
+**And it was listened to.** The key click, `BEEP` and `PLAY"DOREMIFASO"` in
+BASIC 1.0 sound right. That is the whole of the evidence that the result is
+what a TO7/70 sounds like.
+
+What was deliberately not done is a comparison with MAME at the cycle. The
+instants of the writes are already compared — they are the CPU's, and the boot
+trace and the corpus cover them — and what turns a write into a level is the
+three-line transcription above. Past that the two resamplers are different
+code, and comparing them would prove nothing about the machine. A comparison
+would also diverge by design: MAME dates a write to the cycle it happens on,
+and this machine to the end of the instruction that made it, a few
+microseconds later by the same rule every time — see `to7-core/src/clock.rs`.
+A sound that is heard to be wrong is what would make the comparison worth
+building.
+
 ## Save states
 
 A save state is the whole machine — CPU, RAM, every chip, held keys, the light
@@ -450,6 +496,6 @@ never interrupted. The format is [savestate.md](savestate.md).
 
 ## Not implemented
 
-Still absent, and deliberately: sound and the extension I/O. There is no
+Still absent, and deliberately: the extension I/O. There is no
 disassembler yet. The MC6846 has four comparison modes unimplemented,
 as in MAME.

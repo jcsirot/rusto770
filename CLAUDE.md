@@ -15,7 +15,7 @@ The user converses in French. That does not change what goes in the files.
 ## Commands
 
 ```sh
-cargo test --all                              # 907 tests today, all must pass
+cargo test --all                              # 934 tests today, all must pass
 cargo clippy --all-targets --all-features     # must be warning-free
 cargo fmt --all                               # must be clean
 cargo check -p m6809 --no-default-features    # no_std must keep building
@@ -133,15 +133,26 @@ that into an image file is the tools' job: the core crate takes no image
 dependency, and it will be linked into a frontend that has its own opinion
 about pixels.
 
+**`to7-core` renders sound to samples and stops there.** The machine reads
+the buzzer on the MC6846's `CP2` and the DAC on the game PIA's port B as
+levels every tick, mixes them, and averages the mix into `f32` samples at the
+rate `Machine::enable_sound` was given — the frontend's opinion, as the pixels
+are. No audio dependency, no device, no buffer for a sound card: those are
+`to7-desktop`'s. **The speaker is off until a frontend turns it on**, because
+the tools and comparators never drain it and would fill memory with samples
+nobody takes; and a save state does not carry it, so a frontend turns it on
+again after `System::restore`. `docs/architecture.md` has the design.
+
 **Indexed decoding stays pure.** `indexed::decode` takes a postbyte plus two
 operand bytes and returns an `Indexed` — an `IndexMode` and the indirection
 flag. It touches neither CPU nor bus. `Cpu::eval_indexed` is where side
 effects live. Execution and the disassembler — not written yet, and coming —
 must consume the same decoder so they cannot diverge.
 
-**Everything counts its cycles**, even where nothing consumes them yet. TO7
-sound comes from a 1-bit DAC toggled by the CPU: without cycle timestamps on
-writes, the waveform cannot be reconstructed.
+**Everything counts its cycles**, even where nothing consumes them yet. The
+sound is what this was for, and it bore it out: the buzzer is a 1-bit DAC
+toggled by the CPU, and its waveform is nothing but the cycles between the
+writes.
 
 **No dependencies without asking.** `m6809` has zero by default, and that is a
 feature.
@@ -219,10 +230,17 @@ needed the comparator would drag MAME's oracle into a user's build, and the
 comparator has no business with a tape's file name.
 
 `to7-desktop` is the frontend, so its dependencies are the window system's:
-`winit`, `pixels`, `clap`, and `dirs` — which asks the platform where user
+`winit`, `pixels`, `clap`, `dirs` — which asks the platform where user
 data goes, so save states land in `$XDG_DATA_HOME`, `Application Support` or
 `AppData` rather than wherever the program was started; see `src/states.rs` —
-plus `to7-core` and `to7-files`. Two of them are
+and `cpal` for the sound card, plus `to7-core` and `to7-files`. `cpal` is
+CoreAudio on macOS and WASAPI on Windows, and on Linux it is ALSA, which
+`alsa-sys` **links** rather than opens at run time the way `winit` opens the
+display stack: CI and the Docker image install `libasound2-dev` for it, and
+the Linux binaries need `libasound.so.2`. It is taken in the binary only —
+`src/speaker.rs` — so the library and its tests stay free of a device; the
+buffer in front of the card is the library's, `src/audio.rs`, and tested.
+Version 0.18 builds on the pinned 1.85. Two of them are
 **gated to macOS and Windows** — `muda` for the menu bar and `rfd` for the file
 dialog — because `muda`'s Linux backend attaches a menu to a GTK window and a
 `winit` window is not one. Gating them rather than carrying them keeps `gtk3`

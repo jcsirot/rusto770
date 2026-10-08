@@ -8,10 +8,11 @@ each part was checked is in [verification.md](verification.md).
 
 1. [Layout](#layout)
 2. [The machine and its clock](#the-machine-and-its-clock)
-3. [The frontend](#the-frontend)
-4. [Decisions in the CPU](#decisions-in-the-cpu)
-5. [The assembler](#the-assembler)
-6. [Undocumented behaviour](#undocumented-behaviour)
+3. [Sound](#sound)
+4. [The frontend](#the-frontend)
+5. [Decisions in the CPU](#decisions-in-the-cpu)
+6. [The assembler](#the-assembler)
+7. [Undocumented behaviour](#undocumented-behaviour)
 
 ## Layout
 
@@ -28,8 +29,6 @@ corpus/          the harvested cases, one file per mnemonic
 scripts/         the macOS half of a release build, run where the SDK is
 ```
 
-Coming: sound (`cpal`).
-
 The `m6809` crate is `no_std` by design: the `std` feature only serves the test
 utilities. That keeps the door open to WebAssembly.
 
@@ -44,6 +43,38 @@ without the other.
 
 `to7-core` turns the two video pages into a 320 x 200 frame of palette indices,
 computed on demand; `to7-dev-tools` renders it to a PNG.
+
+## Sound
+
+**`to7-core` renders sound to samples at the rate it is asked for, and stops
+there** — the counterpart of the frame of palette indices. The machine reads
+its two sources at every instruction boundary, as it reads the cassette's
+lines: the buzzer on the MC6846's `CP2` and the 6-bit DAC on the game PIA's
+port B, mixed equally. Nothing hooks the writes; each pin says where it *is*,
+every tick. A change is therefore heard from the end of the instruction that
+made it, a few microseconds late by the same rule for every change.
+
+Each sample is that level averaged over its window — a box filter — and time
+is counted in a unit where both a cycle and a sample are whole, the cassette's
+trick, so that however the cycles are handed over nothing drifts. The rate is
+a parameter: the frontend's opinion, as the pixels are.
+
+**A machine makes no sound until it is asked to.** `Machine::enable_sound`
+starts the speaker, and nothing else does: the tools and the comparators run
+for millions of cycles and never take a sample, and a speaker that was always
+on would fill memory with them. A save state does not carry the speaker; a
+restored machine is a new one, and the frontend asks again.
+
+**The frontend paces on the host's clock, and a buffer meets the sound card's.**
+The two clocks differ by tens of parts per million. The buffer builds a margin
+of three frames before it plays, holds its last sample when it runs dry, and
+cuts back to that margin past six frames, so that the drift costs one cut every
+few tens of minutes rather than one per frame. Frames that `pace` drops are
+frames the machine never ran: they leave a short silence and nothing else, so
+dropping them rather than catching up still holds with sound. A one-pole
+high-pass filter at 20 Hz stands in for the board's coupling capacitor and
+keeps the buzzer's resting level off the speaker. See
+`to7-desktop/src/audio.rs`.
 
 ## The frontend
 
@@ -90,9 +121,9 @@ ever, and only a bus that drops a line *because it was read* can show it.
 
 **Everything counts its cycles from the start.** `System::step` already
 spends them, advancing the peripherals by what each instruction cost, and the
-frontend paces frames by them. Sound will need them too: TO7 sound comes out of
-a 1-bit DAC toggled by hand by the CPU, and without cycle timestamps on the
-writes, no correct waveform reconstruction is possible.
+frontend paces frames by them. The sound needed them too, as was always the
+plan: the buzzer is a 1-bit DAC toggled by hand by the CPU, and its waveform is
+nothing but the cycles between its writes.
 
 **Branch conditions are tested against what a comparison means**, not against a
 second copy of the flag formula. Every signed branch is run over all 65536

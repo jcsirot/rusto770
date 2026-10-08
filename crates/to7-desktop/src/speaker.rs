@@ -1,9 +1,23 @@
+//! The sound card: the host's default output device, through `cpal`.
+//!
+//! Part of the binary rather than the library, like the window and the menu: it
+//! needs a device, so nothing here can be tested on a build machine. What can
+//! be — the buffer between the machine and the card, and the filter in front
+//! of it — is `to7_desktop::audio`, and this only plumbs it to the card.
+//!
+//! Two threads meet here. The event loop calls [`Speaker::play`] once a frame;
+//! `cpal` calls [`fill`]'s closure on a thread of its own whenever the card
+//! wants more. They share one `Buffer`, behind a mutex, and each holds it for
+//! as little as it can: the event loop for one push a frame, the card's thread
+//! for one pull a request.
+
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use to7_desktop::audio::{Buffer, DcBlocker};
 
+/// The sound card, playing whatever the machine hands it.
 pub struct Speaker {
     /// Kept alive, and that is all: dropping the stream stops the sound.
     _stream: cpal::Stream,
@@ -13,7 +27,8 @@ pub struct Speaker {
     filter: DcBlocker,
     /// What the card plays at: the rate the machine must be asked for.
     rate: u32,
-    /// Indicates if the speaker is muted.
+    /// Whether the sound is off. The filter keeps running while it is, and
+    /// only its output is replaced by silence — see [`Speaker::play`].
     muted: bool,
 }
 
@@ -28,6 +43,17 @@ impl std::fmt::Debug for Speaker {
 }
 
 impl Speaker {
+    /// Opens the host's default output device, at its own rate and in its own
+    /// sample format, and starts it playing — silence, until the buffer has a
+    /// margin to play from.
+    ///
+    /// # Errors
+    ///
+    /// No output device, a device that will not say how it plays, a sample
+    /// format [`fill`] does not write, or a stream that does not start within
+    /// two seconds. The emulator then runs silent: two seconds is long enough
+    /// for a healthy device by far, and short enough that a stuck one does not
+    /// hold up the window.
     pub fn open() -> Result<Self, Box<dyn std::error::Error>> {
         let device = cpal::default_host()
             .default_output_device()
@@ -85,11 +111,25 @@ impl Speaker {
         })
     }
 
+    /// The device's rate, in samples per second: what the machine has to be
+    /// asked for with `Machine::enable_sound`.
     #[must_use]
     pub const fn rate(&self) -> u32 {
         self.rate
     }
 
+    /// Hands a frame's samples to the card: filtered, silenced if the sound is
+    /// off, and pushed into the buffer under one lock.
+    ///
+    /// **The filter runs whether or not the sound is off.** Skipped, it would
+    /// remember the level from before the mute, and the first sample after it
+    /// would be a step from there — a click. And silence is pushed rather than
+    /// nothing, so that the buffer stays primed and turning the sound back on
+    /// waits for no margin.
+    ///
+    /// The samples are filtered lazily, as the push takes them, so no
+    /// intermediate `Vec` is built. If the lock cannot be taken nothing is
+    /// pushed, and the card runs dry, which it knows how to do.
     pub fn play(&mut self, samples: impl IntoIterator<Item = f32>) {
         let muted = self.muted;
         let filtered = samples.into_iter().map(|input| {
@@ -101,10 +141,13 @@ impl Speaker {
         }
     }
 
+    /// Turns the sound off, or back on. It takes effect after the buffer's
+    /// margin, some 60 ms, like everything else that is played.
     pub fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
     }
 
+    /// Whether the sound is off.
     #[must_use]
     pub const fn muted(&self) -> bool {
         self.muted

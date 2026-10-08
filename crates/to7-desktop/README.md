@@ -1,7 +1,7 @@
 # to7-desktop
 
-A TO7/70 in a window. A keyboard, a screen, the mouse as the light pen, and the
-machine running at its own speed — no sound and no joysticks.
+A TO7/70 in a window. A keyboard, a screen, the mouse as the light pen, the
+speaker, and the machine running at its own speed — no joysticks.
 
 ## Running it
 
@@ -56,6 +56,7 @@ first one on a tape of three would be a guess dressed up as a fact.
 | `--cassette <IMAGE>` | a `.k7` image for the tape reader |
 | `--save-dir <DIR>` | where save states are kept, instead of the user's data directory — see "Save states" |
 | `--scale <N>` | the starting scale factor, 1 to 16, default 4 |
+| `--mute` | start with the sound off; `Cmd`+`U` turns it back on |
 
 ## The menus
 
@@ -144,7 +145,9 @@ on the deck, and a reset of the computer does not pop it.
 
 `Machine` starts with `Reset Machine`, which does what the `Escape` key does:
 it builds the machine again from the same ROMs, cartridge and tape, with the
-tape rewound. Below it are two submenus, `Save State` and `Load State`, each
+tape rewound. Under it, `Sound` turns the sound off and on as `Cmd`+`U` does:
+ticked while it plays, and greyed when there is no sound card to play it on.
+Below those are two submenus, `Save State` and `Load State`, each
 with `Slot 1` to `Slot 9`: the same nine slots `Cmd`+digit reaches. Every
 `Save State` entry is usable; a `Load State` entry is greyed while its slot is
 empty. See "Save states" below.
@@ -294,6 +297,7 @@ The frontend keeps one key for itself and puts everything else behind the
 |---|---|
 | `Escape` | reset — builds the machine again from the same ROMs, cartridge and tape, with the tape rewound |
 | `Cmd`+`F` | borderless fullscreen, on and off |
+| `Cmd`+`U` | the sound off, or back on — m**u**te, because `M` is behind the same wall as `W` |
 | `Cmd`+`S` | screenshot, written as `to7-<seconds>.png` in the working directory |
 | `Cmd`+`A` | the About box — on Linux, the same text on the terminal |
 | `Cmd`+`1` … `9` | load that save state slot |
@@ -400,6 +404,22 @@ screen makes them about 1.2 times taller than wide. Correcting it means
 independent horizontal and vertical factors; it is a nicety rather than a need
 and is not done.
 
+## Sound
+
+The machine's two sources — the buzzer and the 6-bit DAC — come out of the
+host's default output device, through `cpal`, at whatever rate that device
+runs. If there is no device, or it refuses, the reason is printed and the
+emulator runs silent: a missing sound card costs the sound and nothing else.
+
+On Linux that is ALSA, and building needs its development files —
+`libasound2-dev` on Debian and Ubuntu — while running needs `libasound.so.2`,
+which every desktop distribution has.
+
+The sound runs about 60 ms behind the picture: that is the margin the buffer
+between the machine and the sound card builds up before it plays, and what
+lets it ride out a late frame without a gap. See `src/audio.rs` for the buffer
+and for the filter that stands in for the board's coupling capacitor.
+
 ## The loop, and the one decision in it
 
 The machine runs at 1 MHz and a frame is 19 968 cycles — 50.08 Hz, which
@@ -408,14 +428,15 @@ run a frame's worth of cycles, present, and wait until that frame's deadline.
 Every deadline is measured from one origin, so nothing drifts.
 
 **When the host falls behind, the missed frames are dropped, not caught up.**
-Nothing without sound needs emulated time to track wall time exactly, and
-catching up makes the machine lurch. The count is reported on the way out. This
-is the first thing audio will have to revisit.
+Catching up makes the machine lurch, and the sound did not change that: a
+dropped frame leaves a short silence where the stall was, and a burst of
+frames caught up would only overflow the sound's buffer back to the same
+margin. The count is reported on the way out. `src/pace.rs` has the argument.
 
 ## What is not here, deliberately
 
-No sound, no joysticks. No debugger, and no menu beyond the About box, the
-cassette's and the save states' — the menu bar has room for a `Debug` one and
+No joysticks. No debugger, and no menu beyond the About box, the cassette's,
+the save states' and the sound's — the menu bar has room for a `Debug` one and
 it is deliberately empty until there is something to put in it.
 
 And **no machine behaviour**. If something needs fixing about timing, the
