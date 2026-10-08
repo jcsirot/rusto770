@@ -78,6 +78,7 @@ use crate::lightpen::LightPen;
 use crate::mc6846::Mc6846;
 use crate::pia::{Pia, Pins, Reg};
 use crate::snapshot::{Fingerprint, Snapshot, SnapshotError};
+use crate::sound::{self, Sound};
 use crate::video::{self, Frame};
 
 /// The monitor ROM's size, `$F000-$FFFF`.
@@ -222,6 +223,10 @@ pub struct Machine {
     /// with [`Machine::insert_cassette`]; the motor line and the head are the
     /// machine's, through [`Machine::tick`].
     cassette: Option<Cassette>,
+    /// The speaker, if anyone is listening. `None` until a frontend asks for
+    /// samples with [`Machine::enable_sound`]: nothing else would ever take
+    /// them, and they would pile up.
+    sound: Option<Sound>,
 }
 
 impl core::fmt::Debug for Machine {
@@ -238,6 +243,7 @@ impl core::fmt::Debug for Machine {
             .field("cart_bank", &self.cart_bank)
             .field("ram_bank", &self.ram_bank)
             .field("cassette", &self.cassette)
+            .field("sound", &self.sound)
             .finish_non_exhaustive()
     }
 }
@@ -277,6 +283,7 @@ impl Machine {
             cart_bank: 0,
             ram_bank: 0,
             cassette: None,
+            sound: None,
         };
         machine.follow_the_port();
         machine
@@ -646,6 +653,26 @@ impl Machine {
             _ => None,
         }
     }
+
+    /// Starts producing samples at `rate` per second, for a frontend to take
+    /// with [`Machine::drain_sound`].
+    pub fn enable_sound(&mut self, rate: u32) {
+        let mut sound = Sound::new(rate);
+        sound.advance(0, self.speaker_level());
+        self.sound = Some(sound);
+    }
+
+    /// What the speaker hears right now: the buzzer on the MC6846's `CP2`
+    /// and the DAC on the game PIA's port B, as their pins drive them.
+    fn speaker_level(&self) -> u8 {
+        sound::level(self.mc6846.cp2(), self.game_pia.output_b())
+    }
+
+    /// The samples finished since the last call, oldest first — none at all
+    /// unless [`Machine::enable_sound`] was called.
+    pub fn drain_sound(&mut self) -> impl Iterator<Item = f32> + '_ {
+        self.sound.iter_mut().flat_map(Sound::drain)
+    }
 }
 
 impl Bus for Machine {
@@ -782,6 +809,11 @@ impl Clocked for Machine {
         }
 
         self.mc6846.tick(cycles);
+
+        let level = self.speaker_level();
+        if let Some(sound) = &mut self.sound {
+            sound.advance(cycles, level);
+        }
 
         // The cassette hears two lines, and both are read here as levels
         // rather than driven from the writes that changed them: each says
