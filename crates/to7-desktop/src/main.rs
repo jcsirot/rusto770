@@ -825,6 +825,9 @@ struct Emulator {
     /// costs nothing that the keyboard and `--cassette` do not still provide.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     menu: Option<menu::Bar>,
+    /// The sound card, if there is one to play on. `None` when it could not be
+    /// opened: the machine runs silent rather than not at all.
+    speaker: Option<speaker::Speaker>,
 }
 
 impl std::fmt::Debug for Emulator {
@@ -866,7 +869,15 @@ impl Emulator {
         }
         let occupied = shelf.occupied();
 
-        Self {
+        let speaker = match speaker::Speaker::open() {
+            Ok(speaker) => Some(speaker),
+            Err(e) => {
+                eprintln!("no sound: {e}");
+                None
+            }
+        };
+
+        let mut emulator = Self {
             system,
             roms,
             cartridge,
@@ -888,6 +899,20 @@ impl Emulator {
             waiting: false,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             menu: menu::Bar::new(),
+            speaker,
+        };
+        emulator.listen();
+        emulator
+    }
+
+    /// Asks the machine for samples at the sound card's rate, if there is a card.
+    ///
+    /// Every machine starts silent, and this frontend builds a new one at three
+    /// places — start-up, a reset, a loaded save state — so all three come
+    /// through here.
+    fn listen(&mut self) {
+        if let Some(speaker) = &self.speaker {
+            self.system.bus_mut().enable_sound(speaker.rate());
         }
     }
 
@@ -1163,6 +1188,9 @@ impl Emulator {
                     }
                 }
             }
+            if let Some(speaker) = &mut self.speaker {
+                speaker.play(self.system.bus_mut().drain_sound());
+            }
         }
         self.frame += 1;
         self.draw();
@@ -1331,6 +1359,7 @@ impl Emulator {
         self.system.bus_mut().set_cassette_recording(false);
         self.deck.take_back(self.system.bus());
         self.system = System::new(build(&self.roms, self.cartridge.as_ref(), &self.deck));
+        self.listen();
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.
         self.aim_the_pen();
@@ -1437,6 +1466,7 @@ impl Emulator {
             Ok(system) => {
                 self.system = system;
                 let tape = self.system.bus().cassette().map(|c| c.tape().clone());
+                self.listen();
                 self.deck.adopt(tape, state.tape_label);
                 // A machine that had trapped is running again: the slot is
                 // from before it did.
