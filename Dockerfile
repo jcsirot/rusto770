@@ -29,6 +29,15 @@ FROM --platform=linux/amd64 rust:1.85-bookworm AS base
 # `cargo build` in a container has no reason to look at a terminal.
 ENV CARGO_TERM_COLOR=never
 
+# The sound, for the builder's own architecture. cpal reaches the sound card
+# through ALSA on Linux, and `alsa-sys` *links* `libasound`, found by
+# `pkg-config` — unlike the display stack below, which is opened at run time.
+# Installed here rather than in `linux-amd64` because `cargo fetch` does not
+# need it but every Linux stage does, and the Windows stage simply never asks.
+RUN apt-get update \
+ && apt-get install --no-install-recommends -y libasound2-dev pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+
 # The binaries this workspace has that anyone would want to run: the
 # emulator, and `to7-tools`, the converters between a TO7/70's files and
 # today's — a `.wav` recording, a `.k7`, a `.bas`, a picture — which is what
@@ -76,13 +85,18 @@ COPY crates crates
 
 # --- Linux x86_64 -----------------------------------------------------------
 #
-# Native to the pinned builder, and it needs no development packages at all.
-# That is not luck: winit reaches X11 through `x11-dl` and Wayland through
-# `wayland-sys`, both of which `dlopen` their library at runtime rather than
-# linking it, and wgpu reaches Vulkan the same way through `ash`. So the build
-# needs a libc and nothing else, and the resulting binary picks up whatever
-# display stack the user's machine actually has. Adding `libx11-dev` here
-# would change nothing except the image size.
+# Native to the pinned builder, and the display needs no development packages
+# at all. That is not luck: winit reaches X11 through `x11-dl` and Wayland
+# through `wayland-sys`, both of which `dlopen` their library at runtime rather
+# than linking it, and wgpu reaches Vulkan the same way through `ash`. So the
+# resulting binary picks up whatever display stack the user's machine actually
+# has, and adding `libx11-dev` here would change nothing except the image size.
+#
+# **The sound is the one exception.** `alsa-sys` links `libasound.so.2`, so the
+# build needs `libasound2-dev` — installed in the base stage above — and the
+# binary needs `libasound2` on the machine that runs it. Every desktop Linux
+# has it: it is ALSA's own library, and PulseAudio and PipeWire both answer
+# through it.
 FROM base AS linux-amd64
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
@@ -93,17 +107,29 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # --- Linux aarch64 ----------------------------------------------------------
 #
-# Cross-compiled. For the same reason as above this needs only a cross linker
-# and its libc sysroot, and no multiarch dance for X11 or Wayland, because
-# nothing links against them. `libc6-dev-arm64-cross` is named separately
-# because `--no-install-recommends` drops it: without it the compile succeeds
-# and the link fails looking for `Scrt1.o`.
+# Cross-compiled. For the same reason as above the display needs only a cross
+# linker and its libc sysroot, and no multiarch dance for X11 or Wayland,
+# because nothing links against them. `libc6-dev-arm64-cross` is named
+# separately because `--no-install-recommends` drops it: without it the
+# compile succeeds and the link fails looking for `Scrt1.o`.
+#
+# The sound does need the multiarch dance, and only for ALSA: the arm64
+# `libasound2-dev`, from the arm64 architecture added to `dpkg`, and
+# `pkg-config` pointed at the arm64 `.pc` files *instead of* the builder's —
+# `PKG_CONFIG_LIBDIR` replaces the search path where `PKG_CONFIG_PATH` would
+# only add to it, so an amd64 `alsa.pc` cannot be picked up by mistake. Its
+# `-L` names the multiarch directory, which is how the cross linker finds the
+# arm64 `libasound.so`.
 FROM base AS linux-arm64
-RUN apt-get update \
- && apt-get install --no-install-recommends -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+RUN dpkg --add-architecture arm64 \
+ && apt-get update \
+ && apt-get install --no-install-recommends -y \
+      gcc-aarch64-linux-gnu libc6-dev-arm64-cross libasound2-dev:arm64 \
  && rm -rf /var/lib/apt/lists/*
 RUN rustup target add aarch64-unknown-linux-gnu
-ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+    PKG_CONFIG_ALLOW_CROSS=1 \
+    PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target,sharing=locked \
     set -eux; \
