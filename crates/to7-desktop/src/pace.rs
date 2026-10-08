@@ -23,12 +23,25 @@
 //! run the missed frames back to back until emulated time catches up with wall
 //! time, or abandon them and carry on from now.
 //!
-//! **This drops them.** Without sound there is nothing that needs emulated
-//! time to keep pace with wall time exactly, and catching up makes the machine
-//! visibly lurch. It is written down here because it is the first question
-//! anyone will ask when audio arrives: a sound card consuming samples at a
-//! fixed rate *does* need emulated time to track wall time, and this decision
-//! is what will have to be revisited then — not the constants around it.
+//! **This drops them**, and the sound did not change that — though it was the
+//! first thing that might have. Catching up makes the machine visibly lurch,
+//! and a sound card consuming samples at a fixed rate does not need the
+//! machine to make up for lost time: it needs a supply that does not run dry
+//! in the ordinary course of things, and a decision about what to play when it
+//! does. Both are [`crate::audio`]'s.
+//!
+//! Dropped frames are frames the machine never ran, so they leave no samples
+//! behind. The buffer runs dry, holds its last sample — already filtered, so
+//! close to silence — and plays again once it has three frames in hand: a gap
+//! of a few tens of milliseconds, where the stall was. Catching up instead
+//! would hand the buffer a burst of frames at once, which overflows it and is
+//! cut down to the same margin anyway: the same gap, plus a lurch on the
+//! screen.
+//!
+//! What the sound card *does* need is for the two clocks to stay in step over
+//! a long session, and pacing is not where that happens either. The host's
+//! clock and the card's quartz differ by some tens of parts per million, and
+//! the buffer takes up the difference, between its margin and its ceiling.
 
 use std::time::Duration;
 
