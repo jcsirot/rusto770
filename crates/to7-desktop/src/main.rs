@@ -28,6 +28,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+mod speaker;
+
 /// A TO7/70, in a window.
 #[derive(Debug, Parser)]
 // `-V` gives the version alone, and `--version` gives the About box's own
