@@ -28,6 +28,7 @@
 #![forbid(unsafe_code)]
 
 pub mod about;
+pub mod audio;
 pub mod keymap;
 pub mod pace;
 pub mod scale;
