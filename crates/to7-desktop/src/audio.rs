@@ -19,9 +19,11 @@
 //! do at the two edges:
 //!
 //! - **It runs dry** when the machine falls behind: a window dragged, a modal
-//!   dialog, frames `pace` gave up. The last sample is held rather than
-//!   dropped to zero, which would click, and nothing new plays until a margin
-//!   of three frames has built up again. Without that margin a buffer refilled
+//!   dialog, frames `pace` gave up. The last sample fades to silence over a
+//!   few milliseconds — dropped to zero at once it would click, and held it
+//!   would leave a standing level on the speaker for as long as the stall
+//!   lasts — and nothing new plays until a margin of three frames has built
+//!   up again. Without that margin a buffer refilled
 //!   a frame at a time would run dry between every two frames.
 //! - **It overflows** when the drift goes the other way, over a long session.
 //!   Past six frames the oldest samples go, back down to the margin: one cut,
@@ -47,6 +49,13 @@
 //! vibration and blocks the standing level. [`DcBlocker`] is that capacitor.
 
 use std::collections::VecDeque;
+
+/// How fast a held sample fades to silence once the buffer has run dry: the
+/// time it takes to fall to about a third, in seconds.
+///
+/// Five milliseconds: slow enough that the fade is not itself a click, and
+/// fast enough that a stall leaves no standing level on the speaker.
+const FADE_SECONDS: f64 = 0.005;
 
 /// Where the filter starts to let sound through. 20 Hz is the bottom of human
 /// hearing: anything slower than that is an offset, not a sound.
@@ -124,8 +133,11 @@ pub struct Stats {
 pub struct Buffer {
     /// The samples waiting to be played, oldest first.
     samples: VecDeque<f32>,
-    /// The last sample played, which is what an underrun repeats.
+    /// The last sample played, which an underrun starts from and fades out.
     last: f32,
+    /// How much of `last` is left after one more sample of fading:
+    /// `e^(−1 / (rate × FADE_SECONDS))`, just under 1.
+    fade: f32,
     /// Whether the margin has been built up since the buffer last ran dry.
     /// False until then, and nothing is played while it is.
     primed: bool,
@@ -147,6 +159,7 @@ impl Buffer {
         Self {
             samples: VecDeque::new(),
             last: 0.0,
+            fade: (-1.0 / (f64::from(rate) * FADE_SECONDS)).exp() as f32,
             primed: false,
             frame: (crate::pace::FRAME.as_secs_f64() * f64::from(rate)).round() as usize,
             stats: Stats::default(),
@@ -188,16 +201,26 @@ impl Buffer {
 
     /// Fills `out` with the oldest samples, for the sound card.
     ///
-    /// Until the margin has been built up, nothing is played and the last
-    /// sample is held. If the samples run out part-way, the rest of `out`
-    /// holds the last one too, and the margin has to be built up again before
-    /// anything new plays.
+    /// Until the margin has been built up, nothing is played: the last sample
+    /// fades to silence over a few milliseconds. If the samples run out
+    /// part-way, the rest of `out` fades the same way, and the margin has to be
+    /// built up again before anything new plays.
+    ///
+    /// **Faded, not held.** The samples are already filtered, so the last one
+    /// is near zero at rest — but in the middle of a note it can be a quarter
+    /// of full scale, and holding it would leave that standing on the speaker
+    /// for as long as the machine stalls, and click when it came back. Dropping
+    /// straight to zero would click at once. A five-millisecond fade does
+    /// neither.
     pub fn pull(&mut self, out: &mut [f32]) {
         self.stats.largest_request = self.stats.largest_request.max(out.len());
         // Not primed: wait for the margin, repeating the last sample meanwhile.
         if !self.primed {
             if self.samples.len() < self.target() {
-                out.fill(self.last);
+                for slot in out.iter_mut() {
+                    self.last *= self.fade;
+                    *slot = self.last;
+                }
                 self.stats.waits += 1;
                 return;
             }
@@ -205,14 +228,15 @@ impl Buffer {
         }
 
         // Every slot gets `last`: a sample that is there becomes it first, and
-        // one that is not leaves it as it was. One write, so the two cases
-        // cannot drift apart.
+        // one that is not fades it a little further. One write, so the two
+        // cases cannot drift apart.
         for slot in out.iter_mut() {
             if let Some(sample) = self.samples.pop_front() {
                 self.last = sample;
             } else {
-                // Ran dry part-way: hold the last sample and build the margin
-                // up again before playing on.
+                // Ran dry part-way: fade out from the last sample and build
+                // the margin up again before playing on.
+                self.last *= self.fade;
                 if self.primed {
                     self.stats.underruns += 1;
                 }
@@ -386,34 +410,49 @@ mod tests {
         assert_eq!(played, pushed[..played.len()]);
     }
 
-    /// Running dry part-way through a request holds the last sample played
-    /// for the rest of it, rather than dropping to zero — a drop is a click.
+    /// Running dry part-way through a request fades out from the last sample
+    /// played: no drop to zero, which would click, and no level left standing
+    /// once the fade is over — 50 ms is ten time constants.
     #[test]
-    fn running_dry_holds_the_last_sample() {
+    fn running_dry_fades_out_from_the_last_sample() {
         let mut buffer = Buffer::new(RATE);
         let pushed = ramp(buffer.target());
         let last = *pushed.last().unwrap();
         buffer.push(pushed);
 
         let target = buffer.target();
-        let played = drain(&mut buffer, target + 50);
+        let fifty_ms = RATE as usize / 20;
+        let played = drain(&mut buffer, target + fifty_ms);
 
         assert_eq!(played[target - 1], last);
-        assert!(played[target..].iter().all(|&s| s == last));
+        let faded = &played[target..];
+        assert!(
+            faded[0] < last && faded[0] > 0.99 * last,
+            "no drop: {}",
+            faded[0]
+        );
+        assert!(faded.windows(2).all(|w| w[1] < w[0]), "always falling");
+        let end = *faded.last().unwrap();
+        assert!(end < 1e-4 * last, "{end} left after 50 ms");
     }
 
     /// After running dry, the margin has to be built up again before
-    /// anything new is played: one sample short of it, the last one is still
-    /// held; at it, the new samples play.
+    /// anything new is played: one sample short of it, the fade goes on and
+    /// none of the new samples is served; at it, they play.
     #[test]
     fn after_running_dry_the_margin_is_built_up_again() {
         let mut buffer = Buffer::new(RATE);
         buffer.push(ramp(buffer.target()));
         let target = buffer.target();
-        let held = *drain(&mut buffer, target + 1).last().unwrap();
+        let fading = *drain(&mut buffer, target + 1).last().unwrap();
 
         buffer.push(vec![-1.0; target - 1]);
-        assert!(pull(&mut buffer, 64).iter().all(|&s| s == held));
+        let waiting = pull(&mut buffer, 64);
+        assert!(
+            waiting.iter().all(|&s| s > 0.0 && s < fading),
+            "still fading"
+        );
+        assert_eq!(buffer.samples.len(), target - 1, "and nothing was taken");
 
         buffer.push([-1.0]);
         assert!(pull(&mut buffer, 64).iter().all(|&s| s == -1.0));
