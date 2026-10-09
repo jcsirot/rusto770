@@ -125,9 +125,92 @@ pub fn split(remaining: Duration) -> (Duration, Duration) {
 /// to matter and long enough to absorb the overshoot.
 pub const SPIN_MARGIN: Duration = Duration::from_millis(2);
 
+/// Runs one frame's worth of cycles, `step` by `step`, and says how far the
+/// last instruction ran past the frame's end.
+///
+/// `carry` is what the previous frame overran by, and it counts towards this
+/// one. An instruction cannot be stopped part-way, so every frame overruns by
+/// up to one instruction; started from zero each time, the overruns would
+/// add up — a loop of two- and three-cycle instructions runs 19 970 cycles a
+/// frame, a tenth of a millisecond ahead every second. The picture cannot show
+/// that; the sound card can, as samples it was not expecting, and that is why
+/// the carry exists. Over any number of frames the machine now runs as many
+/// cycles as the frames hold, to within one instruction.
+///
+/// `step` runs one instruction and returns what it cost. Its error stops the
+/// frame where it is and is handed back: whatever stopped the CPU is the
+/// caller's to report.
+pub fn run_frame<E>(carry: u32, mut step: impl FnMut() -> Result<u32, E>) -> Result<u32, E> {
+    let mut spent = carry;
+    while spent < CYCLES_PER_FRAME {
+        spent += step()?;
+    }
+    Ok(spent - CYCLES_PER_FRAME)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A loop of `NOP` and `BRA`, two cycles then three, for a thousand
+    /// frames: carried over, the overruns never add up, and the machine has
+    /// run exactly the frames' cycles plus what the last instruction ran past
+    /// — under one instruction.
+    #[test]
+    fn a_frame_starts_where_the_last_one_overran() {
+        let costs = [2u32, 3];
+        let mut next = 0;
+        let mut total = 0u64;
+        let mut carry = 0;
+        for _ in 0..1000 {
+            carry = run_frame(carry, || {
+                let cost = costs[next % 2];
+                next += 1;
+                total += u64::from(cost);
+                Ok::<_, ()>(cost)
+            })
+            .unwrap();
+            assert!(carry < 3, "a frame overruns by less than an instruction");
+        }
+
+        assert_eq!(
+            total,
+            1000 * u64::from(CYCLES_PER_FRAME) + u64::from(carry),
+            "every cycle run is a frame's, or the overrun the next one starts with"
+        );
+    }
+
+    /// Without the carry the same loop gains on the frames: this is the
+    /// arithmetic the carry exists to stop, written out.
+    #[test]
+    fn starting_every_frame_from_zero_would_gain_on_the_clock() {
+        let mut total = 0u64;
+        let mut next = 0;
+        for _ in 0..1000 {
+            run_frame(0, || {
+                let cost = [2u32, 3][next % 2];
+                next += 1;
+                total += u64::from(cost);
+                Ok::<_, ()>(cost)
+            })
+            .unwrap();
+        }
+
+        assert!(total > 1000 * u64::from(CYCLES_PER_FRAME) + 1000, "{total}");
+    }
+
+    /// A step that fails stops the frame there, and the failure comes back.
+    #[test]
+    fn a_failing_step_stops_the_frame_and_is_handed_back() {
+        let mut steps = 0;
+        let result = run_frame(0, || {
+            steps += 1;
+            if steps == 10 { Err("trapped") } else { Ok(4) }
+        });
+
+        assert_eq!(result, Err("trapped"));
+        assert_eq!(steps, 10, "nothing ran after it");
+    }
 
     #[test]
     fn a_frame_is_the_machines_own_and_not_a_rounded_fifty_hertz() {

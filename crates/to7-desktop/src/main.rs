@@ -837,6 +837,9 @@ struct Emulator {
     surface: (u32, u32),
     /// The frame the loop is about to run.
     frame: u64,
+    /// How many cycles the last frame's final instruction ran past its end,
+    /// which the next frame counts as already spent. See `pace::run_frame`.
+    carry: u32,
     /// How many frames have been given up to a host that fell behind. Counted
     /// rather than ignored: a frontend that silently drops frames is one
     /// nobody can tell is running slowly.
@@ -939,6 +942,7 @@ impl Emulator {
             modifiers: ModifiersState::empty(),
             surface: (0, 0),
             frame: 0,
+            carry: 0,
             dropped: 0,
             stopped: false,
             cursor: None,
@@ -1219,22 +1223,21 @@ impl Emulator {
     ///
     /// The cycle budget is the machine's own frame, and the loop overshoots it
     /// by at most one instruction: a step cannot be interrupted part-way, and
-    /// truncating one would be a lie about what the CPU did. The overshoot is
-    /// not carried forward, because the pacing measures wall time rather than
-    /// cycles — an instruction's worth of slack is far below the resolution
-    /// anything here can hold anyway.
+    /// truncating one would be a lie about what the CPU did. **The overshoot
+    /// is carried into the next frame.** It used not to be — an instruction's
+    /// slack is far below anything the picture can show — but the overshoots
+    /// add up, and the sound card counts samples: see `pace::run_frame`.
     fn run_frame(&mut self) {
         if !self.stopped {
-            let mut spent = 0u32;
-            while spent < pace::CYCLES_PER_FRAME {
-                match self.system.step() {
-                    Ok(step) => spent += u32::from(step.cycles),
-                    Err(trap) => {
-                        eprintln!("the CPU trapped at ${:04X}: {trap:?}", self.system.cpu().pc);
-                        eprintln!("the machine has stopped; the window stays up.");
-                        self.stopped = true;
-                        break;
-                    }
+            let system = &mut self.system;
+            match pace::run_frame(self.carry, || {
+                system.step().map(|step| u32::from(step.cycles))
+            }) {
+                Ok(carry) => self.carry = carry,
+                Err(trap) => {
+                    eprintln!("the CPU trapped at ${:04X}: {trap:?}", self.system.cpu().pc);
+                    eprintln!("the machine has stopped; the window stays up.");
+                    self.stopped = true;
                 }
             }
             if let Some(speaker) = &mut self.speaker {
