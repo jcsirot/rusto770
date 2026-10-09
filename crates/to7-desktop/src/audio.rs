@@ -89,6 +89,24 @@ impl DcBlocker {
     }
 }
 
+/// What a [`Buffer`] has been through, counted since it was made: enough to
+/// tell a sound that stutters because it runs dry from one that stutters
+/// because it overflows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// How many times the samples ran out part-way through a request.
+    pub underruns: u64,
+    /// How many requests were answered with the held sample because the
+    /// margin was not built up yet.
+    pub waits: u64,
+    /// How many samples overflow cut away, never played.
+    pub trimmed: u64,
+    /// The largest request the sound card made, in samples of one channel.
+    pub largest_request: usize,
+    /// How many samples are waiting right now.
+    pub buffered: usize,
+}
+
 /// The reservoir between the machine's frames and the sound card.
 ///
 /// The machine's side calls [`Buffer::push`] once a frame and the sound card's
@@ -109,6 +127,8 @@ pub struct Buffer {
     target: usize,
     /// Past this, the oldest samples go: six frames' worth.
     ceiling: usize,
+    /// What has happened so far, for a frontend that wants to say.
+    stats: Stats,
 }
 
 impl Buffer {
@@ -126,6 +146,7 @@ impl Buffer {
             primed: false,
             target: 3 * frame,
             ceiling: 6 * frame,
+            stats: Stats::default(),
         }
     }
 
@@ -137,7 +158,9 @@ impl Buffer {
     pub fn push(&mut self, samples: impl IntoIterator<Item = f32>) {
         self.samples.extend(samples);
         if self.samples.len() > self.ceiling {
-            self.samples.drain(..self.samples.len() - self.target);
+            let cut = self.samples.len() - self.target;
+            self.samples.drain(..cut);
+            self.stats.trimmed += cut as u64;
         }
     }
 
@@ -148,10 +171,12 @@ impl Buffer {
     /// holds the last one too, and the margin has to be built up again before
     /// anything new plays.
     pub fn pull(&mut self, out: &mut [f32]) {
+        self.stats.largest_request = self.stats.largest_request.max(out.len());
         // Not primed: wait for the margin, repeating the last sample meanwhile.
         if !self.primed {
             if self.samples.len() < self.target {
                 out.fill(self.last);
+                self.stats.waits += 1;
                 return;
             }
             self.primed = true;
@@ -166,9 +191,21 @@ impl Buffer {
             } else {
                 // Ran dry part-way: hold the last sample and build the margin
                 // up again before playing on.
+                if self.primed {
+                    self.stats.underruns += 1;
+                }
                 self.primed = false;
             }
             *slot = self.last;
+        }
+    }
+
+    /// What has happened so far, and how many samples are waiting.
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        Stats {
+            buffered: self.samples.len(),
+            ..self.stats
         }
     }
 }
@@ -373,5 +410,35 @@ mod tests {
         buffer.push(ramp(buffer.ceiling));
 
         assert_eq!(buffer.samples.len(), buffer.ceiling);
+    }
+
+    // --- The counters ---
+
+    /// Each kind of trouble is counted as what it is: a request answered while
+    /// the margin builds up is a wait, running out part-way is an underrun,
+    /// and overflow counts the samples it cut.
+    #[test]
+    fn the_counters_tell_running_dry_from_overflowing() {
+        let mut buffer = Buffer::new(RATE);
+        let target = buffer.target;
+        let ceiling = buffer.ceiling;
+
+        pull(&mut buffer, 100);
+        assert_eq!(buffer.stats().waits, 1, "nothing to play yet");
+
+        buffer.push(ramp(target));
+        pull(&mut buffer, target + 1);
+        assert_eq!(buffer.stats().underruns, 1, "ran out one sample short");
+        pull(&mut buffer, 10);
+        assert_eq!(
+            buffer.stats().underruns,
+            1,
+            "waiting again is not a second underrun"
+        );
+
+        buffer.push(ramp(ceiling + 1));
+        assert_eq!(buffer.stats().trimmed, (ceiling + 1 - target) as u64);
+        assert_eq!(buffer.stats().buffered, target);
+        assert_eq!(buffer.stats().largest_request, target + 1);
     }
 }

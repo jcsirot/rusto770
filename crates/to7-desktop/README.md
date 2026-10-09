@@ -420,6 +420,23 @@ between the machine and the sound card builds up before it plays, and what
 lets it ride out a late frame without a gap. See `src/audio.rs` for the buffer
 and for the filter that stands in for the board's coupling capacitor.
 
+The device is named on the terminal at start-up, with its rate, channels,
+sample format and request sizes. When the sound stutters,
+`RUSTO770_SOUND_STATS=1` adds a line a second saying what the buffer went
+through: how low it got, how often it ran dry (`underrun`) and waited for its
+margin (`wait`), how many samples overflow cut, how many requests the card
+made and how large, and the longest gap between two frames of the machine and
+between two requests of the card. A gap on the machine's side past the 60 ms
+margin is the emulator stalling; one on the card's side, or more requests than
+the rate accounts for, is the device.
+
+**A click that pops in earphones is the machine, not the emulator.** The
+monitor's key click is eleven milliseconds of a 747 Hz tone on the buzzer, and
+it ends with the buzzer the other way up from where it started: every key
+press flips the speaker's resting level, and earphones that carry the bass
+turn the flip into a pop. MAME does the same. A laptop's speakers barely
+reproduce it.
+
 ## The loop, and the one decision in it
 
 The machine runs at 1 MHz and a frame is 19 968 cycles — 50.08 Hz, which
