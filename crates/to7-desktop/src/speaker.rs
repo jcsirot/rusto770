@@ -10,10 +10,22 @@
 //! wants more. They share one `Buffer`, behind a mutex, and each holds it for
 //! as little as it can: the event loop for one push a frame, the card's thread
 //! for one pull a request.
+//!
+//! # When the output device changes
+//!
+//! The host's default output device can change under a running stream — a
+//! headset plugged in, a choice in the system's sound settings — and the two
+//! platforms answer differently. `CoreAudio` follows it: `cpal` reroutes the
+//! stream and reports `DeviceChanged`, which is news rather than trouble.
+//! WASAPI does not: `cpal` reports `StreamInvalidated`, and the stream is dead
+//! until somebody builds another. That somebody is the event loop. The error
+//! arrives on the card's thread, which can do nothing about it but raise a
+//! flag; [`Speaker::lost`] reads it, and the loop opens a new speaker on
+//! whatever the default device now is.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use to7_desktop::audio::{Buffer, DcBlocker, Stats};
@@ -40,6 +52,29 @@ impl Timing {
     }
 }
 
+/// What an error from the card's thread means for the stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// The stream followed the default device to a new one, and plays on.
+    Rerouted,
+    /// The stream is dead and has to be built again.
+    Lost,
+    /// Worth saying, and nothing to do about.
+    Passing,
+}
+
+/// Which errors kill the stream. `cpal` documents `StreamInvalidated` as one
+/// to rebuild, and `DeviceNotAvailable` as what a stream reports when its
+/// device has gone with nothing to follow; `DeviceChanged` says the stream has
+/// already moved.
+const fn verdict(kind: cpal::ErrorKind) -> Verdict {
+    match kind {
+        cpal::ErrorKind::DeviceChanged => Verdict::Rerouted,
+        cpal::ErrorKind::StreamInvalidated | cpal::ErrorKind::DeviceNotAvailable => Verdict::Lost,
+        _ => Verdict::Passing,
+    }
+}
+
 /// The sound card, playing whatever the machine hands it.
 pub struct Speaker {
     /// Kept alive, and that is all: dropping the stream stops the sound.
@@ -58,6 +93,9 @@ pub struct Speaker {
     reported: Option<Stats>,
     /// The card's side of the report.
     timing: Arc<Timing>,
+    /// Raised by the card's thread when the stream has died: see the module
+    /// docs. Never lowered: a lost speaker is replaced, not revived.
+    lost: Arc<AtomicBool>,
     /// When the machine last handed a frame over, and the longest gap between
     /// two since the last report: the machine's side of it.
     last_play: Option<Instant>,
@@ -114,7 +152,20 @@ impl Speaker {
         let timing = Arc::new(Timing::new());
 
         let config = supported.config();
-        let report = |err| eprintln!("the sound card: {err}");
+        let lost = Arc::new(AtomicBool::new(false));
+        let report = {
+            let lost = Arc::clone(&lost);
+            move |err: cpal::Error| match verdict(err.kind()) {
+                Verdict::Rerouted => {
+                    println!("sound: the default output device changed, and the sound followed it");
+                }
+                Verdict::Lost => {
+                    eprintln!("the sound card: {err}; opening the default device again");
+                    lost.store(true, Ordering::Relaxed);
+                }
+                Verdict::Passing => eprintln!("the sound card: {err}"),
+            }
+        };
         let timeout = Some(Duration::from_secs(2));
         let stream = match supported.sample_format() {
             SampleFormat::F32 => device.build_output_stream(
@@ -160,6 +211,7 @@ impl Speaker {
             muted: false,
             reported: std::env::var_os("RUSTO770_SOUND_STATS").map(|_| Stats::default()),
             timing,
+            lost,
             last_play: None,
             play_gap: Duration::ZERO,
         })
@@ -210,6 +262,13 @@ impl Speaker {
     #[must_use]
     pub const fn muted(&self) -> bool {
         self.muted
+    }
+
+    /// Whether the stream has died and this speaker has to be replaced. See
+    /// the module docs.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
     }
 
     /// Prints what the buffer went through since the last report, if
@@ -304,6 +363,30 @@ where
             }
         } else {
             data.fill(T::EQUILIBRIUM);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The errors `cpal` documents as a dead stream rebuild it, the one that
+    /// says the stream already moved does not, and nothing else does either:
+    /// a busy device or a refused real-time priority is no reason to throw a
+    /// working stream away.
+    #[test]
+    fn only_a_dead_stream_is_rebuilt() {
+        assert_eq!(verdict(cpal::ErrorKind::StreamInvalidated), Verdict::Lost);
+        assert_eq!(verdict(cpal::ErrorKind::DeviceNotAvailable), Verdict::Lost);
+        assert_eq!(verdict(cpal::ErrorKind::DeviceChanged), Verdict::Rerouted);
+        for kind in [
+            cpal::ErrorKind::DeviceBusy,
+            cpal::ErrorKind::RealtimeDenied,
+            cpal::ErrorKind::UnsupportedConfig,
+            cpal::ErrorKind::HostUnavailable,
+        ] {
+            assert_eq!(verdict(kind), Verdict::Passing, "{kind:?}");
         }
     }
 }

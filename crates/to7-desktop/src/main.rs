@@ -957,6 +957,35 @@ impl Emulator {
         emulator
     }
 
+    /// Replaces a speaker whose stream has died with one on whatever the
+    /// default output device now is.
+    ///
+    /// WASAPI kills a stream when the default device changes; see `speaker`.
+    /// The old speaker goes first, so that its device is released before the
+    /// new one is opened. The new device may run at another rate, so the
+    /// machine is asked again, through `listen`, and the sound stays off if it
+    /// was off. If no device will open, the reason is said and the machine
+    /// runs silent, as it would have from the start.
+    fn reopen_a_lost_speaker(&mut self) {
+        let Some(muted) = self
+            .speaker
+            .as_ref()
+            .filter(|speaker| speaker.lost())
+            .map(speaker::Speaker::muted)
+        else {
+            return;
+        };
+        self.speaker = None;
+        match speaker::Speaker::open() {
+            Ok(mut speaker) => {
+                speaker.set_muted(muted);
+                self.speaker = Some(speaker);
+                self.listen();
+            }
+            Err(e) => eprintln!("no sound: {e}"),
+        }
+    }
+
     /// Asks the machine for samples at the sound card's rate, if there is a card.
     ///
     /// Every machine starts silent, and this frontend builds a new one at three
@@ -1228,6 +1257,7 @@ impl Emulator {
     /// slack is far below anything the picture can show — but the overshoots
     /// add up, and the sound card counts samples: see `pace::run_frame`.
     fn run_frame(&mut self) {
+        self.reopen_a_lost_speaker();
         if !self.stopped {
             let system = &mut self.system;
             match pace::run_frame(self.carry, || {

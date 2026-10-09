@@ -420,6 +420,13 @@ between the machine and the sound card builds up before it plays, and what
 lets it ride out a late frame without a gap. See `src/audio.rs` for the buffer
 and for the filter that stands in for the board's coupling capacitor.
 
+**Changing the output device while it runs** — a headset plugged in, another
+choice in the system's sound settings — moves the sound to the new default.
+On macOS `cpal` follows it by itself and the terminal says so. On Windows the
+old stream dies, `cpal` says it "must be rebuilt", and the emulator opens the
+new default device, at its own rate, with the sound still off if it was off: a
+gap of a few tens of milliseconds while the new buffer fills.
+
 The device is named on the terminal at start-up, with its rate, channels,
 sample format and request sizes. When the sound stutters,
 `RUSTO770_SOUND_STATS=1` adds a line a second saying what the buffer went
