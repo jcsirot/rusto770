@@ -28,6 +28,12 @@
 //!   and then room for tens of minutes of drift, rather than a cut at every
 //!   frame.
 //!
+//! **Both grow with the card's requests.** A card asks for what it asks for —
+//! 512 samples on a Mac, several thousand on some others — and a margin smaller
+//! than one request would run dry at every request. So the margin is three
+//! frames or the largest request seen and a frame, whichever is more, and the
+//! ceiling twice that.
+//!
 //! Pacing the machine on the sound card instead is the other school, and a
 //! defensible one. It is not this one because everything in `pace` is built
 //! and tested on the host's clock, and because the sound is optional: a
@@ -123,10 +129,9 @@ pub struct Buffer {
     /// Whether the margin has been built up since the buffer last ran dry.
     /// False until then, and nothing is played while it is.
     primed: bool,
-    /// The margin to build up before playing: three frames' worth.
-    target: usize,
-    /// Past this, the oldest samples go: six frames' worth.
-    ceiling: usize,
+    /// One frame's worth of samples at this rate: the unit the margin and the
+    /// ceiling are counted in.
+    frame: usize,
     /// What has happened so far, for a frontend that wants to say.
     stats: Stats,
 }
@@ -135,19 +140,36 @@ impl Buffer {
     /// An empty buffer for samples at `rate` per second.
     ///
     /// The margin and the ceiling are counted in frames, and a frame in
-    /// samples depends on the rate — 880 at 44.1 kHz, 1917 at 96 kHz — so both
-    /// are worked out here from [`crate::pace::FRAME`] rather than fixed.
+    /// samples depends on the rate — 880 at 44.1 kHz, 1917 at 96 kHz — so it
+    /// is worked out here from [`crate::pace::FRAME`] rather than fixed.
     #[must_use]
     pub fn new(rate: u32) -> Self {
-        let frame = (crate::pace::FRAME.as_secs_f64() * f64::from(rate)).round() as usize;
         Self {
             samples: VecDeque::new(),
             last: 0.0,
             primed: false,
-            target: 3 * frame,
-            ceiling: 6 * frame,
+            frame: (crate::pace::FRAME.as_secs_f64() * f64::from(rate)).round() as usize,
             stats: Stats::default(),
         }
+    }
+
+    /// The margin to build up before playing: three frames, or one request of
+    /// the card's and a frame, whichever is more.
+    ///
+    /// Three frames ride out a late frame. But a card asks for what it asks
+    /// for — 512 samples on a Mac, and up to several thousand elsewhere — and
+    /// a margin smaller than one request runs dry at every request however
+    /// well the machine keeps up. So the margin grows to the largest request
+    /// seen, plus a frame for the machine's own lumps.
+    fn target(&self) -> usize {
+        (3 * self.frame).max(self.stats.largest_request + self.frame)
+    }
+
+    /// Past this, the oldest samples go: twice the margin. Between two
+    /// requests the buffer gains up to a request's worth on top of the
+    /// margin, and that must not count as overflow.
+    fn ceiling(&self) -> usize {
+        2 * self.target()
     }
 
     /// Adds a frame's samples at the end.
@@ -157,8 +179,8 @@ impl Buffer {
     /// cut and not a cut at every frame that follows.
     pub fn push(&mut self, samples: impl IntoIterator<Item = f32>) {
         self.samples.extend(samples);
-        if self.samples.len() > self.ceiling {
-            let cut = self.samples.len() - self.target;
+        if self.samples.len() > self.ceiling() {
+            let cut = self.samples.len() - self.target();
             self.samples.drain(..cut);
             self.stats.trimmed += cut as u64;
         }
@@ -174,7 +196,7 @@ impl Buffer {
         self.stats.largest_request = self.stats.largest_request.max(out.len());
         // Not primed: wait for the margin, repeating the last sample meanwhile.
         if !self.primed {
-            if self.samples.len() < self.target {
+            if self.samples.len() < self.target() {
                 out.fill(self.last);
                 self.stats.waits += 1;
                 return;
@@ -229,11 +251,24 @@ mod tests {
             .collect()
     }
 
-    /// Pulls `n` samples.
+    /// Pulls `n` samples in one request.
     fn pull(buffer: &mut Buffer, n: usize) -> Vec<f32> {
         let mut out = vec![f32::NAN; n];
         buffer.pull(&mut out);
         out
+    }
+
+    /// What a small sound card asks for at a time: a Mac's is 512.
+    const CHUNK: usize = 64;
+
+    /// Pulls `n` samples the way a card does, a request of [`CHUNK`] at a
+    /// time, so that no request is large enough to move the margin.
+    fn drain(buffer: &mut Buffer, n: usize) -> Vec<f32> {
+        let mut played = Vec::with_capacity(n);
+        while played.len() < n {
+            played.extend(pull(buffer, CHUNK.min(n - played.len())));
+        }
+        played
     }
 
     // --- The filter ---
@@ -296,7 +331,7 @@ mod tests {
     // --- The buffer ---
 
     /// Three frames of margin and six of ceiling, at any rate the host may
-    /// ask for: a frame is 19 968 µs, so `19 968 × rate / 1 000 000`
+    /// ask for, as long as the card asks for less than two frames at a time: a frame is 19 968 µs, so `19 968 × rate / 1 000 000`
     /// samples, rounded.
     #[test]
     fn the_margin_is_three_frames_and_the_ceiling_six_at_any_rate() {
@@ -304,8 +339,8 @@ mod tests {
             let frame = (19_968 * u64::from(rate) + 500_000) / 1_000_000;
             let buffer = Buffer::new(rate);
 
-            assert_eq!(buffer.target as u64, 3 * frame, "at {rate} Hz");
-            assert_eq!(buffer.ceiling as u64, 6 * frame, "at {rate} Hz");
+            assert_eq!(buffer.target() as u64, 3 * frame, "at {rate} Hz");
+            assert_eq!(buffer.ceiling() as u64, 6 * frame, "at {rate} Hz");
         }
     }
 
@@ -322,12 +357,12 @@ mod tests {
     #[test]
     fn nothing_is_played_until_the_margin_is_built_up() {
         let mut buffer = Buffer::new(RATE);
-        buffer.push(ramp(buffer.target - 1));
+        buffer.push(ramp(buffer.target() - 1));
 
         assert!(pull(&mut buffer, 512).iter().all(|&s| s == 0.0));
         assert_eq!(
             buffer.samples.len(),
-            buffer.target - 1,
+            buffer.target() - 1,
             "and nothing was taken"
         );
     }
@@ -337,7 +372,7 @@ mod tests {
     #[test]
     fn once_primed_every_sample_comes_out_once_and_in_order() {
         let mut buffer = Buffer::new(RATE);
-        let pushed = ramp(buffer.target);
+        let pushed = ramp(buffer.target());
         buffer.push(pushed.iter().copied());
 
         let mut played = Vec::new();
@@ -356,12 +391,12 @@ mod tests {
     #[test]
     fn running_dry_holds_the_last_sample() {
         let mut buffer = Buffer::new(RATE);
-        let pushed = ramp(buffer.target);
+        let pushed = ramp(buffer.target());
         let last = *pushed.last().unwrap();
         buffer.push(pushed);
 
-        let target = buffer.target;
-        let played = pull(&mut buffer, target + 50);
+        let target = buffer.target();
+        let played = drain(&mut buffer, target + 50);
 
         assert_eq!(played[target - 1], last);
         assert!(played[target..].iter().all(|&s| s == last));
@@ -373,9 +408,9 @@ mod tests {
     #[test]
     fn after_running_dry_the_margin_is_built_up_again() {
         let mut buffer = Buffer::new(RATE);
-        buffer.push(ramp(buffer.target));
-        let target = buffer.target;
-        let held = *pull(&mut buffer, target + 1).last().unwrap();
+        buffer.push(ramp(buffer.target()));
+        let target = buffer.target();
+        let held = *drain(&mut buffer, target + 1).last().unwrap();
 
         buffer.push(vec![-1.0; target - 1]);
         assert!(pull(&mut buffer, 64).iter().all(|&s| s == held));
@@ -390,12 +425,12 @@ mod tests {
     #[test]
     fn past_the_ceiling_the_oldest_go_and_the_margin_is_kept() {
         let mut buffer = Buffer::new(RATE);
-        let pushed = ramp(buffer.ceiling + 1);
+        let pushed = ramp(buffer.ceiling() + 1);
         buffer.push(pushed.iter().copied());
 
-        let target = buffer.target;
+        let target = buffer.target();
         assert_eq!(buffer.samples.len(), target);
-        let played = pull(&mut buffer, target);
+        let played = drain(&mut buffer, target);
         assert_eq!(
             played,
             pushed[pushed.len() - target..],
@@ -407,9 +442,9 @@ mod tests {
     #[test]
     fn up_to_the_ceiling_nothing_is_dropped() {
         let mut buffer = Buffer::new(RATE);
-        buffer.push(ramp(buffer.ceiling));
+        buffer.push(ramp(buffer.ceiling()));
 
-        assert_eq!(buffer.samples.len(), buffer.ceiling);
+        assert_eq!(buffer.samples.len(), buffer.ceiling());
     }
 
     // --- The counters ---
@@ -420,14 +455,14 @@ mod tests {
     #[test]
     fn the_counters_tell_running_dry_from_overflowing() {
         let mut buffer = Buffer::new(RATE);
-        let target = buffer.target;
-        let ceiling = buffer.ceiling;
+        let target = buffer.target();
+        let ceiling = buffer.ceiling();
 
         pull(&mut buffer, 100);
         assert_eq!(buffer.stats().waits, 1, "nothing to play yet");
 
         buffer.push(ramp(target));
-        pull(&mut buffer, target + 1);
+        drain(&mut buffer, target + 1);
         assert_eq!(buffer.stats().underruns, 1, "ran out one sample short");
         pull(&mut buffer, 10);
         assert_eq!(
@@ -439,6 +474,48 @@ mod tests {
         buffer.push(ramp(ceiling + 1));
         assert_eq!(buffer.stats().trimmed, (ceiling + 1 - target) as u64);
         assert_eq!(buffer.stats().buffered, target);
-        assert_eq!(buffer.stats().largest_request, target + 1);
+        assert_eq!(buffer.stats().largest_request, 100);
+    }
+
+    /// A card that asks for 8 192 samples at a time — more than three frames —
+    /// is kept fed: the margin grows to one request and a frame, and with the
+    /// machine producing at the card's rate nothing runs dry and nothing is
+    /// cut. With a margin of three frames, every request would run dry.
+    #[test]
+    fn a_card_that_asks_for_more_than_the_margin_is_kept_fed() {
+        const REQUEST: usize = 8192;
+        let mut buffer = Buffer::new(RATE);
+        let frame = buffer.frame;
+        let mut out = vec![0.0; REQUEST];
+
+        // Ten seconds, a sample at a time: a frame arrives every `frame`
+        // samples, and the card takes a request every `REQUEST`.
+        let mut primed_once = false;
+        let mut underruns_after = 0;
+        let mut trimmed_before = 0;
+        for t in 1..=10 * RATE as usize {
+            if t % frame == 0 {
+                buffer.push(vec![0.25; frame]);
+            }
+            if t % REQUEST == 0 {
+                let before = buffer.stats().underruns;
+                buffer.pull(&mut out);
+                if primed_once {
+                    underruns_after += buffer.stats().underruns - before;
+                }
+                if !primed_once && buffer.primed {
+                    primed_once = true;
+                    trimmed_before = buffer.stats().trimmed;
+                }
+            }
+        }
+
+        assert!(primed_once, "the margin was reached");
+        assert_eq!(buffer.target(), REQUEST + frame);
+        assert_eq!(underruns_after, 0);
+        // Before the card's first request its size is unknown, and the frames
+        // that arrive meanwhile can overflow the three-frame ceiling: silence
+        // at start-up, cut once. After that, nothing.
+        assert_eq!(buffer.stats().trimmed, trimmed_before);
     }
 }
