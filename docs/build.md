@@ -70,12 +70,21 @@ cross-build from one fixed builder instead, so the same three artifacts come
 out anywhere; the price is emulation on an arm64 host, which Docker Desktop's
 Rosetta backend makes cheap enough.
 
-Neither Linux stage installs a single development package, and that is not an
-oversight. winit reaches X11 through `x11-dl` and Wayland through
-`wayland-sys`, both of which `dlopen` their library at run time rather than
-linking it, and wgpu reaches Vulkan the same way through `ash`. So the build
-needs a libc and nothing more, and the binary picks up whatever display stack
-the machine running it actually has.
+The display needs no development package, and that is not an oversight.
+winit reaches X11 through `x11-dl` and Wayland through `wayland-sys`, both of
+which `dlopen` their library at run time rather than linking it, and wgpu
+reaches Vulkan the same way through `ash`. So the binary picks up whatever
+display stack the machine running it actually has.
+
+**The sound is the one exception.** cpal reaches the sound card through ALSA,
+and `alsa-sys` *links* `libasound`, found by `pkg-config`. So the base stage
+installs `libasound2-dev`, the aarch64 stage installs the arm64 one through
+`dpkg`'s multiarch and points `pkg-config` at it with `PKG_CONFIG_LIBDIR`, and
+the Linux binaries need `libasound.so.2` on the machine that runs them —
+checked with `readelf`, it is the one library they need beyond libc, libm and
+libgcc. Every desktop Linux has it: it is ALSA's own library, and PulseAudio
+and PipeWire both answer through it. CI installs the same package for the
+same reason.
 
 Windows is built for the **GNU ABI** rather than MSVC. mingw-w64 is a Debian
 package and needs nothing downloaded from Microsoft at build time, which is

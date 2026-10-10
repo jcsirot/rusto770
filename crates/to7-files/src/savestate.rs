@@ -75,7 +75,7 @@ pub const EXTENSION: &str = "sav";
 pub const MAGIC: [u8; 8] = *b"TO770SAV";
 
 /// The layout this module writes, and the only one it reads.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// Magic, version, length and checksum.
 const HEADER_LEN: usize = 26;
@@ -565,7 +565,7 @@ mod tests {
         let bytes = encode(&state(Some(tape(4))));
         assert_eq!(
             (VERSION, bytes.len(), Fnv1a::of(&bytes)),
-            (2, 131_233, 0xECD2_9277_D0B1_7ED0),
+            (3, 131_234, 0x92EA_2E74_F0F4_CC97),
             "the save state layout changed: bump VERSION, then update this"
         );
     }
@@ -698,6 +698,7 @@ mod tests {
 
         // Snapshot → Mc6846.
         wire.take(5); // CSR, PCR, DDR, PDR, TCR
+        wire.bool(); // cp2
         wire.varint(); // latch
         wire.varint(); // preset
         wire.u8(); // time_msb

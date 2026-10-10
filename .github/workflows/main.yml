@@ -24,6 +24,13 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
 
+      # cpal reaches the sound card through ALSA on Linux, and `alsa-sys`
+      # links `libasound` at build time — found by `pkg-config` — rather than
+      # opening it at run time the way winit opens X11 and Wayland. So unlike
+      # the display stack, the sound needs its development package here.
+      - name: Install ALSA's development files
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libasound2-dev pkg-config
+
       - name: Cache cargo registry and target
         uses: actions/cache@v4
         with:

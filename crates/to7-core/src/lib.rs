@@ -29,13 +29,16 @@
 //! [`Machine::set_light_pen`] aims and [`lightpen`] explains; and **the
 //! cassette reader**, which [`Machine::insert_cassette`] loads and
 //! [`cassette`] explains — the tape, its motor and the demodulated bit the
-//! monitor's routine measures. No sound.
+//! monitor's routine measures; and **the speaker**, which
+//! [`Machine::enable_sound`] turns on and [`sound`] explains — the buzzer and
+//! the 6-bit DAC, mixed and averaged into samples at whatever rate the
+//! frontend asks for.
 //!
 //! # The clock, and the one `step`
 //!
-//! Four things now move with time: the beam, the 50 Hz signal it puts on the
-//! system PIA's `CA1`, the MC6846's timer, and the tape — that one only while
-//! its motor line says so. They advance by catch-up at
+//! Five things now move with time: the beam, the 50 Hz signal it puts on the
+//! system PIA's `CA1`, the MC6846's timer, the tape — that one only while
+//! its motor line says so — and the speaker, once someone listens. They advance by catch-up at
 //! instruction boundaries, and the thing that advances them is [`System`],
 //! which owns the CPU as well as the machine so that neither can run without
 //! the other. See [`clock`] for the model and what it approximates, and
@@ -69,6 +72,7 @@ pub mod mc6846;
 pub mod pia;
 pub mod regions;
 pub mod snapshot;
+pub mod sound;
 pub mod video;
 
 pub use cartridge::{Cartridge, CartridgeError};

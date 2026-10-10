@@ -11,9 +11,10 @@
 //! What that leaves is genuinely small: fit a picture into a window, decide
 //! when the next frame is due, and turn a host key into a matrix key. All
 //! three are arithmetic or data, and all three are tested here — see
-//! [`scale`], [`pace`] and [`keymap`]. So are the two pieces of bookkeeping
-//! that came after them: the cassette deck, [`transport`], and where save
-//! states are kept and which slots hold one, [`states`].
+//! [`scale`], [`pace`] and [`keymap`]. So are the pieces that came after
+//! them: the cassette deck, [`transport`]; where save states are kept and which
+//! slots hold one, [`states`]; and the buffer and filter between the machine's
+//! samples and the sound card, [`audio`] — the card itself is the binary's.
 //!
 //! # What is not tested, and why
 //!
@@ -28,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 pub mod about;
+pub mod audio;
 pub mod keymap;
 pub mod pace;
 pub mod scale;

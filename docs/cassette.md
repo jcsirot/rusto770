@@ -965,7 +965,7 @@ encoder produced.
 | writing a `.k7` from a `.bas` | implemented, `bas-to-k7` |
 | writing a `.k7` from a picture | implemented, `img-to-k7` |
 | binary files (`LOADM`) | written, single segment; reading one back into a file is not implemented |
-| the MC6846 `CP2` buzzer | not implemented |
+| the MC6846 `CP2` buzzer | implemented, as part of the sound — see `to7-core/src/sound.rs`; nothing of the tape reaches it |
 
 Loading never bypasses the ROM: the bytes reach memory only through the
 monitor's demodulation routine and BASIC's block reader. **Neither does

@@ -28,6 +28,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+mod speaker;
+
 /// A TO7/70, in a window.
 #[derive(Debug, Parser)]
 // `-V` gives the version alone, and `--version` gives the About box's own
@@ -79,6 +81,10 @@ struct Options {
     /// whatever this is.
     #[arg(long, default_value_t = DEFAULT_SCALE, value_parser = clap::value_parser!(u32).range(1..=16))]
     scale: u32,
+
+    /// Starts with the sound off. `Cmd`+`U` turns it back on.
+    #[arg(long)]
+    mute: bool,
 }
 
 /// How big the window starts.
@@ -118,6 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Deck::new(cassette.as_ref()),
         save_dir,
         options.scale,
+        options.mute,
     ))?;
     Ok(())
 }
@@ -194,6 +201,8 @@ enum Command {
     /// On `Escape`, because that is where the TO7/70's own RESET button is:
     /// large, and at the top left. See [`keymap::RESERVED`].
     Reset,
+    /// Mute the audio output.
+    Mute,
     /// Borderless fullscreen, on and off.
     Fullscreen,
     /// Write the frame as the same PNG the tools produce.
@@ -275,6 +284,9 @@ const SAVE_MODIFIER: ModifiersState = ModifiersState::ALT;
 /// moment a modifier is down, and the digit row gives `&é"'` without shift.
 const fn shortcut(code: KeyCode, modifiers: ModifiersState) -> Option<Command> {
     match code {
+        // `U` for mUte: `S` is the screenshot, and `M` is where macOS
+        // minimises a window before an application ever sees it.
+        KeyCode::KeyU => Some(Command::Mute),
         KeyCode::KeyF => Some(Command::Fullscreen),
         KeyCode::KeyS => Some(Command::Screenshot),
         // Where a Mac keeps Select All, which this window has nothing to do
@@ -411,6 +423,8 @@ mod menu {
         About,
         /// Build the machine again, as `Escape` does.
         Reset,
+        /// Turn the sound off, or back on, as `Cmd`+`U` does.
+        Sound,
         /// Leave, as closing the window does. Only Windows has an entry for
         /// it; the Mac's `Quit` is the host's own.
         #[cfg(target_os = "windows")]
@@ -436,6 +450,9 @@ mod menu {
         record: CheckMenuItem,
         rewind: MenuItem,
         reset: MenuItem,
+        /// `Machine` → `Sound`: ticked while the sound plays, greyed when
+        /// there is no sound card to play it on.
+        sound: CheckMenuItem,
         /// `File` → `Exit`, which only Windows has: a Mac's application menu
         /// carries a predefined Quit of its own.
         #[cfg(target_os = "windows")]
@@ -450,6 +467,9 @@ mod menu {
         shown: Option<Items>,
         /// The same, for the `Load State` entries.
         shown_slots: Option<[bool; SLOTS]>,
+        /// The same, for `Sound`: whether it is ticked, and whether it can be
+        /// used at all.
+        shown_sound: Option<(bool, bool)>,
     }
 
     impl std::fmt::Debug for Bar {
@@ -475,6 +495,9 @@ mod menu {
             // `Emulator::show_about`.
             let about = MenuItem::new(format!("About {}", to7_desktop::about::NAME), true, None);
             let reset = MenuItem::new("Reset Machine", true, None);
+            // Ticked and usable to begin with; `refresh_sound` puts the truth
+            // over both from the first frame on.
+            let sound = CheckMenuItem::new("Sound", true, true, None);
             let insert = MenuItem::new("Insert Cassette…", true, None);
             let blank = MenuItem::new("New Blank Tape", true, None);
             let eject = MenuItem::new("Eject Cassette", false, None);
@@ -528,6 +551,8 @@ mod menu {
             machine
                 .append_items(&[
                     &reset,
+                    &PredefinedMenuItem::separator(),
+                    &sound,
                     &PredefinedMenuItem::separator(),
                     &save_menu,
                     &load_menu,
@@ -586,12 +611,14 @@ mod menu {
                 record,
                 rewind,
                 reset,
+                sound,
                 #[cfg(target_os = "windows")]
                 quit,
                 save,
                 load,
                 shown: None,
                 shown_slots: None,
+                shown_sound: None,
             })
         }
 
@@ -660,6 +687,22 @@ mod menu {
             self.shown_slots = Some(occupied);
         }
 
+        /// Ticks `Sound` while the sound plays, and greys it when there is no
+        /// sound card.
+        ///
+        /// The tick is put back from the speaker every time, as `refresh`
+        /// does for `Record`: a click toggles the box by itself before the
+        /// emulator has done anything, and `Cmd`+`U` changes the sound without
+        /// going through the menu at all.
+        pub fn refresh_sound(&mut self, playing: bool, available: bool) {
+            if self.shown_sound == Some((playing, available)) {
+                return;
+            }
+            self.sound.set_checked(playing);
+            self.sound.set_enabled(available);
+            self.shown_sound = Some((playing, available));
+        }
+
         /// What was clicked since the last look, if anything.
         ///
         /// `muda` delivers on a channel of its own rather than through
@@ -701,6 +744,9 @@ mod menu {
             }
             if id == self.reset.id() {
                 return Some(Action::Reset);
+            }
+            if id == self.sound.id() {
+                return Some(Action::Sound);
             }
             for slot in Slot::all() {
                 if id == self.save[states::index(slot)].id() {
@@ -791,6 +837,9 @@ struct Emulator {
     surface: (u32, u32),
     /// The frame the loop is about to run.
     frame: u64,
+    /// How many cycles the last frame's final instruction ran past its end,
+    /// which the next frame counts as already spent. See `pace::run_frame`.
+    carry: u32,
     /// How many frames have been given up to a host that fell behind. Counted
     /// rather than ignored: a frontend that silently drops frames is one
     /// nobody can tell is running slowly.
@@ -823,6 +872,9 @@ struct Emulator {
     /// costs nothing that the keyboard and `--cassette` do not still provide.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     menu: Option<menu::Bar>,
+    /// The sound card, if there is one to play on. `None` when it could not be
+    /// opened: the machine runs silent rather than not at all.
+    speaker: Option<speaker::Speaker>,
 }
 
 impl std::fmt::Debug for Emulator {
@@ -845,6 +897,7 @@ impl Emulator {
         deck: Deck,
         save_dir: Option<PathBuf>,
         scale: u32,
+        mute: bool,
     ) -> Self {
         let system = System::new(build(&roms, cartridge.as_ref(), &deck));
         let shelf = Shelf::new(
@@ -864,7 +917,18 @@ impl Emulator {
         }
         let occupied = shelf.occupied();
 
-        Self {
+        let speaker = match speaker::Speaker::open() {
+            Ok(mut speaker) => {
+                speaker.set_muted(mute);
+                Some(speaker)
+            }
+            Err(e) => {
+                eprintln!("no sound: {e}");
+                None
+            }
+        };
+
+        let mut emulator = Self {
             system,
             roms,
             cartridge,
@@ -878,6 +942,7 @@ impl Emulator {
             modifiers: ModifiersState::empty(),
             surface: (0, 0),
             frame: 0,
+            carry: 0,
             dropped: 0,
             stopped: false,
             cursor: None,
@@ -886,6 +951,49 @@ impl Emulator {
             waiting: false,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             menu: menu::Bar::new(),
+            speaker,
+        };
+        emulator.listen();
+        emulator
+    }
+
+    /// Replaces a speaker whose stream has died with one on whatever the
+    /// default output device now is.
+    ///
+    /// WASAPI kills a stream when the default device changes; see `speaker`.
+    /// The old speaker goes first, so that its device is released before the
+    /// new one is opened. The new device may run at another rate, so the
+    /// machine is asked again, through `listen`, and the sound stays off if it
+    /// was off. If no device will open, the reason is said and the machine
+    /// runs silent, as it would have from the start.
+    fn reopen_a_lost_speaker(&mut self) {
+        let Some(muted) = self
+            .speaker
+            .as_ref()
+            .filter(|speaker| speaker.lost())
+            .map(speaker::Speaker::muted)
+        else {
+            return;
+        };
+        self.speaker = None;
+        match speaker::Speaker::open() {
+            Ok(mut speaker) => {
+                speaker.set_muted(muted);
+                self.speaker = Some(speaker);
+                self.listen();
+            }
+            Err(e) => eprintln!("no sound: {e}"),
+        }
+    }
+
+    /// Asks the machine for samples at the sound card's rate, if there is a card.
+    ///
+    /// Every machine starts silent, and this frontend builds a new one at three
+    /// places — start-up, a reset, a loaded save state — so all three come
+    /// through here.
+    fn listen(&mut self) {
+        if let Some(speaker) = &self.speaker {
+            self.system.bus_mut().enable_sound(speaker.rate());
         }
     }
 
@@ -1118,6 +1226,7 @@ impl Emulator {
             menu::Action::Rewind => self.rewind_cassette(),
             menu::Action::About => self.show_about(),
             menu::Action::Reset => self.reset(),
+            menu::Action::Sound => self.toggle_sound(),
             #[cfg(target_os = "windows")]
             menu::Action::Quit => {
                 event_loop.exit();
@@ -1143,22 +1252,29 @@ impl Emulator {
     ///
     /// The cycle budget is the machine's own frame, and the loop overshoots it
     /// by at most one instruction: a step cannot be interrupted part-way, and
-    /// truncating one would be a lie about what the CPU did. The overshoot is
-    /// not carried forward, because the pacing measures wall time rather than
-    /// cycles — an instruction's worth of slack is far below the resolution
-    /// anything here can hold anyway.
+    /// truncating one would be a lie about what the CPU did. **The overshoot
+    /// is carried into the next frame.** It used not to be — an instruction's
+    /// slack is far below anything the picture can show — but the overshoots
+    /// add up, and the sound card counts samples: see `pace::run_frame`.
     fn run_frame(&mut self) {
+        self.reopen_a_lost_speaker();
         if !self.stopped {
-            let mut spent = 0u32;
-            while spent < pace::CYCLES_PER_FRAME {
-                match self.system.step() {
-                    Ok(step) => spent += u32::from(step.cycles),
-                    Err(trap) => {
-                        eprintln!("the CPU trapped at ${:04X}: {trap:?}", self.system.cpu().pc);
-                        eprintln!("the machine has stopped; the window stays up.");
-                        self.stopped = true;
-                        break;
-                    }
+            let system = &mut self.system;
+            match pace::run_frame(self.carry, || {
+                system.step().map(|step| u32::from(step.cycles))
+            }) {
+                Ok(carry) => self.carry = carry,
+                Err(trap) => {
+                    eprintln!("the CPU trapped at ${:04X}: {trap:?}", self.system.cpu().pc);
+                    eprintln!("the machine has stopped; the window stays up.");
+                    self.stopped = true;
+                }
+            }
+            if let Some(speaker) = &mut self.speaker {
+                speaker.play(self.system.bus_mut().drain_sound());
+                // Once a second, for `RUSTO770_SOUND_STATS`.
+                if self.frame % 50 == 0 {
+                    speaker.report();
                 }
             }
         }
@@ -1233,6 +1349,8 @@ impl Emulator {
                 self.deck.is_recording(),
             ));
             bar.refresh_slots(self.occupied);
+            let speaker = self.speaker.as_ref();
+            bar.refresh_sound(speaker.is_some_and(|s| !s.muted()), speaker.is_some());
         }
     }
 
@@ -1329,6 +1447,7 @@ impl Emulator {
         self.system.bus_mut().set_cassette_recording(false);
         self.deck.take_back(self.system.bus());
         self.system = System::new(build(&self.roms, self.cartridge.as_ref(), &self.deck));
+        self.listen();
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.
         self.aim_the_pen();
@@ -1339,6 +1458,7 @@ impl Emulator {
     fn run(&mut self, command: Command) {
         match command {
             Command::Reset => self.reset(),
+            Command::Mute => self.toggle_sound(),
             Command::Fullscreen => self.toggle_fullscreen(),
             Command::Screenshot => self.screenshot(),
             Command::About => self.show_about(),
@@ -1349,6 +1469,13 @@ impl Emulator {
             Command::BlankTape => self.blank_tape(),
             Command::Eject => self.eject_cassette(),
             Command::SaveCassette => self.save_cassette(),
+        }
+    }
+
+    /// Turns the sound off, or back on. Nothing to do without a sound card.
+    fn toggle_sound(&mut self) {
+        if let Some(speaker) = &mut self.speaker {
+            speaker.set_muted(!speaker.muted());
         }
     }
 
@@ -1435,6 +1562,7 @@ impl Emulator {
             Ok(system) => {
                 self.system = system;
                 let tape = self.system.bus().cassette().map(|c| c.tape().clone());
+                self.listen();
                 self.deck.adopt(tape, state.tape_label);
                 // A machine that had trapped is running again: the slot is
                 // from before it did.
@@ -1788,6 +1916,7 @@ mod tests {
             .collect();
         let mut combos: Vec<Command> = Vec::new();
         for code in [
+            KeyCode::KeyU,
             KeyCode::KeyF,
             KeyCode::KeyS,
             KeyCode::KeyA,
@@ -1807,6 +1936,7 @@ mod tests {
 
         let mut wanted = vec![
             Command::Reset,
+            Command::Mute,
             Command::Fullscreen,
             Command::Screenshot,
             Command::About,

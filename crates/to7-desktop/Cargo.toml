@@ -44,6 +44,11 @@ clap = { version = "4", features = ["derive"] }
 # a Windows folder that is a system call rather than an environment variable.
 # See `src/states.rs`. Version 6 builds on the pinned 1.85.
 dirs = "6"
+# The sound card. A frontend's job, like the window: the machine hands over
+# samples, and this plays them. CoreAudio on macOS, WASAPI on Windows and ALSA
+# on Linux, which is why CI and the Linux build install `libasound2-dev`.
+# Version 0.18 builds on the pinned 1.85.
+cpal = "0.18"
 
 # The native menu bar and the native file dialog, on the two platforms where a
 # `winit` window can carry one.
