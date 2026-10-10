@@ -437,6 +437,12 @@ between two requests of the card. A gap on the machine's side past the 60 ms
 margin is the emulator stalling; one on the card's side, or more requests than
 the rate accounts for, is the device.
 
+**On macOS, the `.app` asks for the microphone.** It records nothing: macOS
+asks any bundled application that opens a sound output through CoreAudio, and
+the question says so. Refusing changes nothing, and the sound plays. The bare
+`rusto770` started from a terminal is not asked; the terminal answers for it.
+See `docs/build.md`.
+
 **A click that pops in earphones is the machine, not the emulator.** The
 monitor's key click is eleven milliseconds of a 747 Hz tone on the buzzer, and
 it ends with the buzzer the other way up from where it started: every key

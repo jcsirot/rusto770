@@ -55,6 +55,19 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 
+	<!-- The text macOS shows when it asks whether rusto770 may use the
+	     microphone. rusto770 never records anything, but macOS asks all the
+	     same: opening a sound *output* through CoreAudio raises the question
+	     for a bundled application. It was measured, not assumed: a bundle that
+	     only opens the default output and plays silence is asked, with cpal
+	     0.15, 0.16, 0.17 and 0.18 alike, on the built-in speakers as well as on
+	     earphones that carry a microphone. Refusing changes nothing — the
+	     sound plays — so the text says so, which is all a bundle can do: the
+	     question itself is the system's. A bare executable started from a
+	     terminal is never asked, because the terminal answers for it. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>rusto770 never records anything. macOS asks because it plays sound through the audio output. You can refuse: the sound plays all the same.</string>
+
 	<!-- Without it a bundled application runs in the low-resolution mode
 	     meant for programs older than Retina screens: the window is drawn at
 	     half resolution and magnified, and `scale.rs`'s sharp pixel edges are
