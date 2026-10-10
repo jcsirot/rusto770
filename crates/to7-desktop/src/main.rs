@@ -425,6 +425,13 @@ mod menu {
         Reset,
         /// Turn the sound off, or back on, as `Cmd`+`U` does.
         Sound,
+        /// Borderless fullscreen, on and off, as `Cmd`+`F` does. Only Windows
+        /// has an entry for it; a Mac's `View` menu gets `Enter Full Screen`
+        /// from `AppKit` itself, which does the same thing.
+        #[cfg(target_os = "windows")]
+        Fullscreen,
+        /// Write the picture out as a PNG, as `Cmd`+`S` does.
+        Screenshot,
         /// Leave, as closing the window does. Only Windows has an entry for
         /// it; the Mac's `Quit` is the host's own.
         #[cfg(target_os = "windows")]
@@ -450,6 +457,12 @@ mod menu {
         record: CheckMenuItem,
         rewind: MenuItem,
         reset: MenuItem,
+        /// `View` → `Fullscreen`, as `Cmd`+`F` does. Windows only, for the
+        /// reason given on [`Action::Fullscreen`].
+        #[cfg(target_os = "windows")]
+        fullscreen: MenuItem,
+        /// `View` → `Take Screenshot`, as `Cmd`+`S` does.
+        screenshot: MenuItem,
         /// `Machine` → `Sound`: ticked while the sound plays, greyed when
         /// there is no sound card to play it on.
         sound: CheckMenuItem,
@@ -486,6 +499,11 @@ mod menu {
         /// Builds the bar. `None` if the platform refused any part of it, which
         /// is not fatal: the window and every keyboard shortcut work without a
         /// menu.
+        ///
+        /// Long because it is a list: every item is built, then every submenu
+        /// is filled, in the order the bar shows them. Cutting it into helpers
+        /// would only scatter that order.
+        #[allow(clippy::too_many_lines)]
         pub fn new() -> Option<Self> {
             // Ours rather than `PredefinedMenuItem::about`, which would open
             // the host's own panel and would be reachable from nowhere but
@@ -495,6 +513,11 @@ mod menu {
             // `Emulator::show_about`.
             let about = MenuItem::new(format!("About {}", to7_desktop::about::NAME), true, None);
             let reset = MenuItem::new("Reset Machine", true, None);
+            #[cfg(target_os = "windows")]
+            let fullscreen = MenuItem::new("Fullscreen", true, None);
+            // No ellipsis, as for `Save Cassette`: it writes a named file
+            // without asking. See `Emulator::screenshot`.
+            let screenshot = MenuItem::new("Take Screenshot", true, None);
             // Ticked and usable to begin with; `refresh_sound` puts the truth
             // over both from the first frame on.
             let sound = CheckMenuItem::new("Sound", true, true, None);
@@ -559,6 +582,19 @@ mod menu {
                 ])
                 .ok()?;
 
+            // Reached here as well as from the keyboard (`Cmd`+`F` and
+            // `Cmd`+`S`, see `shortcut`). No tick on `Fullscreen`: the window
+            // system is what knows whether it is. A Mac has no entry of its
+            // own for it, because AppKit adds `Enter Full Screen` to any menu
+            // called `View` — after whatever is appended here, which is why
+            // the separator comes before `Fullscreen` and not after it: on a
+            // Mac it sets the system's entry apart in the same place.
+            let view = Submenu::new("View", true);
+            view.append(&screenshot).ok()?;
+            view.append(&PredefinedMenuItem::separator()).ok()?;
+            #[cfg(target_os = "windows")]
+            view.append(&fullscreen).ok()?;
+
             let root = Menu::new();
             // On macOS the **first** submenu is the application menu, whatever
             // it is called — so without one here, `Cassette` would become it
@@ -589,8 +625,9 @@ mod menu {
                 root.append(&file).ok()?;
                 quit
             };
-            root.append(&cassette).ok()?;
             root.append(&machine).ok()?;
+            root.append(&view).ok()?;
+            root.append(&cassette).ok()?;
             // Windows has no application menu, so the About goes where a
             // Windows program keeps it: last, under `Help`.
             #[cfg(target_os = "windows")]
@@ -612,6 +649,9 @@ mod menu {
                 rewind,
                 reset,
                 sound,
+                #[cfg(target_os = "windows")]
+                fullscreen,
+                screenshot,
                 #[cfg(target_os = "windows")]
                 quit,
                 save,
@@ -747,6 +787,13 @@ mod menu {
             }
             if id == self.sound.id() {
                 return Some(Action::Sound);
+            }
+            #[cfg(target_os = "windows")]
+            if id == self.fullscreen.id() {
+                return Some(Action::Fullscreen);
+            }
+            if id == self.screenshot.id() {
+                return Some(Action::Screenshot);
             }
             for slot in Slot::all() {
                 if id == self.save[states::index(slot)].id() {
@@ -1227,6 +1274,9 @@ impl Emulator {
             menu::Action::About => self.show_about(),
             menu::Action::Reset => self.reset(),
             menu::Action::Sound => self.toggle_sound(),
+            #[cfg(target_os = "windows")]
+            menu::Action::Fullscreen => self.toggle_fullscreen(),
+            menu::Action::Screenshot => self.screenshot(),
             #[cfg(target_os = "windows")]
             menu::Action::Quit => {
                 event_loop.exit();
@@ -1754,6 +1804,14 @@ impl ApplicationHandler for Emulator {
                 event_loop.exit();
                 return;
             }
+        }
+        // Nothing here has tabs, and AppKit would otherwise put `Show Tab
+        // Bar` and `Show All Tabs` in the `View` menu. Before the bar goes
+        // up, so that it is built without them.
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::ActiveEventLoopExtMacOS;
+            event_loop.set_allows_automatic_window_tabbing(false);
         }
         // After the window exists, because on macOS the bar belongs to
         // `NSApp` and there is no `NSApp` before the event loop has come up.
