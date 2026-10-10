@@ -586,11 +586,14 @@ mod menu {
             // `Cmd`+`S`, see `shortcut`). No tick on `Fullscreen`: the window
             // system is what knows whether it is. A Mac has no entry of its
             // own for it, because AppKit adds `Enter Full Screen` to any menu
-            // called `View`.
+            // called `View` — after whatever is appended here, which is why
+            // the separator comes before `Fullscreen` and not after it: on a
+            // Mac it sets the system's entry apart in the same place.
             let view = Submenu::new("View", true);
+            view.append(&screenshot).ok()?;
+            view.append(&PredefinedMenuItem::separator()).ok()?;
             #[cfg(target_os = "windows")]
             view.append(&fullscreen).ok()?;
-            view.append(&screenshot).ok()?;
 
             let root = Menu::new();
             // On macOS the **first** submenu is the application menu, whatever
