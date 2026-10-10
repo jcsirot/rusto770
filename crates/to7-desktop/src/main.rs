@@ -427,7 +427,7 @@ mod menu {
         Sound,
         /// Borderless fullscreen, on and off, as `Cmd`+`F` does. Only Windows
         /// has an entry for it; a Mac's `View` menu gets `Enter Full Screen`
-        /// from AppKit itself, which does the same thing.
+        /// from `AppKit` itself, which does the same thing.
         #[cfg(target_os = "windows")]
         Fullscreen,
         /// Write the picture out as a PNG, as `Cmd`+`S` does.
