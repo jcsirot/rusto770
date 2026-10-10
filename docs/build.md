@@ -153,13 +153,14 @@ resolution and magnified on a Retina screen, blurring the pixel edges
 `scale.rs` draws sharp.
 
 `NSMicrophoneUsageDescription` is set although rusto770 records nothing,
-because macOS asks a bundled application for the microphone as soon as it
-opens a sound output through CoreAudio. That was measured: a bundle that only
-opens the default output and plays silence is asked, with every `cpal` from
-0.15 to 0.18, on the built-in speakers and on earphones alike, and the bare
-executable run from a terminal is not asked, because the terminal answers for
-it. Refusing changes nothing — the sound plays — so the key's text tells the
-user that, which is all a bundle can do about a question that is the system's.
+because macOS asks the bundle for the microphone when it opens its sound
+output through `cpal`. That was measured, and the claim goes no further than
+the measurement: a bundle that only opens the default output with `cpal` and
+plays silence is asked, with every `cpal` from 0.15 to 0.18, on the built-in
+speakers and on earphones alike, and the bare executable run from a terminal
+is not asked, because the terminal answers for it. Whether another of Apple's
+output APIs would be spared the question was not tested. Refusing changes
+nothing — the sound plays — so the key's text tells the user that.
 
 The icon is `crates/to7-desktop/assets/rusto770.icns`, built from
 `rusto770.svg` beside it by `scripts/make-icons.sh` and **committed**: the
