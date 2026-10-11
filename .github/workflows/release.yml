@@ -125,12 +125,17 @@ jobs:
           set -eux
           version='${{ steps.name.outputs.version }}'
           mkdir -p archives
+          # The installers go out as they are, beside the archives, and are
+          # left out of the archives themselves so a release does not carry
+          # each program twice. A `.dmg` and a `-setup.exe` are the only two
+          # kinds of installer the builds make.
+          cp dist/*/*.dmg dist/*/*-setup.exe archives/
           for dir in dist/*/; do
             platform=$(basename "$dir")
             chmod +x "$dir"* || true
             case "$platform" in
-              windows-*) (cd "$dir" && zip -qr - .) > "archives/rusto770-$version-$platform.zip" ;;
-              *)         tar -czf "archives/rusto770-$version-$platform.tar.gz" -C "$dir" . ;;
+              windows-*) (cd "$dir" && zip -qr - . -x '*-setup.exe') > "archives/rusto770-$version-$platform.zip" ;;
+              *)         tar --exclude='*.dmg' -czf "archives/rusto770-$version-$platform.tar.gz" -C "$dir" . ;;
             esac
           done
           (cd archives && sha256sum ./* > SHA256SUMS)

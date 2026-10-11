@@ -129,6 +129,23 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   # `Info.plist` is what breaks that seal, so it is made again over the whole.
   codesign --force --sign - "$app"
   codesign --verify --strict "$app"
+
+  # The disk image a Mac user drags from: the bundle beside a link to
+  # /Applications, so the window it opens on shows where the copy goes. It
+  # holds the emulator alone; `to7-tools` is a command-line tool and stays
+  # beside the bundle, as in the archives. The name carries the version and
+  # the architecture the way the archives do.
+  #
+  # `ditto` rather than `cp -R`: it is the copy Apple's own tools use for
+  # bundles, and it keeps the extended attributes a signed bundle carries.
+  dmg="$out/$APP-$version-macos-$arch.dmg"
+  stage=$(mktemp -d)
+  ditto "$app" "$stage/$APP.app"
+  ln -s /Applications "$stage/Applications"
+  rm -f "$dmg"
+  hdiutil create -quiet -volname "$APP $version" -srcfolder "$stage" \
+    -ov -format UDZO "$dmg"
+  rm -rf "$stage"
 done
 
 echo

@@ -151,9 +151,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 #
 # `-C target-feature=+crt-static` links the mingw runtime in, so the `.exe`
 # does not need `libgcc_s_seh-1.dll` and friends sitting next to it.
+#
+# The installer is built here too, by `makensis` from Debian's `nsis`: it is a
+# compiler that runs on Linux and writes a Windows `.exe`, so it needs no
+# Windows machine and no Wine. It packs the two executables above into one
+# `rusto770-<version>-setup.exe` beside them.
 FROM base AS windows-amd64
 RUN apt-get update \
- && apt-get install --no-install-recommends -y gcc-mingw-w64-x86-64 \
+ && apt-get install --no-install-recommends -y gcc-mingw-w64-x86-64 nsis \
  && rm -rf /var/lib/apt/lists/*
 RUN rustup target add x86_64-pc-windows-gnu
 ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
@@ -168,6 +173,22 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     for bin in $BINARIES; do \
       cp "target/x86_64-pc-windows-gnu/release/$bin.exe" /out/windows-x86_64/; \
     done
+
+# The installer's source, which the build context does not otherwise carry.
+COPY installer installer
+# The version is the workspace's, the one `--version` and the macOS bundle
+# carry, so the installer's name and its version resource cannot disagree with
+# them. `[workspace.package]` is the manifest's only `version =` line. The installer is written into the same directory as the two
+# executables it packs, which is where the `artifacts` stage picks it up.
+RUN set -eux; \
+    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml); \
+    test -n "$version"; \
+    makensis -V2 \
+      -DVERSION="$version" \
+      -DBINDIR=/out/windows-x86_64 \
+      -DICON=/src/crates/to7-desktop/assets/rusto770.ico \
+      -DOUTFILE="/out/windows-x86_64/rusto770-$version-setup.exe" \
+      installer/windows/rusto770.nsi
 
 # --- The artifacts ----------------------------------------------------------
 #

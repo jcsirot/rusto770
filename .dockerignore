@@ -8,4 +8,5 @@
 !Cargo.lock
 !rust-toolchain.toml
 !crates
+!installer
 crates/**/target
