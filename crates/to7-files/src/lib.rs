@@ -4,8 +4,7 @@
 //! # Why this is a crate and not a module
 //!
 //! `to7-core` opens no files, and that is an invariant rather than an
-//! accident: the Thomson ROMs are not redistributable and are not in this
-//! repository, so a machine that could only be built from a path could not be
+//! accident: a machine that could only be built from a path could not be
 //! tested at all. It takes its ROMs and its cartridge as bytes, and something
 //! else has to produce them.
 //!

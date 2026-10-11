@@ -1,6 +1,8 @@
 # ROMs
 
-The TO7/70 ROMs are not redistributable: this directory is ignored by git.
+The full romset, cartridges and tapes go here, and this directory is ignored by
+git. The two ROMs the emulator itself embeds are committed elsewhere, under
+`crates/to7-desktop/bundled/`, and are not the author's: see its README.
 
 ## What goes here
 

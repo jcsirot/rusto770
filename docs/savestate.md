@@ -48,8 +48,7 @@ machine has never heard of a `.k7` block.
 
 **Not in it**, deliberately:
 
-- **The ROMs and the cartridge image.** They are not redistributable and they
-  arrive as bytes at construction; a save state must not become a second place
+- **The ROMs and the cartridge image.** They arrive as bytes at construction; a save state must not become a second place
   they are copied.
 - **Which video page the CPU's window shows.** It is not independent state: it
   is bit 0 of the MC6846's port, and it is recomputed from the port on load, so

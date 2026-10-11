@@ -50,11 +50,12 @@ mod speaker;
     long_version = to7_desktop::about::BODY
 )]
 struct Options {
-    /// The MAME romset zip holding the monitor and the MC6846's ROM.
+    /// A MAME romset zip holding the monitor and the MC6846's ROM, instead of
+    /// the ones built in.
     ///
-    /// The ROMs are not redistributable and are not in this repository. See
-    /// this crate's `README.md`.
-    romset: PathBuf,
+    /// See `bundled/README.md` for those, and whose they are.
+    #[arg(long, value_name = "ZIP")]
+    romset: Option<PathBuf>,
 
     /// A `.m7` cartridge image to put in the slot.
     #[arg(long, value_name = "IMAGE")]
@@ -97,7 +98,10 @@ const DEFAULT_SCALE: u32 = 4;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse();
 
-    let roms = to7_files::romset::load(&options.romset)?;
+    let roms = match options.romset.as_deref() {
+        Some(path) => to7_files::romset::load(path)?,
+        None => to7_desktop::bundled::roms(),
+    };
     let cartridge = options
         .cartridge
         .as_deref()
@@ -223,6 +227,8 @@ enum Command {
     Eject,
     /// Write what is on the tape out as a `.k7`.
     SaveCassette,
+    /// Take the cartridge out, which starts the machine again.
+    EjectCartridge,
 }
 
 /// What a bare host key does, if it is one of ours.
@@ -305,6 +311,11 @@ const fn shortcut(code: KeyCode, modifiers: ModifiersState) -> Option<Command> {
         KeyCode::KeyN => Some(Command::BlankTape),
         KeyCode::KeyE => Some(Command::Eject),
         KeyCode::KeyK => Some(Command::SaveCassette),
+        // `C` for cartridge, beside the deck's `E` for eject. Only the way
+        // *out* is on a key: putting one in needs a file dialog, which Linux
+        // has none of, and `--cartridge` is its way in there — the deck's
+        // `Insert` is in the same position.
+        KeyCode::KeyC => Some(Command::EjectCartridge),
         _ => match slot_of(code) {
             Some(slot) if modifiers.contains(SAVE_MODIFIER) => Some(Command::SaveState(slot)),
             Some(slot) => Some(Command::LoadState(slot)),
@@ -423,6 +434,11 @@ mod menu {
         About,
         /// Build the machine again, as `Escape` does.
         Reset,
+        /// Choose a `.m7` and put it in the slot, which starts the machine
+        /// again.
+        InsertCartridge,
+        /// Take the cartridge out, which starts the machine again.
+        EjectCartridge,
         /// Turn the sound off, or back on, as `Cmd`+`U` does.
         Sound,
         /// Borderless fullscreen, on and off, as `Cmd`+`F` does. Only Windows
@@ -457,6 +473,10 @@ mod menu {
         record: CheckMenuItem,
         rewind: MenuItem,
         reset: MenuItem,
+        /// `Machine` → `Insert Cartridge…`.
+        insert_cartridge: MenuItem,
+        /// `Machine` → `Eject Cartridge`, usable while one is in.
+        eject_cartridge: MenuItem,
         /// `View` → `Fullscreen`, as `Cmd`+`F` does. Windows only, for the
         /// reason given on [`Action::Fullscreen`].
         #[cfg(target_os = "windows")]
@@ -483,6 +503,8 @@ mod menu {
         /// The same, for `Sound`: whether it is ticked, and whether it can be
         /// used at all.
         shown_sound: Option<(bool, bool)>,
+        /// The same, for `Eject Cartridge`: whether there is one to eject.
+        shown_cartridge: Option<bool>,
     }
 
     impl std::fmt::Debug for Bar {
@@ -513,6 +535,13 @@ mod menu {
             // `Emulator::show_about`.
             let about = MenuItem::new(format!("About {}", to7_desktop::about::NAME), true, None);
             let reset = MenuItem::new("Reset Machine", true, None);
+            // An ellipsis, because this one does ask for a file. Both of them
+            // start the machine again: a cartridge is not something a real
+            // TO7/70 is meant to have changed under a running program, and a
+            // frontend is not where that gets modelled.
+            let insert_cartridge = MenuItem::new("Insert Cartridge…", true, None);
+            // Greyed until `refresh_cartridge` says there is one.
+            let eject_cartridge = MenuItem::new("Eject Cartridge", false, None);
             #[cfg(target_os = "windows")]
             let fullscreen = MenuItem::new("Fullscreen", true, None);
             // No ellipsis, as for `Save Cassette`: it writes a named file
@@ -574,6 +603,9 @@ mod menu {
             machine
                 .append_items(&[
                     &reset,
+                    &PredefinedMenuItem::separator(),
+                    &insert_cartridge,
+                    &eject_cartridge,
                     &PredefinedMenuItem::separator(),
                     &sound,
                     &PredefinedMenuItem::separator(),
@@ -648,6 +680,8 @@ mod menu {
                 record,
                 rewind,
                 reset,
+                insert_cartridge,
+                eject_cartridge,
                 sound,
                 #[cfg(target_os = "windows")]
                 fullscreen,
@@ -659,6 +693,7 @@ mod menu {
                 shown: None,
                 shown_slots: None,
                 shown_sound: None,
+                shown_cartridge: None,
             })
         }
 
@@ -743,6 +778,15 @@ mod menu {
             self.shown_sound = Some((playing, available));
         }
 
+        /// Greys `Eject Cartridge` while the slot is empty.
+        pub fn refresh_cartridge(&mut self, inserted: bool) {
+            if self.shown_cartridge == Some(inserted) {
+                return;
+            }
+            self.eject_cartridge.set_enabled(inserted);
+            self.shown_cartridge = Some(inserted);
+        }
+
         /// What was clicked since the last look, if anything.
         ///
         /// `muda` delivers on a channel of its own rather than through
@@ -784,6 +828,12 @@ mod menu {
             }
             if id == self.reset.id() {
                 return Some(Action::Reset);
+            }
+            if id == self.insert_cartridge.id() {
+                return Some(Action::InsertCartridge);
+            }
+            if id == self.eject_cartridge.id() {
+                return Some(Action::EjectCartridge);
             }
             if id == self.sound.id() {
                 return Some(Action::Sound);
@@ -1081,6 +1131,60 @@ impl Emulator {
         }
     }
 
+    /// Puts a cartridge in, from a file chosen in the host's own dialog.
+    ///
+    /// The same loader `--cartridge` uses, so the same refusals — an image
+    /// that is not a legal cartridge size is turned away, and the file's name
+    /// is not looked at — and, as for a tape, they are said in a dialog.
+    /// Cancelling changes nothing.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn choose_cartridge(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Thomson cartridge", &["m7", "M7"])
+            .set_title("Insert a cartridge")
+            .pick_file()
+        else {
+            return;
+        };
+        match to7_files::Image::load(&path) {
+            Ok(image) => self.swap_cartridge(Some(image)),
+            Err(e) => self.complain("That is not a cartridge this can read", &e.to_string()),
+        }
+    }
+
+    /// Replaces what is in the slot — or empties it — and starts the machine
+    /// again with it.
+    ///
+    /// A reset, not a hot swap: the slot is decoded as part of the memory map
+    /// and nothing here knows what a cartridge pulled under a running
+    /// program does. The tape goes through the same `take_back` and `fit` as
+    /// for any reset, so it is rewound and a recording in progress is not
+    /// lost.
+    ///
+    /// **The save state slots change with it.** They belong to a
+    /// configuration, which names the cartridge, so the shelf is rebuilt: the
+    /// slots on offer are those of the new pair and none of the old one's.
+    /// Nothing of the old pair is lost; its files are where they were.
+    fn swap_cartridge(&mut self, cartridge: Option<to7_files::Image>) {
+        if cartridge.is_none() && self.cartridge.is_none() {
+            return;
+        }
+        self.cartridge = cartridge;
+        self.reset();
+        self.shelf = Shelf::new(
+            self.shelf.dir().map(Path::to_path_buf),
+            &self.system.bus().fingerprint(),
+            self.cartridge.as_ref().map(|image| image.file.as_str()),
+        );
+        self.occupied = self.shelf.occupied();
+        match &self.cartridge {
+            Some(image) => eprintln!("cartridge: {}", image.file),
+            None => eprintln!("cartridge: ejected"),
+        }
+        eprintln!("save states: slots of {}", self.shelf.configuration());
+        self.feedback();
+    }
+
     /// Takes the tape out, of the deck and of the machine at once.
     ///
     /// On a key as well as in the menu, because Linux has no menu: putting a
@@ -1273,6 +1377,8 @@ impl Emulator {
             menu::Action::Rewind => self.rewind_cassette(),
             menu::Action::About => self.show_about(),
             menu::Action::Reset => self.reset(),
+            menu::Action::InsertCartridge => self.choose_cartridge(),
+            menu::Action::EjectCartridge => self.swap_cartridge(None),
             menu::Action::Sound => self.toggle_sound(),
             #[cfg(target_os = "windows")]
             menu::Action::Fullscreen => self.toggle_fullscreen(),
@@ -1399,6 +1505,7 @@ impl Emulator {
                 self.deck.is_recording(),
             ));
             bar.refresh_slots(self.occupied);
+            bar.refresh_cartridge(self.cartridge.is_some());
             let speaker = self.speaker.as_ref();
             bar.refresh_sound(speaker.is_some_and(|s| !s.muted()), speaker.is_some());
         }
@@ -1497,6 +1604,10 @@ impl Emulator {
         self.system.bus_mut().set_cassette_recording(false);
         self.deck.take_back(self.system.bus());
         self.system = System::new(build(&self.roms, self.cartridge.as_ref(), &self.deck));
+        // A machine that had trapped is a new one now and runs again, as it
+        // does after a slot is loaded. Without this a reset, or a cartridge
+        // swap, would leave the window up on a frozen frame.
+        self.stopped = false;
         self.listen();
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.
@@ -1519,6 +1630,7 @@ impl Emulator {
             Command::BlankTape => self.blank_tape(),
             Command::Eject => self.eject_cassette(),
             Command::SaveCassette => self.save_cassette(),
+            Command::EjectCartridge => self.swap_cartridge(None),
         }
     }
 
@@ -1983,6 +2095,7 @@ mod tests {
             KeyCode::KeyN,
             KeyCode::KeyE,
             KeyCode::KeyK,
+            KeyCode::KeyC,
         ]
         .into_iter()
         .chain(DIGITS)
@@ -2005,6 +2118,7 @@ mod tests {
             Command::BlankTape,
             Command::Eject,
             Command::SaveCassette,
+            Command::EjectCartridge,
         ];
         wanted.extend(
             Slot::all().flat_map(|slot| [Command::SaveState(slot), Command::LoadState(slot)]),

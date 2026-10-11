@@ -52,9 +52,11 @@ between a TO7/70's files and today's — a recorded `.wav` to a `.k7`, a `.k7` t
 its BASIC listings and back, a picture to a tape that draws it. See
 `crates/to7-tools/README.md`. `to7-dev-tools` is instrumentation for this
 repository's own measurements and is not shipped, and `asm6809` is a library
-with no binary target at all. ROMs are neither built nor
-bundled: they are not redistributable, `.dockerignore` keeps `roms/` out of the
-build context entirely, and the binary reads a romset zip at run time.
+with no binary target at all. The emulator embeds the two ROMs it needs
+(6 KB), committed under `crates/to7-desktop/bundled/` and compiled in by
+`include_bytes!`; the container's build context admits them because it admits
+`crates/`. `roms/`, which holds the full romset and the cartridge, is still
+kept out of it by `.dockerignore`.
 
 ## The container, and what it decides
 
@@ -174,16 +176,19 @@ Gatekeeper still asks on first launch, as it did for the bare executable — but
 it seals the executable, `Info.plist` and the icon together, and an arm64 Mac
 refuses code whose signature does not cover what is there.
 
-**The romset is still a command-line argument**, so a double-click starts
-nothing yet. The bundle is launched from a terminal:
+**The ROMs are built in**, so the bundle needs no romset; `--romset <ZIP>`
+replaces them when given. The BASIC cartridge is still a command-line
+argument, so a double-click starts the machine with an empty slot — the
+`Machine` menu inserts one. The bundle is launched from a terminal with a
+cartridge like this:
 
 ```sh
-open dist/macos-aarch64/rusto770.app --args "$PWD/roms/to770.zip" --cartridge "$PWD/roms/basic.m7"
+open dist/macos-aarch64/rusto770.app --args --cartridge "$PWD/roms/basic.m7"
 ```
 
 The paths are absolute because `open` starts the application from `/`, not
 from the current directory. That is why the bare `rusto770` ships beside the
-bundle: `./rusto770 roms/to770.zip` takes relative paths as typed. It is the
+bundle: `./rusto770 --cartridge roms/basic.m7` takes relative paths as typed. It is the
 same program, without the icon and the bundle's identity.
 
 ## In CI

@@ -28,7 +28,7 @@ set -eu
 
 # The emulator, which goes in the bundle, and the same name as in the
 # Dockerfile's `BINARIES`. It also goes beside the bundle, bare: started from
-# a terminal, `rusto770 roms/to770.zip` takes its arguments and its working
+# a terminal, `rusto770 --cartridge roms/basic.m7` takes its arguments and its working
 # directory as typed, which `open rusto770.app --args` does not — `open` starts
 # the application from `/`. That copy has no icon and no identity; it is the
 # same program, for the command line.
