@@ -44,7 +44,7 @@ jobs:
 
       - name: Check what Finder wrote into each image
         run: |
-          set -eu
+          set -eux
           {
             echo "## Disk images"
             echo
@@ -52,8 +52,10 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
           for dmg in dist/macos-*/*.dmg; do
-            mnt=$(hdiutil attach -readonly -nobrowse -noautoopen "$dmg" |
-              awk -F'\t' '/Apple_HFS|Apple_APFS/ { print $3; exit }')
+            # The mount point is given rather than read back: the check does not
+            # need Finder, and an empty name here would make `detach` fail.
+            mnt=$(mktemp -d)
+            hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mnt" "$dmg"
             ds=no
             bg=no
             [ -f "$mnt/.DS_Store" ] && ds=yes
