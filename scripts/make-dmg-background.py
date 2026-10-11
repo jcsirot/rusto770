@@ -29,10 +29,13 @@ WIDTH, HEIGHT = 660, 400
 # Icon centres, in points, shared with the Finder layout in dist-macos.sh.
 APP_X, FOLDER_X, ROW_Y = 165, 495, 190
 
-# The palette of the icon, crates/to7-desktop/assets/rusto770.svg.
-BG_TOP = (0x17, 0x1E, 0x28)
-BG_BOTTOM = (0x0E, 0x12, 0x17)
+# The palette of the icon, crates/to7-desktop/assets/rusto770.svg, on a light
+# ground: the icon itself is nearly black, so a light background is what lets
+# its edge show, and the arrow keeps the icon's blue.
+BG_TOP = (0xF3, 0xF6, 0xFA)
+BG_BOTTOM = (0xC9, 0xD7, 0xE8)
 BLUE = (0x4C, 0x99, 0xED)
+WHITE = (0xFF, 0xFF, 0xFF)
 
 # Supersampling per axis, so the arrow's edges are not stair-stepped.
 SAMPLES = 3
@@ -58,15 +61,15 @@ def inside_arrow(x, y):
 def background_at(x, y):
     """The colour of the point (x, y) in points, before the arrow.
 
-    A vertical gradient, with a soft blue glow behind the arrow so the
+    A vertical gradient, with a soft white glow behind the arrow so the
     background is not flat where the eye lands.
     """
     t = y / HEIGHT
     base = [BG_TOP[i] + (BG_BOTTOM[i] - BG_TOP[i]) * t for i in range(3)]
     dx = (x - WIDTH / 2) / (WIDTH / 2)
     dy = (y - ROW_Y) / (HEIGHT / 2)
-    glow = max(0.0, 1.0 - (dx * dx + dy * dy) ** 0.5) * 0.22
-    return [base[i] + (BLUE[i] - base[i]) * glow for i in range(3)]
+    glow = max(0.0, 1.0 - (dx * dx + dy * dy) ** 0.5) * 0.45
+    return [base[i] + (WHITE[i] - base[i]) * glow for i in range(3)]
 
 
 def render(scale):
