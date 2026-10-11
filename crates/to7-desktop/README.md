@@ -145,7 +145,11 @@ on the deck, and a reset of the computer does not pop it.
 
 `Machine` starts with `Reset Machine`, which does what the `Escape` key does:
 it builds the machine again from the same ROMs, cartridge and tape, with the
-tape rewound. Under it, `Sound` turns the sound off and on as `Cmd`+`U` does:
+tape rewound. Under it, `Insert Cartridge…` chooses a `.m7` and `Eject Cartridge` takes it out
+(`Cmd`+`C`, greyed while the slot is empty); both start the machine again, as
+a reset does, and both change which save state slots are on offer, because a
+slot belongs to a ROM and cartridge pair — those of the other pair are still
+on disk. `Sound` turns the sound off and on as `Cmd`+`U` does:
 ticked while it plays, and greyed when there is no sound card to play it on.
 Below those are two submenus, `Save State` and `Load State`, each
 with `Slot 1` to `Slot 9`: the same nine slots `Cmd`+digit reaches. Every
@@ -168,7 +172,8 @@ nothing to attach to, so the dependency is gated to macOS and Windows in
 workspace on Ubuntu, and an emulator that grew a GTK dependency for a menu it
 cannot show would have acquired a second subject for nothing.
 
-`--cassette` still puts a tape in at start-up on every platform, `--version`
+`--cassette` and `--cartridge` still put a tape and a cartridge in at start-up
+on every platform, `--version`
 prints the About box's own text, the save state slots are all on the keyboard,
 and no keyboard shortcut differs between them.
 
@@ -307,6 +312,7 @@ The frontend keeps one key for itself and puts everything else behind the
 | `Cmd`+`R` | the recording head down, or up |
 | `Cmd`+`B` | rewind — **b**ack to the start |
 | `Cmd`+`K` | write the tape out as a `.k7` |
+| `Cmd`+`C` | take the cartridge out — **c**artridge; the machine starts again |
 
 The five deck keys matter more than the rest: Linux has no menu, so a key is
 the only way to reach them there. `Cmd`+`B` rather than `W` because macOS
