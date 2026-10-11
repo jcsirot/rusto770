@@ -176,8 +176,11 @@ Gatekeeper still asks on first launch, as it did for the bare executable — but
 it seals the executable, `Info.plist` and the icon together, and an arm64 Mac
 refuses code whose signature does not cover what is there.
 
-**The romset is still a command-line argument**, so a double-click starts
-nothing yet. The bundle is launched from a terminal:
+**The ROMs are built in**, so the bundle needs no romset; `--romset <ZIP>`
+replaces them when given. The BASIC cartridge is still a command-line
+argument, so a double-click starts the machine with an empty slot — the
+`Machine` menu inserts one. The bundle is launched from a terminal with a
+cartridge like this:
 
 ```sh
 open dist/macos-aarch64/rusto770.app --args --cartridge "$PWD/roms/basic.m7"

@@ -242,13 +242,18 @@ three slots that could not be saved from the keyboard.
 
 ## Where the ROMs go
 
-**They are not in this repository and never will be**: the Thomson ROMs are not
-redistributable. `roms/` is gitignored and is where they are expected.
+**The two ROMs the machine needs are built in**, from
+`crates/to7-desktop/bundled/`, and are not this project's work: see that
+directory's `README.md` for whose they are and on what footing they are
+redistributed. Nothing needs to be installed.
 
-Two files are needed, read straight out of a MAME `to770` romset zip under
-MAME's own names — `to770.i29`, the monitor, and `tha010_ef6846p.i33`, the
-MC6846's internal ROM. The archive can be used exactly as it comes; nothing
-needs unpacking.
+`--romset <ZIP>` replaces them with a MAME `to770` romset, read straight out
+of the archive under MAME's own names — `to770.i29`, the monitor, and
+`tha010_ef6846p.i33`, the MC6846's internal ROM. The archive can be used
+exactly as it comes; nothing needs unpacking.
+
+Everything else is not built in and is not in the repository. `roms/` is
+gitignored and is where it is expected.
 
 A cartridge image is a raw Memo7 dump, bank *n* at offset *n* x 16 KB. A
 cassette image is a `.k7`, which is just as copyrighted and goes in the same

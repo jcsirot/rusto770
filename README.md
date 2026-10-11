@@ -136,7 +136,7 @@ The full evidence, including what was **not** compared, is in
 committed under `crates/to7-desktop/bundled/`, and are **not** this project's
 work or under its licence: see that directory's
 [README](crates/to7-desktop/bundled/README.md). A MAME `to770` romset zip can
-still be given as the first argument and then wins. A BASIC 1.0 cartridge image
+still be given with `--romset` and then wins. A BASIC 1.0 cartridge image
 (`.m7`) is optional and is not included.
 
 The Rust toolchain is pinned by `rust-toolchain.toml`. Then:

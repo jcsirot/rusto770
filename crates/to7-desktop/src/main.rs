@@ -1133,9 +1133,10 @@ impl Emulator {
 
     /// Puts a cartridge in, from a file chosen in the host's own dialog.
     ///
-    /// The same loader `--cartridge` uses, so the same refusals — by name and
-    /// size — and, as for a tape, they are said in a dialog. Cancelling
-    /// changes nothing.
+    /// The same loader `--cartridge` uses, so the same refusals — an image
+    /// that is not a legal cartridge size is turned away, and the file's name
+    /// is not looked at — and, as for a tape, they are said in a dialog.
+    /// Cancelling changes nothing.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn choose_cartridge(&mut self) {
         let Some(path) = rfd::FileDialog::new()
@@ -1603,11 +1604,11 @@ impl Emulator {
         self.system.bus_mut().set_cassette_recording(false);
         self.deck.take_back(self.system.bus());
         self.system = System::new(build(&self.roms, self.cartridge.as_ref(), &self.deck));
-        self.listen();
         // A machine that had trapped is a new one now and runs again, as it
         // does after a slot is loaded. Without this a reset, or a cartridge
         // swap, would leave the window up on a frozen frame.
         self.stopped = false;
+        self.listen();
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.
         self.aim_the_pen();
