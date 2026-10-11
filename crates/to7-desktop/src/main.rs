@@ -1604,6 +1604,10 @@ impl Emulator {
         self.deck.take_back(self.system.bus());
         self.system = System::new(build(&self.roms, self.cartridge.as_ref(), &self.deck));
         self.listen();
+        // A machine that had trapped is a new one now and runs again, as it
+        // does after a slot is loaded. Without this a reset, or a cartridge
+        // swap, would leave the window up on a frozen frame.
+        self.stopped = false;
         // The new machine knows nothing about the pen, and the cursor has not
         // moved: tell it where the pen is rather than wait for the next move.
         self.aim_the_pen();
