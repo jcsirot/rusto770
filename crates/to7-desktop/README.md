@@ -6,7 +6,7 @@ speaker, and the machine running at its own speed — no joysticks.
 ## Running it
 
 ```sh
-cargo run --release -p to7-desktop -- roms/to770.zip --cartridge roms/basic.m7
+cargo run --release -p to7-desktop -- --cartridge roms/basic.m7
 ```
 
 **`--release`, and it matters.** A debug build is far too slow to keep a
@@ -18,7 +18,7 @@ A `.k7` cassette goes in with `--cassette`, and the names it holds are printed
 before the window opens:
 
 ```sh
-cargo run --release -p to7-desktop -- roms/to770.zip \
+cargo run --release -p to7-desktop -- --romset roms/to770.zip \
     --cartridge roms/basic.m7 --cassette ~/tapes/something.k7
 ```
 
@@ -50,7 +50,7 @@ first one on a tape of three would be a guess dressed up as a fact.
 
 | option | what it does |
 |---|---|
-| `<ROMSET>` | the MAME romset zip, positional and required |
+| `--romset <ZIP>` | a MAME romset zip to use instead of the ROMs built in |
 | `--version` | the About box's text; `-V` gives the version alone |
 | `--cartridge <IMAGE>` | a `.m7` image for the slot |
 | `--cassette <IMAGE>` | a `.k7` image for the tape reader |

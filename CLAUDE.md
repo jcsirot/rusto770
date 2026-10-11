@@ -47,10 +47,20 @@ that did nothing: clean the crate before trusting a clean sheet.
 
 ## Invariants — do not break these without discussing it first
 
-**`to7-core` takes its ROMs as bytes and opens no files.** The Thomson ROMs
-are not redistributable and are not in this repository, so a machine that could
-only be built from a path could not be tested at all. The tool reads the romset
-zip and hands the bytes over.
+**`to7-core` takes its ROMs as bytes and opens no files.** A machine that
+could only be built from a path could not be tested at all. The tool reads the
+romset zip, or `to7-desktop` hands over the ones it embeds, and either way the
+bytes are all `to7-core` sees.
+
+**The two ROMs `to7-desktop` embeds are committed, and they are not ours.**
+`crates/to7-desktop/bundled/` holds the monitor and the MC6846's internal ROM,
+which belong to their original rights holders and are redistributed on the
+tolerance every emulator of this machine relies on, not under any licence. The
+directory's `README.md` says so and must keep saying so; the project's
+Apache-2.0 does not cover those files, and nothing should suggest it does. That
+is a decision taken knowingly by the author. **Do not widen it without asking**:
+the BASIC cartridge, a cassette image or any other Thomson software does not go
+in the repository on the strength of it, and `roms/` stays gitignored.
 
 **`m6809` knows nothing about the TO7/70.** No machine-specific address, no
 peripheral, no `to7` import. It talks to the world only through `Bus`.
@@ -388,8 +398,9 @@ not a bug.
   and `crates/m6809/tests/aliases.rs` says why: an alias is right exactly when
   it matches its twin, the twin is already in the corpus, and that test
   compares the two over the whole input space.
-- ROMs are not redistributable and are never committed. They go in `roms/`,
-  which is gitignored.
+- The two ROMs the emulator embeds live in `crates/to7-desktop/bundled/` and
+  are committed (see the invariant above). Everything else — the full romset,
+  cartridges, tapes — goes in `roms/`, which is gitignored.
 
 ## Known open questions
 

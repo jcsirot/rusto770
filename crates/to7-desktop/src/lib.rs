@@ -30,6 +30,7 @@
 
 pub mod about;
 pub mod audio;
+pub mod bundled;
 pub mod keymap;
 pub mod pace;
 pub mod scale;

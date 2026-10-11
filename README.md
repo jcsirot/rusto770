@@ -132,16 +132,17 @@ The full evidence, including what was **not** compared, is in
 
 ## Quick start
 
-**ROMs are required and not included.** The Thomson ROMs are not
-redistributable. Put a MAME `to770` romset zip in `roms/`, which is
-gitignored; the emulator reads `to770.i29` (the monitor) and
-`tha010_ef6846p.i33` (the MC6846's internal ROM) straight out of it. A BASIC
-1.0 cartridge image (`.m7`) is optional.
+**The ROMs are built in.** The monitor and the MC6846's internal ROM are
+committed under `crates/to7-desktop/bundled/`, and are **not** this project's
+work or under its licence: see that directory's
+[README](crates/to7-desktop/bundled/README.md). A MAME `to770` romset zip can
+still be given as the first argument and then wins. A BASIC 1.0 cartridge image
+(`.m7`) is optional and is not included.
 
 The Rust toolchain is pinned by `rust-toolchain.toml`. Then:
 
 ```sh
-cargo run --release -p to7-desktop -- roms/to770.zip --cartridge roms/basic.m7
+cargo run --release -p to7-desktop -- --cartridge roms/basic.m7
 ```
 
 Use `--release`: a debug build is too slow to keep a frame and the window
@@ -166,8 +167,8 @@ The first command needs only Docker with buildx and produces Linux x86_64,
 Linux aarch64 and Windows x86_64. The second runs on macOS with Xcode's
 command line tools and produces macOS x86_64 and aarch64. Two programs are
 shipped: the emulator, `rusto770` — on macOS also as a `rusto770.app` bundle
-that carries its icon — and the converters, `to7-tools`. No ROM is
-bundled.
+that carries its icon — and the converters, `to7-tools`. The emulator
+embeds the monitor and the MC6846's ROM, from `bundled/`.
 
 `.github/workflows/release.yml` runs the same two steps and publishes archives
 on a `v*` tag; `pr.yml` and `main.yml` run formatting, Clippy (also for
@@ -292,8 +293,10 @@ pieces alike — `m6809`, a 6809 with no dependencies and no `std`, and
 all: a CPU core is a brick somebody builds with, and a licence that decides
 what the rest of their program has to be is a brick most people put back down.
 
-**No Thomson ROM is covered by any of this**, because none is here. The ROMs
-and the `.k7` and `.m7` images are not redistributable and are not in this
+**No Thomson ROM is covered by any of this.** The two ROMs under
+[`crates/to7-desktop/bundled/`](crates/to7-desktop/bundled/README.md) are not
+the author's work and are redistributed without any licence, on tolerance; that
+directory's README says so. The `.k7` and `.m7` images are not in the
 repository; see [`crates/to7-desktop/README.md`](crates/to7-desktop/README.md)
 for where they are expected.
 

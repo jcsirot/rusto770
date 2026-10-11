@@ -56,7 +56,8 @@ macro_rules! body {
             "The MC6809E, the video, the keyboard, the light pen and the ",
             "cassette – written from the Motorola and Thomson datasheet.\n",
             "\n",
-            "No ROM is included. The Thomson ROMs are not redistributable.\n",
+            "The Thomson ROMs built in are not the author's work and are not ",
+            "under this licence; see bundled/README.md in the repository.\n",
             "\n",
             "Copyright © 2026 Jean-Christophe Sirot\n",
             env!("CARGO_PKG_REPOSITORY"),
@@ -72,8 +73,8 @@ macro_rules! body {
 /// dialog given a blank last line puts a blank last line in the box.
 ///
 /// The line about the ROMs is not an apology, it is the answer to the question
-/// somebody opening this box is most likely to have — the window is up, the
-/// screen is blank, and nothing said why. See this crate's `README.md`.
+/// somebody opening this box is most likely to have — whose they are, and
+/// whether the licence below covers them. It does not. See `bundled/README.md`.
 pub const TEXT: &str = concat!("rusto770 ", body!());
 
 /// The same text with the program's name taken off the front, for `clap`.

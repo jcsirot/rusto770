@@ -4,7 +4,8 @@
 /dist/
 **/*.rs.bk
 
-# Thomson ROMs are not redistributable: drop them here by hand.
+# The full romset and any cartridge or tape: drop them here by hand. The two ROMs
+# the emulator embeds are committed, under crates/to7-desktop/bundled/.
 /roms/*
 !/roms/README.md
 

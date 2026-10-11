@@ -50,11 +50,12 @@ mod speaker;
     long_version = to7_desktop::about::BODY
 )]
 struct Options {
-    /// The MAME romset zip holding the monitor and the MC6846's ROM.
+    /// A MAME romset zip holding the monitor and the MC6846's ROM, instead of
+    /// the ones built in.
     ///
-    /// The ROMs are not redistributable and are not in this repository. See
-    /// this crate's `README.md`.
-    romset: PathBuf,
+    /// See `bundled/README.md` for those, and whose they are.
+    #[arg(long, value_name = "ZIP")]
+    romset: Option<PathBuf>,
 
     /// A `.m7` cartridge image to put in the slot.
     #[arg(long, value_name = "IMAGE")]
@@ -97,7 +98,10 @@ const DEFAULT_SCALE: u32 = 4;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse();
 
-    let roms = to7_files::romset::load(&options.romset)?;
+    let roms = match options.romset.as_deref() {
+        Some(path) => to7_files::romset::load(path)?,
+        None => to7_desktop::bundled::roms(),
+    };
     let cartridge = options
         .cartridge
         .as_deref()

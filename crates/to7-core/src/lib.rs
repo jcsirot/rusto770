@@ -15,9 +15,8 @@
 //!
 //! # It holds no files
 //!
-//! The ROMs arrive as bytes and nothing here opens one. The Thomson ROMs are
-//! not redistributable and are not in this repository, so a crate that needed
-//! them to be testable would not be testable at all.
+//! The ROMs arrive as bytes and nothing here opens one. A crate that needed
+//! a path to be given its ROMs would not be testable at all.
 //!
 //! # How far it goes
 //!
