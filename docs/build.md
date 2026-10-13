@@ -23,13 +23,21 @@ dist/
   linux-aarch64/to7-tools
   windows-x86_64/rusto770.exe
   windows-x86_64/to7-tools.exe
+  windows-x86_64/rusto770-<version>-setup.exe
   macos-x86_64/rusto770.app
   macos-x86_64/rusto770
   macos-x86_64/to7-tools
+  macos-x86_64/rusto770-<version>-macos-x86_64.dmg
   macos-aarch64/rusto770.app
   macos-aarch64/rusto770
   macos-aarch64/to7-tools
+  macos-aarch64/rusto770-<version>-macos-aarch64.dmg
 ```
+
+The two installers are the ones a person downloads: the `.dmg` for a Mac, the
+`-setup.exe` for Windows. They are built from the same executables as the rest,
+and the release publishes them as they are, beside the archives; see
+[In CI](#in-ci).
 
 **The binary is `rusto770` and the crate is `to7-desktop`.** On macOS that is
 not a preference: `cargo run` starts the executable with no bundle around it,
@@ -94,6 +102,16 @@ what keeps the image reproducible and free of a click-through licence; the ABI
 difference matters to someone linking C++ against us and to nobody running an
 emulator. `+crt-static` links the runtime in, and the resulting `.exe` was
 checked to import only system DLLs — it travels alone.
+
+The installer, `rusto770-<version>-setup.exe`, is built in the same stage by
+`makensis` from Debian's `nsis` package, from `installer/windows/rusto770.nsi`.
+It is a compiler that runs on Linux and writes a Windows program, so it needs
+no Windows machine. It copies both executables into `Program Files`, adds a
+Start menu entry, and registers an uninstaller in Apps & Features. It asks for
+administrator rights, because `Program Files` requires them. Uninstalling leaves
+the save states, which live in the user's data folder. The installer is not
+signed: SmartScreen warns about an unknown publisher until a certificate is
+bought, which the project has not done.
 
 ### The Windows icon
 
@@ -170,6 +188,12 @@ script is run by hand when the SVG changes, so neither a release build nor CI
 needs its tools. The same script writes the Windows `.ico`; see "The Windows
 icon" above. It rasterises the SVG at the ten sizes an `.icns` holds with
 `resvg` (`cargo install resvg`) and assembles them with `iconutil`.
+
+The disk image, `rusto770-<version>-macos-<arch>.dmg`, is written by the same
+script with `hdiutil`, one per architecture. It holds the bundle beside a link to
+`/Applications`, so the window it opens on shows where to drag the application.
+It holds the emulator only; `to7-tools` is a command-line tool and is not in it.
+The version comes from the same place as the bundle's.
 
 The bundle is signed **ad hoc** (`codesign --sign -`). That identifies nobody —
 Gatekeeper still asks on first launch, as it did for the bare executable — but

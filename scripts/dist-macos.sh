@@ -48,6 +48,10 @@ TOOLS="to7-tools"
 
 # What goes in the bundle beside the executable.
 PLIST="crates/to7-desktop/macos/Info.plist"
+# The disk image's background, drawn by `scripts/make-dmg-background.py`.
+BACKGROUND="crates/to7-desktop/macos/dmg/background.tiff"
+# Lays out the disk image's window in Finder: see that file.
+LAYOUT="scripts/dmg-layout.applescript"
 ICNS="crates/to7-desktop/assets/rusto770.icns"
 
 # Where the container's `--output type=local,dest=...` put its own directories.
@@ -83,6 +87,23 @@ if [ -z "$version" ]; then
   echo "dist-macos.sh: no version under [workspace.package] in Cargo.toml." >&2
   exit 1
 fi
+
+# A failure part-way through an image (a `set -e` exit after the attach, say)
+# must not leave a volume mounted or a writable image on the disk. These are
+# what the disk-image block below may have made, and the trap detaches and
+# removes whichever of them exist. They are cleared as each one is finished.
+mnt=""
+stage=""
+rw_dir=""
+cleanup() {
+  if [ -n "$mnt" ]; then
+    hdiutil detach -quiet "$mnt" 2>/dev/null ||
+      hdiutil detach -quiet -force "$mnt" 2>/dev/null || true
+  fi
+  if [ -n "$stage" ]; then rm -rf "${stage:?}"; fi
+  if [ -n "$rw_dir" ]; then rm -rf "${rw_dir:?}"; fi
+}
+trap cleanup EXIT
 
 # aarch64 first: it is the native one on every Mac sold since 2020, so if
 # something is wrong with the toolchain it fails on the cheap build.
@@ -129,6 +150,66 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   # `Info.plist` is what breaks that seal, so it is made again over the whole.
   codesign --force --sign - "$app"
   codesign --verify --strict "$app"
+
+  # The disk image a Mac user drags from: the bundle beside a link to
+  # /Applications, on a window laid out the way a drag is meant to read. It
+  # holds the emulator alone; `to7-tools` is a command-line tool and stays
+  # beside the bundle, as in the archives. The name carries the version and
+  # the architecture the way the archives do.
+  #
+  # `ditto` rather than `cp -R`: it is the copy Apple's own tools use for
+  # bundles, and it keeps the extended attributes a signed bundle carries.
+  dmg="$out/$APP-$version-macos-$arch.dmg"
+  volname="$APP $version"
+  stage=$(mktemp -d)
+  ditto "$app" "$stage/$APP.app"
+  ln -s /Applications "$stage/Applications"
+
+  # The image is made writable first, because the window's layout is a set of
+  # settings Finder writes into the image's `.DS_Store`, and a compressed
+  # image cannot be written to. It is converted to a compressed one at the end.
+  # The room is the staged size plus forty megabytes for the background and
+  # Finder's own files.
+  rw_dir=$(mktemp -d)
+  rw="$rw_dir/rw.dmg"
+  size=$(( $(du -sm "$stage" | cut -f1) + 40 ))
+  hdiutil create -quiet -volname "$volname" -srcfolder "$stage" \
+    -fs HFS+ -format UDRW -size "${size}m" -ov "$rw"
+  rm -rf "${stage:?}"
+  stage=""
+
+  # Mounted where hdiutil puts it, under /Volumes, because Finder only knows
+  # the disks it can see there: a mount anywhere else is refused by name
+  # ("cannot get disk"). The mount point is read back rather than assumed,
+  # since hdiutil adds a number to the name when another volume has it.
+  mnt=$(hdiutil attach -readwrite -noverify -noautoopen "$rw" |
+    awk -F'\t' '/Apple_HFS|Apple_APFS/ { print $3; exit }')
+  test -n "$mnt"
+  disk=$(basename "$mnt")
+  # A folder whose name starts with a dot is hidden from the Finder, which is
+  # what keeps the picture out of the window it is drawn behind.
+  mkdir "$mnt/.background"
+  cp "$BACKGROUND" "$mnt/.background/background.tiff"
+
+  # Positions, size and background are set by Finder, through AppleScript. The
+  # coordinates are the ones `scripts/make-dmg-background.py` draws the arrow
+  # between. This needs a Finder to talk to: on a Mac it asks, once, for
+  # permission to control Finder. Where there is no Finder session (a CI
+  # runner, say) the layout is skipped and the image is still a working disk
+  # image, plain instead of styled, so a release is not held up by it.
+  if ! osascript "$LAYOUT" "$disk"
+  then
+    echo "dist-macos.sh: no Finder to lay out $disk; the image is plain." >&2
+  fi
+  # Finder writes `.DS_Store` when the window closes, and not before.
+  sync
+  hdiutil detach -quiet "$mnt" || hdiutil detach -quiet -force "$mnt"
+  mnt=""
+
+  rm -f "$dmg"
+  hdiutil convert -quiet "$rw" -format UDZO -imagekey zlib-level=9 -o "$dmg"
+  rm -rf "${rw_dir:?}"
+  rw_dir=""
 done
 
 echo

@@ -83,6 +83,13 @@ check. So `to7-desktop` carries its own copy of the workspace lints with
 `#[allow(unsafe_code)]` with a `SAFETY` comment. Every other crate is
 untouched. A second `unsafe` anywhere is a discussion, not a precedent.
 
+That discussion has happened once. The Windows release build is a GUI program
+(`windows_subsystem = "windows"` in `to7-desktop`'s `main.rs`), so it has no
+console, and `attach_parent_console` calls `AttachConsole` to get back the
+terminal it was started from, which `--version` and `--help` need. It is the
+second `unsafe` call, the author accepted it knowingly, and it is `#[cfg]`'d to
+the Windows release build alone. It is still not a precedent for a third.
+
 **`to7-core` takes its cartridge as bytes too.** A `.m7` image is a raw dump
 and the crate opens no file to get one: `Cartridge::load` takes a slice, and
 the tool reads the file. Same rule as the ROMs, same reason — the image is not

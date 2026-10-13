@@ -8,6 +8,15 @@
 //!
 //! Read `README.md` in this directory for how to run it.
 
+// A release build for Windows is a GUI program. Without this it is a console
+// one, and every double-click opens a terminal window beside the emulator.
+// Debug builds keep the console, so `cargo run` still shows the diagnostics
+// where they are read.
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -95,7 +104,32 @@ struct Options {
 /// noticeably cramped; 5x is most of a laptop screen.
 const DEFAULT_SCALE: u32 = 4;
 
+/// Attaches the standard streams to the console the program was started from.
+///
+/// A GUI-subsystem executable has none, so `--version`, `--help` and the
+/// diagnostics would vanish when it is run from a terminal. With no parent
+/// console, as after a double-click, the call fails and nothing is attached,
+/// which is what is wanted.
+///
+/// This is the second `unsafe` call in the workspace, after the menu's
+/// `init_for_hwnd`, and `CLAUDE.md` asks for such a call to be discussed. Its
+/// argument is a process id (`ATTACH_PARENT_PROCESS`), not a pointer or a
+/// handle, so the call cannot touch memory it does not own.
+#[cfg(all(target_os = "windows", not(debug_assertions)))]
+#[allow(unsafe_code)]
+fn attach_parent_console() {
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    // SAFETY: `AttachConsole` reads a process id and nothing else; see above.
+    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(target_os = "windows", not(debug_assertions)))]
+    attach_parent_console();
+
     let options = Options::parse();
 
     let roms = match options.romset.as_deref() {
