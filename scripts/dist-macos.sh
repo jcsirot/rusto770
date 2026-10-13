@@ -88,6 +88,23 @@ if [ -z "$version" ]; then
   exit 1
 fi
 
+# A failure part-way through an image (a `set -e` exit after the attach, say)
+# must not leave a volume mounted or a writable image on the disk. These are
+# what the disk-image block below may have made, and the trap detaches and
+# removes whichever of them exist. They are cleared as each one is finished.
+mnt=""
+stage=""
+rw_dir=""
+cleanup() {
+  if [ -n "$mnt" ]; then
+    hdiutil detach -quiet "$mnt" 2>/dev/null ||
+      hdiutil detach -quiet -force "$mnt" 2>/dev/null || true
+  fi
+  if [ -n "$stage" ]; then rm -rf "${stage:?}"; fi
+  if [ -n "$rw_dir" ]; then rm -rf "${rw_dir:?}"; fi
+}
+trap cleanup EXIT
+
 # aarch64 first: it is the native one on every Mac sold since 2020, so if
 # something is wrong with the toolchain it fails on the cheap build.
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -153,11 +170,13 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   # image cannot be written to. It is converted to a compressed one at the end.
   # The room is the staged size plus forty megabytes for the background and
   # Finder's own files.
-  rw=$(mktemp -d)/rw.dmg
+  rw_dir=$(mktemp -d)
+  rw="$rw_dir/rw.dmg"
   size=$(( $(du -sm "$stage" | cut -f1) + 40 ))
   hdiutil create -quiet -volname "$volname" -srcfolder "$stage" \
     -fs HFS+ -format UDRW -size "${size}m" -ov "$rw"
-  rm -rf "$stage"
+  rm -rf "${stage:?}"
+  stage=""
 
   # Mounted where hdiutil puts it, under /Volumes, because Finder only knows
   # the disks it can see there: a mount anywhere else is refused by name
@@ -185,10 +204,12 @@ for target in aarch64-apple-darwin x86_64-apple-darwin; do
   # Finder writes `.DS_Store` when the window closes, and not before.
   sync
   hdiutil detach -quiet "$mnt" || hdiutil detach -quiet -force "$mnt"
+  mnt=""
 
   rm -f "$dmg"
   hdiutil convert -quiet "$rw" -format UDZO -imagekey zlib-level=9 -o "$dmg"
-  rm -rf "$(dirname "$rw")"
+  rm -rf "${rw_dir:?}"
+  rw_dir=""
 done
 
 echo

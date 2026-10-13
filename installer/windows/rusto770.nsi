@@ -52,7 +52,9 @@ VIAddVersionKey "FileDescription" "${APPNAME} installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
-VIAddVersionKey "LegalCopyright" "Apache License 2.0"
+; The same line as the executable's own resource (crates/to7-desktop/build.rs),
+; so the installer and the program it installs say the same thing.
+VIAddVersionKey "LegalCopyright" "© 2026 Jean-Christophe Sirot — Apache-2.0"
 
 !include "MUI2.nsh"
 
