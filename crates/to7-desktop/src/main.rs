@@ -25,6 +25,7 @@ use clap::Parser;
 use pixels::{Pixels, SurfaceTexture};
 use to7_core::{Machine, System};
 use to7_desktop::keymap::{self, Host, Modifier, Named};
+use to7_desktop::osd::{self, Osd};
 use to7_desktop::pace::{self, Pace};
 use to7_desktop::scale;
 use to7_desktop::states::{self, Shelf};
@@ -1006,6 +1007,8 @@ struct Emulator {
     /// The sound card, if there is one to play on. `None` when it could not be
     /// opened: the machine runs silent rather than not at all.
     speaker: Option<speaker::Speaker>,
+    /// The confirmation on screen, if one is still up. See `osd`.
+    osd: Osd,
 }
 
 impl std::fmt::Debug for Emulator {
@@ -1083,6 +1086,7 @@ impl Emulator {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             menu: menu::Bar::new(),
             speaker,
+            osd: Osd::default(),
         };
         emulator.listen();
         emulator
@@ -1702,6 +1706,7 @@ impl Emulator {
                     self.shelf.configuration(),
                     path.display()
                 );
+                self.osd.show(osd::saved(slot), Instant::now());
                 self.occupied = self.shelf.occupied();
             }
             Err(e) => self.complain("No save state was written", &e.to_string()),
@@ -1738,6 +1743,7 @@ impl Emulator {
                 slot.number(),
                 self.shelf.configuration()
             );
+            self.osd.show(osd::empty(slot), Instant::now());
             self.occupied = self.shelf.occupied();
             return;
         }
@@ -1770,6 +1776,7 @@ impl Emulator {
                     self.shelf.configuration(),
                     path.display()
                 );
+                self.osd.show(osd::loaded(slot), Instant::now());
                 self.feedback();
             }
             Err(e) => self.complain(
@@ -1812,11 +1819,14 @@ impl Emulator {
     /// turns "I saw something odd" into something the comparison machinery can
     /// pick up, and it is why the encoder is in `to7-files` rather than in
     /// either caller.
-    fn screenshot(&self) {
+    fn screenshot(&mut self) {
         let path = stamped_path("png");
         let png = to7_files::screenshot::png(&self.system.bus().frame());
         match std::fs::write(&path, png) {
-            Ok(()) => eprintln!("wrote {}", path.display()),
+            Ok(()) => {
+                eprintln!("wrote {}", path.display());
+                self.osd.show(osd::screenshot(), Instant::now());
+            }
             Err(e) => eprintln!("{}: {e}", path.display()),
         }
     }
@@ -1890,6 +1900,9 @@ impl Emulator {
             size.height,
             pixels.frame_mut(),
         );
+        if let Some(text) = self.osd.current(Instant::now()) {
+            osd::draw(text, size.width, size.height, pixels.frame_mut());
+        }
         if let Err(e) = pixels.render() {
             eprintln!("the frame could not be drawn: {e}");
         }
