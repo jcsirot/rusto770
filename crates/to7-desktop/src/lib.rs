@@ -32,6 +32,7 @@ pub mod about;
 pub mod audio;
 pub mod bundled;
 pub mod keymap;
+pub mod osd;
 pub mod pace;
 pub mod scale;
 pub mod states;
