@@ -9,7 +9,7 @@ repository.workspace = true
 
 [dependencies]
 m6809 = { path = "../m6809" }
-logos = "0.15"
+logos = "0.16"
 
 [lints]
 workspace = true
