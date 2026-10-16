@@ -142,10 +142,10 @@ pub fn crossings(samples: &[i32]) -> Vec<u64> {
         } else {
             level
         };
-        if let (Some(before), Some(after)) = (level, now) {
-            if before != after {
-                out.push(i as u64);
-            }
+        if let (Some(before), Some(after)) = (level, now)
+            && before != after
+        {
+            out.push(i as u64);
         }
         level = now;
     }

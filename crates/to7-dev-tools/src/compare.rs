@@ -606,18 +606,18 @@ impl Outcome {
             .rev()
             .enumerate()
             .find_map(|(back, m)| m.ours.peripheral.map(|addr| (back, m, addr)));
-        if let Some((back, m, addr)) = touched {
-            if Some(addr) != read {
-                let when = match back {
-                    0 => "the last matching instruction".to_owned(),
-                    n => format!("{} instructions before the difference", n + 1),
-                };
-                hints.push(format!(
-                    "${:04X} touched ${addr:04X} — {when}: {}",
-                    m.ours.pc,
-                    region_of(addr)
-                ));
-            }
+        if let Some((back, m, addr)) = touched
+            && Some(addr) != read
+        {
+            let when = match back {
+                0 => "the last matching instruction".to_owned(),
+                n => format!("{} instructions before the difference", n + 1),
+            };
+            hints.push(format!(
+                "${:04X} touched ${addr:04X} — {when}: {}",
+                m.ours.pc,
+                region_of(addr)
+            ));
         }
 
         match &self.divergence {

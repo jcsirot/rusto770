@@ -93,14 +93,14 @@ fn warnings(file: &File) -> Vec<String> {
             "the tape stops before the program's end block: the dump is cut short".to_string(),
         );
     }
-    if let Ok(stored) = basic::program(file) {
-        if !stored.length_agrees() {
-            warnings.push(format!(
-                "the header gives {} bytes of program and {} follow",
-                stored.declared_length,
-                stored.program.len()
-            ));
-        }
+    if let Ok(stored) = basic::program(file)
+        && !stored.length_agrees()
+    {
+        warnings.push(format!(
+            "the header gives {} bytes of program and {} follow",
+            stored.declared_length,
+            stored.program.len()
+        ));
     }
     warnings
 }

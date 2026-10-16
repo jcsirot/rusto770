@@ -441,10 +441,10 @@ impl K7 {
                 }
                 Kind::End => {}
             }
-            if let Some(file) = &mut open {
-                if !block.is_intact() {
-                    file.damaged.push(block.offset);
-                }
+            if let Some(file) = &mut open
+                && !block.is_intact()
+            {
+                file.damaged.push(block.offset);
             }
             if block.kind == Kind::End {
                 if let Some(file) = &mut open {

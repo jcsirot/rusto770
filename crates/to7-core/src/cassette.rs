@@ -122,7 +122,7 @@ const HALF_PERIODS_ZERO: u64 = 10;
 /// between 106 and 113, so the cut sits ten cycles clear of either group. The
 /// spread is this emulator's sampling, not the ROM's — it reloads the timer
 /// with 79 and 111 and nothing else.
-const HALF_PERIOD_MID: u64 = (HALF_PERIOD_ONE + HALF_PERIOD_ZERO) / 2;
+const HALF_PERIOD_MID: u64 = u64::midpoint(HALF_PERIOD_ONE, HALF_PERIOD_ZERO);
 
 /// How long `CTO` may stand still before the burst under the head is taken to
 /// be finished: two bits.
