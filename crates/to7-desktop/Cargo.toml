@@ -69,7 +69,7 @@ cpal = "0.18"
 # pins 1.89. The toolchain decides, here as everywhere.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 muda = "0.19"
-rfd = "0.15"
+rfd = "0.17"
 
 # The Windows executable's icon, compiled into the `.exe` as a resource by
 # `build.rs`. A build dependency: it runs at compile time and none of it is in
