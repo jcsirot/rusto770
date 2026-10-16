@@ -31,7 +31,7 @@ winit = "0.30"
 # What it is *not* used for is scaling. The frame is drawn at the window's own
 # size by `scale.rs`, which is ours and has tests; `pixels` carries the result
 # across and nothing more.
-pixels = "0.15"
+pixels = "0.17"
 # The romset, the cartridge and a starting cassette come from the command
 # line. The cassette is also the one thing that can be changed afterwards,
 # through the menu below; everything else is settled before the window opens.
