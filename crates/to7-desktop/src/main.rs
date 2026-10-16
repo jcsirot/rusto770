@@ -745,17 +745,17 @@ mod menu {
             #[cfg(target_os = "windows")]
             {
                 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                if let Ok(handle) = window.window_handle() {
-                    if let RawWindowHandle::Win32(win32) = handle.as_raw() {
-                        // SAFETY: `init_for_hwnd` requires a valid window
-                        // handle. This one comes from `winit`, out of the
-                        // `window` borrowed for the length of this call, so it
-                        // names a window that exists while the call runs.
-                        // The only `unsafe` in the workspace: see this crate's
-                        // `Cargo.toml`.
-                        #[allow(unsafe_code)]
-                        let _ = unsafe { self.root.init_for_hwnd(isize::from(win32.hwnd)) };
-                    }
+                if let Ok(handle) = window.window_handle()
+                    && let RawWindowHandle::Win32(win32) = handle.as_raw()
+                {
+                    // SAFETY: `init_for_hwnd` requires a valid window
+                    // handle. This one comes from `winit`, out of the
+                    // `window` borrowed for the length of this call, so it
+                    // names a window that exists while the call runs.
+                    // The only `unsafe` in the workspace: see this crate's
+                    // `Cargo.toml`.
+                    #[allow(unsafe_code)]
+                    let _ = unsafe { self.root.init_for_hwnd(isize::from(win32.hwnd)) };
                 }
             }
         }
