@@ -838,10 +838,11 @@ pub fn run_pressing_at(
         if system.cpu().cycles + MAME_RESET_CHARGE >= probe.max_cycles {
             break;
         }
-        if press_at > 0 && system.cpu().cycles >= press_at {
-            if let Some(key) = probe.hold {
-                system.bus_mut().inner.set_key(key, true);
-            }
+        if press_at > 0
+            && system.cpu().cycles >= press_at
+            && let Some(key) = probe.hold
+        {
+            system.bus_mut().inner.set_key(key, true);
         }
         match system.step() {
             Ok(step) => match step.kind {
@@ -1529,10 +1530,10 @@ fn low_or_high(low: bool) -> &'static str {
 #[cfg(test)]
 fn byte_at(assembled: &asm6809::Assembled, addr: u16) -> u8 {
     for (base, bytes) in assembled.segments() {
-        if let Some(offset) = addr.checked_sub(base).map(usize::from) {
-            if offset < bytes.len() {
-                return bytes[offset];
-            }
+        if let Some(offset) = addr.checked_sub(base).map(usize::from)
+            && offset < bytes.len()
+        {
+            return bytes[offset];
         }
     }
     panic!("nothing is assembled at ${addr:04X}");

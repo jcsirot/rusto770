@@ -137,14 +137,14 @@ fn place(statements: &[Statement]) -> Result<Placement<'_>, Error> {
             origin.get_or_insert(target);
         }
 
-        if let Some(label) = &statement.label {
-            if symbols.insert(label.name.clone(), addr).is_some() {
-                return Err(Error::new(
-                    label.line,
-                    label.column,
-                    format!("label `{}` is already defined", label.name),
-                ));
-            }
+        if let Some(label) = &statement.label
+            && symbols.insert(label.name.clone(), addr).is_some()
+        {
+            return Err(Error::new(
+                label.line,
+                label.column,
+                format!("label `{}` is already defined", label.name),
+            ));
         }
 
         // Where this statement goes, before it moves the counter on.
@@ -411,11 +411,11 @@ fn push(segments: &mut Vec<Segment>, addr: u16, bytes: Vec<u8>) {
     if bytes.is_empty() {
         return;
     }
-    if let Some(last) = segments.last_mut() {
-        if last.addr.wrapping_add(last.bytes.len() as u16) == addr {
-            last.bytes.extend_from_slice(&bytes);
-            return;
-        }
+    if let Some(last) = segments.last_mut()
+        && last.addr.wrapping_add(last.bytes.len() as u16) == addr
+    {
+        last.bytes.extend_from_slice(&bytes);
+        return;
     }
     segments.push(Segment { addr, bytes });
 }

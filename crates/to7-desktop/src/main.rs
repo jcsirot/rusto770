@@ -2006,12 +2006,12 @@ impl ApplicationHandler for Emulator {
                 // A shortcut, or nothing. The machine hears none of it: the
                 // TO7/70 has no key like this modifier, so a character typed
                 // with it down was not meant for the machine.
-                if event.state == ElementState::Pressed && !event.repeat {
-                    if let PhysicalKey::Code(code) = event.physical_key {
-                        if let Some(command) = shortcut(code, self.modifiers) {
-                            self.run(command);
-                        }
-                    }
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && let PhysicalKey::Code(code) = event.physical_key
+                    && let Some(command) = shortcut(code, self.modifiers)
+                {
+                    self.run(command);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {

@@ -251,11 +251,11 @@ impl LightPen {
         let mut fired = 0;
         let mut step = 0;
         while step <= STEPS {
-            if let Some(cycle) = self.pulse_cycle(step) {
-                if crossed(before, after, cycle) {
-                    self.step = step;
-                    fired += 1;
-                }
+            if let Some(cycle) = self.pulse_cycle(step)
+                && crossed(before, after, cycle)
+            {
+                self.step = step;
+                fired += 1;
             }
             step += 1;
         }

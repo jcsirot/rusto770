@@ -112,13 +112,13 @@ fn check(record: &Record) {
                 .map_or_else(String::new, |path| format!(" --cartridge {path}")),
         ));
     }
-    if let Some(path) = &cartridge {
-        if !path.exists() {
-            missing.push(format!(
-                "  {} : the cartridge image — see roms/README.md",
-                path.display()
-            ));
-        }
+    if let Some(path) = &cartridge
+        && !path.exists()
+    {
+        missing.push(format!(
+            "  {} : the cartridge image — see roms/README.md",
+            path.display()
+        ));
     }
     if !missing.is_empty() {
         eprintln!(

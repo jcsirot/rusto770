@@ -22,6 +22,8 @@
 //! prettier is a different milestone's decision — so the number is reported
 //! for what it is, and [`title`] labels it `tape` rather than `loading`.
 
+use std::fmt::Write as _;
+
 use to7_core::Machine;
 use to7_core::cassette::Tape;
 use to7_files::K7;
@@ -73,7 +75,9 @@ pub fn title(name: Option<&str>, progress: Option<u8>) -> String {
     }
     if let Some(percent) = progress {
         // `tape`, not `loading`: see the module docs for the difference.
-        title.push_str(&format!(" — tape {percent} %"));
+        // Into the title itself rather than through a second `String`;
+        // writing to a `String` cannot fail.
+        let _ = write!(title, " — tape {percent} %");
     }
     title
 }

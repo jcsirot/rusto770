@@ -214,11 +214,10 @@ fn k7_to_bas_files(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn st
     if outcomes.is_empty() {
         return Err(format!("{}: no program on the tape", input.display()).into());
     }
-    if outcomes.len() > 1 {
-        if let Some(directory) = output {
-            std::fs::create_dir_all(directory)
-                .map_err(|e| format!("{}: {e}", directory.display()))?;
-        }
+    if outcomes.len() > 1
+        && let Some(directory) = output
+    {
+        std::fs::create_dir_all(directory).map_err(|e| format!("{}: {e}", directory.display()))?;
     }
     let mut written = 0;
     for outcome in &outcomes {
