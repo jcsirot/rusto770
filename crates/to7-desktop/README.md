@@ -55,6 +55,7 @@ first one on a tape of three would be a guess dressed up as a fact.
 | `--cartridge <IMAGE>` | a `.m7` image for the slot |
 | `--cassette <IMAGE>` | a `.k7` image for the tape reader |
 | `--save-dir <DIR>` | where save states are kept, instead of the user's data directory — see "Save states" |
+| `--screenshot-dir <DIR>` | where screenshots are written, instead of `rusto770` in the user's pictures directory — see "The keys" |
 | `--scale <N>` | the starting scale factor, 1 to 16, default 4 |
 | `--mute` | start with the sound off; `Cmd`+`U` turns it back on |
 
@@ -308,7 +309,7 @@ The frontend keeps one key for itself and puts everything else behind the
 | `Escape` | reset — builds the machine again from the same ROMs, cartridge and tape, with the tape rewound |
 | `Cmd`+`F` | borderless fullscreen, on and off |
 | `Cmd`+`U` | the sound off, or back on — m**u**te, because `M` is behind the same wall as `W` |
-| `Cmd`+`S` | screenshot, written as `to7-<seconds>.png` in the working directory |
+| `Cmd`+`S` | screenshot, written as `to7-<seconds>.png` in `Pictures/rusto770` |
 | `Cmd`+`A` | the About box — on Linux, the same text on the terminal |
 | `Cmd`+`1` … `9` | load that save state slot |
 | `Cmd`+`Option`+`1` … `9` | save to that slot (`Alt` rather than `Option` off a Mac) |
@@ -349,6 +350,15 @@ The screenshot is **the same PNG the tools produce**, from the same encoder in
 `to7-files`: 320 x 200 indexed, one pixel per pixel, no border and no scaling.
 That is the point of it beyond convenience — it turns something noticed by eye
 into a file the comparison machinery can pick up.
+
+It goes in `rusto770` inside the pictures directory each platform defines —
+`~/Pictures` on macOS, the `Pictures` known folder on Windows,
+`XDG_PICTURES_DIR` on Linux — or wherever `--screenshot-dir` says. The
+directory appears with the first screenshot. Not the working directory, which
+is where they used to go: the macOS `.app` starts in `/` and the Windows Start
+menu shortcut in Program Files, and neither can be written to. A screenshot
+that cannot be written says so in a dialog. `src/files.rs` has the rule and its
+tests.
 
 **`Escape` is where the real RESET is.** The TO7/70 has a large RESET button at
 the top left of the machine, which is where `Escape` sits on a modern keyboard.
