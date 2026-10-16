@@ -13,8 +13,9 @@
 //! three are arithmetic or data, and all three are tested here — see
 //! [`scale`], [`pace`] and [`keymap`]. So are the pieces that came after
 //! them: the cassette deck, [`transport`]; where save states are kept and which
-//! slots hold one, [`states`]; and the buffer and filter between the machine's
-//! samples and the sound card, [`audio`] — the card itself is the binary's.
+//! slots hold one, [`states`]; the buffer and filter between the machine's
+//! samples and the sound card, [`audio`] — the card itself is the binary's;
+//! and the confirmations written over the picture for a moment, [`osd`].
 //!
 //! # What is not tested, and why
 //!
@@ -32,6 +33,7 @@ pub mod about;
 pub mod audio;
 pub mod bundled;
 pub mod keymap;
+pub mod osd;
 pub mod pace;
 pub mod scale;
 pub mod states;
