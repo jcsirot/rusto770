@@ -49,7 +49,10 @@ fn read_entry<R: std::io::Read + std::io::Seek>(
     into: &mut [u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
     if archive.index_for_name(name).is_none() {
-        let held: Vec<&str> = archive.file_names().collect();
+        // Only to say what the archive holds instead: a name that does not
+        // decode is left out of the list rather than allowed to replace the
+        // error that matters, which is the missing entry.
+        let held: Vec<_> = archive.file_names().filter_map(Result::ok).collect();
         return Err(format!(
             "{}: no `{name}` in the romset; it holds {}",
             path.display(),
