@@ -43,26 +43,41 @@ use to7_files::savestate::Slot;
 /// How long a message stays on screen.
 pub const DURATION: Duration = Duration::from_secs(2);
 
+/// The message on screen, and since when.
+///
+/// One at a time: a new one replaces the old and starts its own
+/// [`DURATION`], so saving twice in a row shows the second for as long as the
+/// first. `Osd::default()` holds nothing. The time is always handed in rather
+/// than read here, which is what lets the tests cross the end of a message
+/// without waiting for it.
 #[derive(Debug, Default)]
 pub struct Osd {
     shown: Option<(String, Instant)>,
 }
 
+/// What is shown once `slot` has been written.
 #[must_use]
 pub fn saved(slot: Slot) -> String {
     format!("SAVED TO SLOT {}", slot.number())
 }
 
+/// What is shown once `slot` has been loaded and the machine is running it.
 #[must_use]
 pub fn loaded(slot: Slot) -> String {
     format!("LOADED SLOT {}", slot.number())
 }
 
+/// What is shown when `slot` is asked for and holds nothing.
+///
+/// Not a failure, so it has no dialog; this is the only sign of it outside
+/// the terminal.
 #[must_use]
 pub fn empty(slot: Slot) -> String {
     format!("SLOT {} IS EMPTY", slot.number())
 }
 
+/// What is shown once a screenshot has been written. It does not name the
+/// file — the font has no lower case — and stderr still does.
 #[must_use]
 pub fn screenshot() -> String {
     String::from("SCREENSHOT SAVED")

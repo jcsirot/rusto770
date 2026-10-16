@@ -85,6 +85,16 @@ anything about the machine — if timing or a peripheral needs fixing it goes in
 enough to test: the best-fit integer scaling and its centring, the pacing
 arithmetic, and the key table.
 
+The confirmations it writes over the picture — a state saved or loaded, a
+screenshot taken — are drawn into the **window's** buffer, after the frame has
+been scaled into it, and never into the machine's `Frame`. A frame is what the
+machine produced, palette indices out of video RAM, and a frame with a message
+in it is one the machine never made. The screenshot reads the frame again from
+the machine, so the message cannot end up in the PNG, including the one saying
+the PNG was written. `to7-desktop`'s `osd.rs` is the drawing and its tests;
+the font is a private module of its own, so that it can be replaced as one
+file.
+
 ## Decisions in the CPU
 
 **The CPU talks to the world only through the `Bus` trait.** It is generic over

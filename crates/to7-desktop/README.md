@@ -415,6 +415,18 @@ screen makes them about 1.2 times taller than wide. Correcting it means
 independent horizontal and vertical factors; it is a nicety rather than a need
 and is not done.
 
+**Saving, loading and screenshots say so on the picture.** For two seconds, at
+the bottom left, on a darkened band: `SAVED TO SLOT 3`, `LOADED SLOT 3`,
+`SLOT 3 IS EMPTY` or `SCREENSHOT SAVED`. A packaged build has no terminal to
+print to, and a key press with no visible effect looks like one that did
+nothing. Failures keep their dialog; the terminal lines are still printed.
+
+The letters are drawn at the picture's own scale, so they are made of the same
+size of pixel as the machine's, in an 8 x 8 font copied from
+[font8x8](https://github.com/dhepper/font8x8) (public domain) — not the ROM's,
+which is the machine's business. They go into the window and never into the
+machine's frame, so a screenshot taken while one is up does not contain it.
+
 ## Sound
 
 The machine's two sources — the buzzer and the 6-bit DAC — come out of the
