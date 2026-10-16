@@ -24,6 +24,7 @@ use std::time::Instant;
 use clap::Parser;
 use pixels::{Pixels, SurfaceTexture};
 use to7_core::{Machine, System};
+use to7_desktop::files::{self, NoScreenshotDir};
 use to7_desktop::keymap::{self, Host, Modifier, Named};
 use to7_desktop::osd::{self, Osd};
 use to7_desktop::pace::{self, Pace};
@@ -88,6 +89,14 @@ struct Options {
     #[arg(long, value_name = "DIR")]
     save_dir: Option<PathBuf>,
 
+    /// Where screenshots are written, instead of the user's pictures
+    /// directory.
+    ///
+    /// By default they go in `rusto770` inside the platform's own pictures
+    /// directory — see this crate's `README.md`.
+    #[arg(long, value_name = "DIR")]
+    screenshot_dir: Option<PathBuf>,
+
     /// The starting scale factor. The window is resizable and refits itself
     /// whatever this is.
     #[arg(long, default_value_t = DEFAULT_SCALE, value_parser = clap::value_parser!(u32).range(1..=16))]
@@ -151,6 +160,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         report(k7);
     }
     let save_dir = states::save_dir(options.save_dir.as_deref(), dirs::data_dir());
+    let screenshot_dir =
+        files::screenshot_dir(options.screenshot_dir.as_deref(), dirs::picture_dir());
 
     let event_loop = EventLoop::new()?;
     // `Poll` rather than `Wait`: the machine has somewhere to be every 19.968
@@ -162,6 +173,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cartridge,
         Deck::new(cassette.as_ref()),
         save_dir,
+        screenshot_dir,
         options.scale,
         options.mute,
     ))?;
@@ -893,31 +905,13 @@ mod menu {
     }
 }
 
-/// A name beside the program that nothing is using yet: `stem.ext`, then
-/// `stem-2.ext`, and so on.
-///
-/// Every file this frontend writes by itself goes through here, because
-/// nothing it writes is worth overwriting something for. Where a save dialog
-/// exists this is only the name it opens on, and the host asks about
-/// overwriting itself.
-fn free_path(stem: &str, extension: &str) -> PathBuf {
-    let mut path = PathBuf::from(format!("{stem}.{extension}"));
-    for suffix in 2..100 {
-        if !path.exists() {
-            break;
-        }
-        path = PathBuf::from(format!("{stem}-{suffix}.{extension}"));
-    }
-    path
-}
-
-/// A name for a file with nothing of its own to be called after: the second
-/// the machine is in, so that two of them are two files.
-fn stamped_path(extension: &str) -> PathBuf {
-    let stamp = std::time::SystemTime::now()
+/// A free name in `dir` for a file with nothing of its own to be called
+/// after: the second the machine is in, so that two of them are two files.
+fn stamped_path(dir: &Path, extension: &str) -> PathBuf {
+    let since_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    free_path(&format!("to7-{stamp}"), extension)
+        .unwrap_or_default();
+    files::free_path(dir, &files::stamped_stem(since_epoch), extension)
 }
 
 /// The machine, the window it is shown in, and where the loop has got to.
@@ -1009,6 +1003,8 @@ struct Emulator {
     speaker: Option<speaker::Speaker>,
     /// The confirmation on screen, if one is still up. See `osd`.
     osd: Osd,
+    /// Where screenshots go, or `None` when there is nowhere. See `files`.
+    screenshot_dir: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Emulator {
@@ -1030,6 +1026,7 @@ impl Emulator {
         cartridge: Option<to7_files::Image>,
         deck: Deck,
         save_dir: Option<PathBuf>,
+        screenshot_dir: Option<PathBuf>,
         scale: u32,
         mute: bool,
     ) -> Self {
@@ -1048,6 +1045,10 @@ impl Emulator {
                 dir.display()
             ),
             None => eprintln!("{}", states::NoSaveDir),
+        }
+        match &screenshot_dir {
+            Some(dir) => println!("screenshots: in {}", dir.display()),
+            None => eprintln!("{NoScreenshotDir}"),
         }
         let occupied = shelf.occupied();
 
@@ -1087,6 +1088,7 @@ impl Emulator {
             menu: menu::Bar::new(),
             speaker,
             osd: Osd::default(),
+            screenshot_dir,
         };
         emulator.listen();
         emulator
@@ -1339,8 +1341,10 @@ impl Emulator {
             );
             return;
         };
-        let suggested = transport::name_of_image(&image)
-            .map_or_else(|| stamped_path("k7"), |name| free_path(&name, "k7"));
+        let suggested = transport::name_of_image(&image).map_or_else(
+            || stamped_path(Path::new(""), "k7"),
+            |name| files::free_path(Path::new(""), &name, "k7"),
+        );
         let Some(path) = self.choose_save_path(&suggested) else {
             return;
         };
@@ -1813,21 +1817,36 @@ impl Emulator {
         let _ = title;
     }
 
-    /// Writes the frame as a PNG beside wherever the program was run.
+    /// Writes the frame as a PNG in the screenshot directory, which is made
+    /// if it is not there yet.
     ///
     /// The same file the tools produce, from the same encoder: that is what
     /// turns "I saw something odd" into something the comparison machinery can
     /// pick up, and it is why the encoder is in `to7-files` rather than in
     /// either caller.
+    ///
+    /// A failure goes through `complain`, so it has a dialog where there is
+    /// one. It used to be a line on stderr alone, and the commonest failure —
+    /// an installed build writing into a directory it cannot write to — was
+    /// invisible on exactly the builds that have no terminal.
     fn screenshot(&mut self) {
-        let path = stamped_path("png");
+        const TITLE: &str = "No screenshot was written";
+        let Some(dir) = self.screenshot_dir.clone() else {
+            self.complain(TITLE, &NoScreenshotDir.to_string());
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.complain(TITLE, &format!("{}: {e}", dir.display()));
+            return;
+        }
+        let path = stamped_path(&dir, "png");
         let png = to7_files::screenshot::png(&self.system.bus().frame());
         match std::fs::write(&path, png) {
             Ok(()) => {
                 eprintln!("wrote {}", path.display());
                 self.osd.show(osd::screenshot(), Instant::now());
             }
-            Err(e) => eprintln!("{}: {e}", path.display()),
+            Err(e) => self.complain(TITLE, &format!("{}: {e}", path.display())),
         }
     }
 
