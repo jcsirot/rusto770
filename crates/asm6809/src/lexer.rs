@@ -22,7 +22,10 @@ pub enum LexError {
 #[derive(Logos, Debug, Clone, PartialEq, Eq)]
 #[logos(error = LexError)]
 #[logos(skip r"[ \t\r]+")]
-#[logos(skip r";[^\n]*")]
+// A comment runs to the end of its line, so it is greedy on purpose. `logos`
+// refuses that unless told: the cost it warns of is a match that reads the
+// rest of the input, and `[^\n]` stops at the next newline.
+#[logos(skip(r";[^\n]*", allow_greedy = true))]
 pub enum Tok {
     #[token("\n")]
     Newline,

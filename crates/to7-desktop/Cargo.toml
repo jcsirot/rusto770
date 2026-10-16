@@ -31,7 +31,7 @@ winit = "0.30"
 # What it is *not* used for is scaling. The frame is drawn at the window's own
 # size by `scale.rs`, which is ours and has tests; `pixels` carries the result
 # across and nothing more.
-pixels = "0.15"
+pixels = "0.17"
 # The romset, the cartridge and a starting cassette come from the command
 # line. The cassette is also the one thing that can be changed afterwards,
 # through the menu below; everything else is settled before the window opens.
@@ -42,8 +42,9 @@ clap = { version = "4", features = ["derive"] }
 # platform is not this project's subject, and doing it by hand gets the edges
 # wrong: a relative `XDG_DATA_HOME` the spec says to ignore, a missing `$HOME`,
 # a Windows folder that is a system call rather than an environment variable.
-# See `src/states.rs`. Version 6 builds on the pinned 1.89.
-dirs = "6"
+# See `src/states.rs`. Version 7: its one break is `preference_dir` on
+# Windows, which nothing here calls; `data_dir` is unchanged.
+dirs = "7"
 # The sound card. A frontend's job, like the window: the machine hands over
 # samples, and this plays them. CoreAudio on macOS, WASAPI on Windows and ALSA
 # on Linux, which is why CI and the Linux build install `libasound2-dev`.
@@ -68,7 +69,7 @@ cpal = "0.18"
 # pins 1.89. The toolchain decides, here as everywhere.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 muda = "0.19"
-rfd = "0.15"
+rfd = "0.17"
 
 # The Windows executable's icon, compiled into the `.exe` as a resource by
 # `build.rs`. A build dependency: it runs at compile time and none of it is in
