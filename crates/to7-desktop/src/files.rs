@@ -63,20 +63,23 @@ impl fmt::Display for NoScreenshotDir {
 impl std::error::Error for NoScreenshotDir {}
 
 /// A name in `dir` that nothing is using yet: `stem.ext`, then `stem-2.ext`,
-/// and so on, up to `stem-99.ext`.
+/// and so on until one is free.
 ///
 /// Every file this frontend writes by itself goes through here, because
 /// nothing it writes is worth overwriting something for. Where a save dialog
 /// exists this is only the name it opens on, and the host asks about
 /// overwriting itself. An empty `dir` is the working directory.
+///
+/// No upper bound. There used to be one, at `stem-99`, and the loop ended on
+/// that name without looking at it, so a hundredth file of the same stem
+/// replaced the ninety-ninth.
 #[must_use]
 pub fn free_path(dir: &Path, stem: &str, extension: &str) -> PathBuf {
     let mut path = dir.join(format!("{stem}.{extension}"));
-    for suffix in 2..100 {
-        if !path.exists() {
-            break;
-        }
+    let mut suffix = 2_u32;
+    while path.exists() {
         path = dir.join(format!("{stem}-{suffix}.{extension}"));
+        suffix += 1;
     }
     path
 }
@@ -139,6 +142,19 @@ mod tests {
         assert_eq!(free_path(&dir, "shot", "png"), dir.join("shot-2.png"));
         std::fs::write(dir.join("shot-2.png"), b"").unwrap();
         assert_eq!(free_path(&dir, "shot", "png"), dir.join("shot-3.png"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hundredth name is checked like the others. The bound this used to
+    /// have stopped on `stem-99` without looking, and wrote over it.
+    #[test]
+    fn a_free_name_is_found_past_the_ninety_ninth() {
+        let dir = scratch("past_ninety_nine");
+        std::fs::write(dir.join("shot.png"), b"").unwrap();
+        for suffix in 2..=99 {
+            std::fs::write(dir.join(format!("shot-{suffix}.png")), b"").unwrap();
+        }
+        assert_eq!(free_path(&dir, "shot", "png"), dir.join("shot-100.png"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

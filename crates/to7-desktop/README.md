@@ -357,8 +357,9 @@ It goes in `rusto770` inside the pictures directory each platform defines —
 directory appears with the first screenshot. Not the working directory, which
 is where they used to go: the macOS `.app` starts in `/` and the Windows Start
 menu shortcut in Program Files, and neither can be written to. A screenshot
-that cannot be written says so in a dialog. `src/files.rs` has the rule and its
-tests.
+that cannot be written says so in a dialog on macOS and Windows, and on the
+terminal on Linux, which has no dialog here. `src/files.rs` has the rule and
+its tests.
 
 **`Escape` is where the real RESET is.** The TO7/70 has a large RESET button at
 the top left of the machine, which is where `Escape` sits on a modern keyboard.
