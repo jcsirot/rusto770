@@ -15,10 +15,10 @@ publish = false
 to7-core = { path = "../to7-core" }
 # The two TO7/70 ROMs come out of a MAME romset zip, whose entries are
 # deflated: an inflate is needed and is not something to write by hand here.
-# Version 7. zip 8 requires 1.88, which the toolchain passed when it moved to
-# 1.89; moving to it is a change of its own, not done yet. Decompression only: no compression backend, no encryption,
-# no timestamps.
-zip = { version = "7.2", default-features = false, features = ["deflate-flate2"] }
+# Version 9, which wants Rust 1.88. Every 7.x has since been yanked, so 7 was
+# no longer a version anyone could start from. Decompression only: no
+# compression backend, no encryption, no timestamps.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Named here only to pick zip's inflate backend: `deflate-flate2` turns flate2
 # on but leaves the choice of backend to whoever depends on it. `rust_backend`
 # is miniz_oxide, so nothing here needs a C toolchain.
