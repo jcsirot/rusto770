@@ -1,45 +1,25 @@
 //! A picture, brought down to what a TO7/70 can show, on a tape that draws
 //! it.
 //!
-//! Three steps, each losing something the next one cannot get back:
-//! [`fitted`] crops and scales the picture to 320 x 200,
-//! [`encode_picture`] turns those pixels into the two video pages — dithering
-//! as it goes, because the two are the same decision — and [`tape`] wraps
-//! them with a loader in the `.k7` that `LOADM"NAME",,R` reads.
+//! Three steps: [`fitted`] crops and scales the picture to 320 x 200,
+//! [`encode_picture`] turns those pixels into the two video pages, dithering
+//! as it goes, and [`tape`] wraps them with a loader in the `.k7` that
+//! `LOADM"NAME",,R` reads. Design notes are in `docs/to7-tools.md`.
 //!
 //! # Eight pixels, two colours
 //!
-//! The machine's constraint is not the palette — sixteen colours would be
-//! generous — but that **eight pixels across share one byte of each page**,
-//! and that byte holds two colours between them: a *forme* bit per pixel
-//! says which of the two it takes. [`to7_core::video::gpl`] is the encoding,
-//! read out of MAME, and [`couleur_byte`] is its inverse.
+//! Eight pixels across share one byte of each page, and that byte holds two
+//! colours between them: a *forme* bit per pixel says which of the two it
+//! takes. [`to7_core::video::gpl`] is the encoding, read out of MAME, and
+//! [`couleur_byte`] is its inverse. Each group of eight gets the pair of the
+//! sixteen colours that suits it best, found by trying all 256.
 //!
-//! So the picture is encoded a group of eight at a time, and each group is
-//! its own little problem: which two of the sixteen colours, and which
-//! pixels take which. Sixteen colours make 256 pairs, few enough to try them
-//! all — an exhaustive search has no heuristic to tune and cannot be subtly
-//! wrong, which a cleverer one would be.
-//!
-//! On its own that mechanism is idle on an even area of colour, whose eight
-//! pixels are alike and land on one entry. Diffusing each pixel's error over
-//! its neighbours is what wakes it up — a colour the palette does not have
-//! is then carried by two that it does — and that diffusion belongs inside
-//! [`encode_picture`], after the pair is chosen, so that what is spread is
-//! the error the machine will really make.
-//!
-//! # The loader, and why there is one
+//! # The loader
 //!
 //! The two pages live at the same address: the window at `$4000` shows the
 //! *forme* page or the *couleur* one, and bit 0 of the MC6846's port says
-//! which. A tape cannot fill both by itself, because nothing runs between
-//! one of its segments and the next to turn the page over. Hence the loader
-//! [`tape`] puts ahead of the pages: a few instructions that copy each page
-//! into the window in turn and then loop for ever, since returning to BASIC
-//! would mean `OK` printed across the picture.
-//!
-//! Where it loads is the one number here that was measured rather than
-//! reasoned out. See [`LOAD`].
+//! which. The loader [`tape`] puts ahead of the pages copies each page into
+//! the window in turn and then loops for ever.
 
 use image::RgbImage;
 use to7_core::video::{HEIGHT, SCANNED_PER_PAGE, WIDTH};
@@ -47,14 +27,9 @@ use to7_core::video::{HEIGHT, SCANNED_PER_PAGE, WIDTH};
 /// Where the loader and the two pages go.
 ///
 /// Above `$65FB`, the highest byte BASIC and the ROM were seen to use for
-/// themselves while `LOADM` runs: a loader below that is overwritten while
-/// it is being read in. Measured by filling RAM with a marker and loading a
-/// tape over it.
+/// themselves while `LOADM` runs.
 pub const LOAD: u16 = 0x6800;
 
-/// $65FB is the highest byte BASIC and the ROM were seen to use for
-/// themselves during a `LOADM`; a loader below it is overwritten while it
-/// arrives, a few bytes at a time, and runs into whatever is left.
 const _: () = assert!(LOAD > 0x65FB);
 
 /// Where each page waits before the loader copies it to the video window.
@@ -108,11 +83,8 @@ pub fn encode_group(pixels: &[[u8; 3]; 8]) -> (u8, u8) {
     (best.1, best.2)
 }
 
-/// A colour carrying its share of the error, back in bytes.
-///
-/// The error is signed and can take a channel past either end, which a byte
-/// cannot hold; clamping is what the screen does anyway, since it has
-/// nothing brighter than white to show.
+/// A colour carrying its share of the error, back in bytes: each channel
+/// clamped to 0..=255.
 fn to_bytes(colour: [f32; 3]) -> [u8; 3] {
     [
         colour[0].clamp(0.0, 255.0) as u8,
@@ -142,29 +114,15 @@ pub struct Pages {
 /// The pages that come closest to a 320 x 200 picture, given line by line
 /// from the top.
 ///
-/// # Two colours, and the error that will not fit between them
+/// # Dithering
 ///
-/// A group of eight gets the pair of palette colours that suits it best —
-/// [`encode_group`] tries all 256 — and each of its pixels then takes the
-/// nearer of the two. What that costs is not thrown away: the difference
-/// between the colour a pixel wanted and the one it got is handed on to the
-/// pixels after it, by Floyd and Steinberg's fractions — 7/16 to the right,
-/// then 3/16, 5/16 and 1/16 on the line below. The picture is walked in
-/// reading order, so those four are exactly the ones still to be decided,
-/// and the fractions that would fall off an edge are dropped.
-///
-/// **The diffusion has to happen here, inside the group**, and that is the
-/// whole point. Dithering the picture first and encoding it afterwards
-/// produces groups of three, four, five colours — on one test picture, 6812
-/// groups out of 8000 — and the encoder then has to throw most of that away,
-/// which shows as a grain the screen never asked for. Diffusing the error
-/// *after* the pair is chosen means the error being spread is the one the
-/// machine will really make.
-///
-/// What this buys: an area of a colour the palette does not have, which used
-/// to come out flatly as the nearest entry, is carried by two entries the
-/// eye averages back to it. It costs the sharpness of a dither, which is the
-/// usual bargain.
+/// A group of eight gets the pair of palette colours [`encode_group`] finds
+/// for the colours as they stand, error included, and each of its pixels
+/// takes the nearer of the two. The difference between the colour a pixel
+/// wanted and the one it got is handed on to the pixels after it by Floyd and
+/// Steinberg's fractions: 7/16 to the right, then 3/16, 5/16 and 1/16 on the
+/// line below. The picture is walked in reading order, and the fractions that
+/// would fall off an edge are dropped.
 ///
 /// # Panics
 ///
@@ -186,12 +144,9 @@ pub fn encode_picture(pixels: &[[u8; 3]]) -> Pages {
 
     for group in 0..SCANNED_PER_PAGE {
         let first = group * 8;
-        // The pair is chosen from the eight colours as they stand, error
-        // included, by the same exhaustive search as an undithered picture.
         let rounded: [[u8; 3]; 8] = std::array::from_fn(|i| to_bytes(wanted[first + i]));
         let (_, byte) = encode_group(&rounded);
-        // What that byte shows, which is the pair, read back through the
-        // machine's own encoding rather than kept alongside it.
+        // The pair that byte shows, read back through `gpl`.
         let foreground = palette[usize::from(to7_core::video::gpl(0xFF, byte)[0])];
         let background = palette[usize::from(to7_core::video::gpl(0x00, byte)[0])];
 
@@ -242,30 +197,20 @@ pub fn encode_picture(pixels: &[[u8; 3]]) -> Pages {
 /// The 320 x 200 pixels of `source`, cropped from the middle to the screen's
 /// shape and scaled to it.
 ///
-/// The screen is filled rather than fitted: what does not share its shape is
-/// cut off at the sides or at the top and bottom, whichever the picture has
-/// too much of, and nothing is stretched. The two are the same choice made
-/// twice — a picture the machine cannot show whole is better shown truthfully
-/// than distorted — and the cut is centred because a photograph's subject
-/// usually is.
-///
-/// The screen's shape here is 320 by 200 *square* pixels, which is what
-/// `to7-desktop` draws. A television of the period would have spread the same
-/// picture over a 4:3 tube and made it a little tall. That is the machine's
-/// doing, not this crate's, and the frontend is the one place where it could
-/// be answered.
+/// The screen is filled: what does not share its shape is cut off at the
+/// sides or at the top and bottom, whichever the picture has too much of,
+/// centred, and nothing is stretched. The screen's shape is 320 by 200 square
+/// pixels.
 #[must_use]
 pub fn fitted(source: &RgbImage) -> Vec<[u8; 3]> {
-    // In 64 bits, and by cross-multiplying rather than dividing, so that the
-    // comparison is exact whatever the picture's size.
+    // Compared by cross-multiplying in 64 bits, which is exact.
     let (width, height) = (u64::from(source.width()), u64::from(source.height()));
     let (keep_width, keep_height) = if width * HEIGHT as u64 > height * WIDTH as u64 {
         (height * WIDTH as u64 / HEIGHT as u64, height)
     } else {
         (width, width * HEIGHT as u64 / WIDTH as u64)
     };
-    // A picture small or narrow enough for the division to land on zero still
-    // has a pixel to scale up.
+    // A kept size that rounds to zero is raised to one pixel.
     let keep_width = keep_width.max(1) as u32;
     let keep_height = keep_height.max(1) as u32;
 
@@ -277,9 +222,6 @@ pub fn fitted(source: &RgbImage) -> Vec<[u8; 3]> {
         keep_height,
     )
     .to_image();
-    // Lanczos3 rather than a cheaper filter: this runs once on one picture,
-    // and everything downstream of it — sixteen colours, two per eight
-    // pixels — loses quite enough on its own.
     let scaled = image::imageops::resize(
         &cropped,
         WIDTH as u32,
@@ -294,16 +236,8 @@ pub fn fitted(source: &RgbImage) -> Vec<[u8; 3]> {
 /// bytes into the window at `$4000`, then loops for ever so that BASIC never
 /// prints over the picture.
 ///
-/// A copy is needed because the two pages are never both reachable: the
-/// window at `$4000` shows one or the other, and bit 0 of the MC6846's port
-/// says which. So a tape cannot land its two pages on the screen by itself —
-/// nothing runs between one segment and the next to turn the page over.
-///
-/// The addresses come from the constants above rather than from the text, so
-/// that moving [`LOAD`] moves the `org`, the two sources and the tape's own
-/// header together. Assembling here rather than keeping the bytes means the
-/// instructions stay readable, which is the same argument
-/// `m6809`'s tests make about hex.
+/// The addresses come from the constants above, so moving [`LOAD`] moves the
+/// `org`, the two sources and the tape's own header together.
 ///
 /// # Panics
 ///
@@ -313,8 +247,8 @@ fn loader() -> Vec<u8> {
     let source = format!(
         "
         org   ${LOAD:04X}
-        lda   $E7C3       ; the port drives more than the page: read, change,
-        ora   #$01        ; and write back, or the border colour goes with it
+        lda   $E7C3       ; the port also drives the border colour: read,
+        ora   #$01        ; change, and write back
         sta   $E7C3       ; bit 0 set: the page at offset zero, the forme one
         ldx   #${FORME:04X}
         bsr   copy
@@ -325,7 +259,7 @@ fn loader() -> Vec<u8> {
         ldx   #${COULEUR:04X}
         bsr   copy
 
-stop:   bra   stop        ; the screen is ours: BASIC would print OK over it
+stop:   bra   stop        ; never return to BASIC
 
 copy:   ldu   #$4000      ; the window, wherever the page bit left it
         ldy   #{SCANNED_PER_PAGE}    ; what the screen reads of a page
@@ -345,16 +279,12 @@ loop:   lda   ,x+
 ///
 /// One segment holds the lot: the loader, zeros up to where it expects the
 /// first page, and the two pages one after the other, in the order it reads
-/// them. `SAVEM` writes a single segment and so does this. `LOADM` reads
-/// several — a commercial tape was seen to load nine, see `docs/cassette.md` —
-/// but one is all a picture needs.
+/// them.
 ///
 /// # Panics
 ///
 /// If the loader does not fit before the first page, or if a page is not the
-/// [`SCANNED_PER_PAGE`] bytes the loader
-/// copies: both would put a picture on
-/// tape that draws something else.
+/// [`SCANNED_PER_PAGE`] bytes the loader copies.
 #[must_use]
 pub fn tape(name: &str, pages: &Pages) -> Vec<u8> {
     assert_eq!(pages.forme.len(), SCANNED_PER_PAGE, "the forme page");
@@ -673,8 +603,7 @@ mod tests {
 
     #[test]
     fn an_even_colour_on_the_palette_is_shown_flat() {
-        // Nothing to diffuse, so nothing should speckle: a colour the screen
-        // has comes out whole, and the dithering must not invent grain.
+        // A colour the screen has comes out whole.
         let green = to7_core::video::palette()[10];
         let pages = encode_picture(&vec![green; WIDTH * HEIGHT]);
 
@@ -698,7 +627,6 @@ mod tests {
             "a colour off the palette needs at least two to stand in for it: {colours:?}"
         );
 
-        // Compared as totals, so that the pixel count stays an integer.
         for channel in 0..3 {
             let total: u32 = shown.iter().map(|pixel| u32::from(pixel[channel])).sum();
             let wanted = u32::from(target[channel]) * shown.len() as u32;

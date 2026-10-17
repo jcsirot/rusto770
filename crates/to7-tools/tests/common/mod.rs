@@ -1,15 +1,9 @@
 //! Helpers shared by the tests that drive a real machine through BASIC.
 //!
-//! What lives here is what pilots **a machine**: booting it with the BASIC
-//! cartridge in the slot, typing at its keyboard, reading its memory. What
-//! builds a *tape* does not — a test that reads one and a test that writes
-//! one have nothing to share there, and `cassette_load.rs` keeps its own
-//! block builders.
-//!
-//! Each test file declares `mod common;` and takes what it needs, so most of
-//! this module is unused in any one of them — hence the `dead_code`
-//! allowance, which is per-module and not a licence to leave dead helpers
-//! here.
+//! Booting a machine with the BASIC cartridge in the slot, typing at its
+//! keyboard and reading its memory. Each test file declares `mod common;` and
+//! takes what it needs, hence the `dead_code` allowance. Design notes are in
+//! `docs/to7-tools.md`.
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -23,9 +17,7 @@ use to7_files::romset;
 pub const PROGRAM_START: u16 = 0x65F5;
 
 /// How long a key is held, and how long the machine runs after it comes back
-/// up. Two hundred thousand cycles is a fifth of a second, which is longer
-/// than the monitor's own repeat delay and short enough that a line of typing
-/// costs about a second.
+/// up, in cycles.
 pub const HELD: u64 = 120_000;
 pub const BETWEEN: u64 = 200_000;
 
@@ -40,10 +32,9 @@ pub fn root() -> PathBuf {
 /// Where a character is on the Thomson keyboard: the key, and whether the
 /// legend needs `Shift`.
 ///
-/// The letters and the digits come from the machine's own table rather than
-/// from a second copy of it; only the punctuation, whose entries are named
-/// after the key and not after the character, is spelled out. The shifted
-/// legends are `to7-desktop`'s keymap: `Shift` and `1` to `9` give `!"#$%&'()`.
+/// The letters and the digits come from the machine's own table; the
+/// punctuation is spelled out. The shifted legends are `to7-desktop`'s keymap:
+/// `Shift` and `1` to `9` give `!"#$%&'()`.
 #[must_use]
 pub fn key_for(c: char) -> Option<(Key, bool)> {
     let pair = match c {
@@ -94,9 +85,8 @@ impl Session {
     /// Types `text`, a key at a time, holding `Shift` where the legend needs
     /// it. A newline is `Enter`.
     ///
-    /// The keyboard is a matrix and the machine sees keys, not characters:
-    /// a shifted legend is two keys down at once, which is why `Shift` is
-    /// pressed around the key rather than before it.
+    /// A shifted legend is two keys down at once: `Shift` is pressed around
+    /// the key.
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
             let (key, shift) =
@@ -132,13 +122,11 @@ impl Session {
 /// Boots with BASIC in the slot and `tape` in the reader, at the prompt.
 ///
 /// `None` when the ROMs this needs are not in the working copy, with a
-/// message saying which: they are not redistributable and are not in the
-/// repository, so every test that wants one skips rather than fails.
+/// message saying which.
 ///
-/// `1` is held from the reset because that is the key the monitor's menu
-/// wants and a held key needs no timing — the same trick `to7-dev-tools`' video
-/// captures use. It types itself a few times before it is let go, so the
-/// first thing typed here is an `Enter` to clear the line.
+/// `1` is held from the reset, which is the key the monitor's menu wants. It
+/// types itself a few times before it is let go, so the first thing typed here
+/// is an `Enter` to clear the line.
 pub fn at_the_prompt(tape: Tape) -> Option<Session> {
     let romset = root().join("roms/to770.zip");
     let cartridge = root().join("roms/basic.m7");

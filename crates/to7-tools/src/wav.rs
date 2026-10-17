@@ -7,7 +7,9 @@
 //! bits least significant first, and two stop bits. A `.k7` is the byte
 //! stream that signal carries. This module goes from one to the other.
 //!
-//! # Three steps, and the middle one is the machine's own
+//! Design notes are in `docs/to7-tools.md`.
+//!
+//! # Three steps
 //!
 //! 1. **Transitions.** The samples are reduced to the instants the signal
 //!    crosses from one level to the other. A hysteresis band around zero
@@ -16,35 +18,22 @@
 //!    `to7_core::cassette` demodulates the signal it plays: count the
 //!    transitions in a window of 0.001114 × 15/14 s starting at a point, and
 //!    call the point high if there are at least 13. A 6.3 kHz window holds
-//!    15, a 4.5 kHz one 10 or 11. Reusing the same rule is deliberate — a
-//!    tape this decodes is a tape the emulator's reader agrees with.
+//!    15, a 4.5 kHz one 10 or 11.
 //! 3. **Bytes.** A falling level is a start bit. Each data bit is read a whole
 //!    bit period after the one before, and the byte is kept only if its stop
 //!    bit reads high; a frame that fails is dropped and the search resumes
 //!    just after the false start.
 //!
-//! # Where the samples are taken, and why there
+//! # Where the samples are taken
 //!
-//! The demodulation window looks forward and is wider than a bit, so a
-//! demodulated edge does not sit where the bit it announces begins, and how
-//! far off it is depends on the bits either side. Rather than reason about
-//! that, the point at which each bit is read was **measured**: each byte is
-//! timed from its falling edge plus [`START_OFFSET`], every data bit is read a
-//! whole bit later than the last, and each reading is three readings a
-//! twentieth of a bit apart, decided by majority. See [`START_OFFSET`] for the
-//! margin, and the test that keeps it.
+//! Each byte is timed from its falling edge plus [`START_OFFSET`], every data
+//! bit is read a whole bit later than the last, and each reading is three
+//! readings a twentieth of a bit apart, decided by majority.
 //!
-//! The writer's bits are not exactly 1/900 s. The monitor's routine times
-//! them with the MC6846's timer, reloading it for 111 µs (ten half-periods
-//! for a 0) or 79 µs (fourteen for a 1): 1 110 µs and 1 106 µs, against
-//! 1 111.1 µs. Over the nine bits after a start bit that is at most a
-//! fortieth of a bit of drift, and every byte starts the clock again.
-//!
-//! # Time without floats
+//! # Units
 //!
 //! Positions are kept in units of 1/900 of a sample, so that a bit — 1/900 s
-//! — is exactly `rate` units whatever the sample rate, and every other
-//! duration is an integer multiple of something exact.
+//! — is exactly `rate` units whatever the sample rate.
 
 use std::path::Path;
 
@@ -62,12 +51,8 @@ const THRESHOLD: usize = 13;
 /// How far past a detected falling edge the first sample of a byte is taken,
 /// in hundredths of a bit.
 ///
-/// **Measured, not derived.** Decoding every byte value and a whole program
-/// from synthetic recordings of the monitor's writer, at 22.05, 44.1 and
-/// 48 kHz, succeeds for every offset from 22 to 54 hundredths and fails
-/// outside it; this is the middle, sixteen hundredths from either end. A test
-/// keeps that margin, so a change that narrows it fails rather than working
-/// by luck.
+/// Measured: decoding succeeds for every offset from 22 to 54 hundredths, and
+/// this is the middle. See `docs/to7-tools.md`.
 pub const START_OFFSET: u64 = 38;
 
 /// How far apart the three readings of one bit are, in hundredths of a bit.
@@ -108,8 +93,7 @@ pub fn read(path: &Path) -> Result<(Vec<i32>, u32), Box<dyn std::error::Error>> 
             .step_by(channels)
             .collect::<Result<_, _>>()
             .map_err(|e| format!("{}: {e}", path.display()))?,
-        // A float sample is scaled to the 16-bit range: the decoder needs a
-        // sign and a hysteresis band, not the precision.
+        // A float sample is scaled to the 16-bit range.
         #[allow(clippy::cast_possible_truncation)]
         hound::SampleFormat::Float => reader
             .samples::<f32>()
@@ -125,8 +109,6 @@ pub fn read(path: &Path) -> Result<(Vec<i32>, u32), Box<dyn std::error::Error>> 
 ///
 /// The band between an eighth of the peak below zero and an eighth above it
 /// changes nothing: a sample has to leave it on the other side to count.
-/// That is what keeps a noisy recording from doubling its crossings, and a
-/// clean one is unaffected.
 #[must_use]
 pub fn crossings(samples: &[i32]) -> Vec<u64> {
     let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
@@ -182,11 +164,6 @@ impl Signal {
 
     /// The level at `at`, read three times a twentieth of a bit apart and
     /// decided by majority.
-    ///
-    /// One reading is enough on a clean recording at 44.1 kHz or more. At
-    /// lower rates every transition is only placed to within half a sample,
-    /// and a window whose count sits at the threshold can go either way; two
-    /// neighbours outvote it.
     fn vote(&self, at: u64) -> bool {
         let spread = self.of_bit(VOTE_SPREAD);
         let votes = [at.saturating_sub(spread), at, at + spread]
@@ -214,8 +191,7 @@ pub fn decode(samples: &[i32], rate: u32) -> Decoded {
 }
 
 /// [`decode`], with the first sample of each byte taken `offset` hundredths
-/// of a bit past its falling edge. Separate so that the margin around
-/// [`START_OFFSET`] can be measured rather than asserted.
+/// of a bit past its falling edge.
 fn decode_at(samples: &[i32], rate: u32, offset: u64) -> Decoded {
     let crossings = crossings(samples);
     let signal = Signal::new(&crossings, rate);
@@ -297,11 +273,9 @@ mod tests {
 
     /// The samples a writer like the monitor's produces for `bytes`.
     ///
-    /// Half-periods of 111 µs for a 0 and 79 µs for a 1 — what the timer
-    /// reloads give, not the ideal 1/9 000 and 1/12 600 s — ten and fourteen
-    /// of them to the bit, and every transition rounded to the nearest sample,
-    /// which is what recording at a fixed rate does to it. `lead` bits of 1
-    /// go first, as a leader.
+    /// Half-periods of 111 µs for a 0 and 79 µs for a 1, ten and fourteen of
+    /// them to the bit, and every transition rounded to the nearest sample.
+    /// `lead` bits of 1 go first, as a leader.
     fn recording(bytes: &[u8], rate: u32, lead: usize, inverted: bool) -> Vec<i32> {
         let mut bits = vec![true; lead];
         for &b in bytes {
@@ -357,10 +331,6 @@ mod tests {
     }
 
     /// The sample rate is the recording's, not a constant.
-    ///
-    /// Anything that can hold the 6.3 kHz tone works. 11 025 Hz cannot — its
-    /// Nyquist limit is 5.5 kHz, below the tone that carries a 1 — and is not
-    /// in the list for that reason.
     #[test]
     fn the_sample_rate_is_the_recordings_own() {
         let written = image();
@@ -370,8 +340,8 @@ mod tests {
         }
     }
 
-    /// Only the durations between transitions carry anything, so the polarity
-    /// a recording chain happens to have does not matter.
+    /// Only the durations between transitions carry anything, so polarity does
+    /// not matter.
     #[test]
     fn an_inverted_recording_decodes_the_same() {
         let written = image();
@@ -388,9 +358,8 @@ mod tests {
         assert_eq!(decoded.bytes, written);
     }
 
-    /// The margin around [`START_OFFSET`]: a dozen hundredths of a bit either
-    /// side of it still decode everything, at the lowest rate that works and
-    /// at the two a recorder is likely to use.
+    /// A dozen hundredths of a bit either side of [`START_OFFSET`] still
+    /// decode everything.
     #[test]
     fn the_start_offset_sits_in_the_middle_of_its_margin() {
         let program = image();
@@ -414,8 +383,7 @@ mod tests {
     }
 
     /// Through a real file: 16-bit mono, written by hound and read back by
-    /// [`read`]. The container is hound's business; this checks that what
-    /// comes out of it is the signal that went in.
+    /// [`read`].
     #[test]
     fn a_wav_file_reads_back_as_the_recording_it_holds() {
         let written = image();

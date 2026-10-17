@@ -1,9 +1,9 @@
 //! Listing the BASIC programs on a tape into `.bas` files.
 //!
-//! The decoding is `to7_files::basic`'s; this decides only what goes where.
-//! It writes nothing itself: [`plan`] says which file each program would
-//! become and with what text, and the caller writes them — which keeps the
-//! decisions testable without a filesystem.
+//! The decoding is `to7_files::basic`'s; this decides what goes where. It
+//! writes nothing itself: [`plan`] says which file each program would become
+//! and with what text, and the caller writes them. Design notes are in
+//! `docs/to7-tools.md`.
 //!
 //! # Where each program goes
 //!
@@ -11,16 +11,15 @@
 //! tape's own name with `.bas`. A tape with several gives one file per
 //! program, named after the program as the tape names it, in the directory
 //! asked for or beside the tape; two programs with the same name get `-2`,
-//! `-3` and so on, in tape order, rather than one overwriting the other.
+//! `-3` and so on, in tape order.
 //!
 //! A program that cannot be listed — protected, saved as text, not BASIC —
 //! is reported with its reason and written nowhere. The others are listed
 //! all the same.
 //!
 //! A program that can be listed but comes from a damaged dump is listed with
-//! warnings: blocks whose checksum does not match, which BASIC would refuse
-//! to load and whose data may be wrong, and a header whose length disagrees
-//! with the program.
+//! warnings: blocks whose checksum does not match, a tape that stops before
+//! the end block, and a header whose length disagrees with the program.
 
 use std::path::{Path, PathBuf};
 
