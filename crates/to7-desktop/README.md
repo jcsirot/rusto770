@@ -361,6 +361,15 @@ that cannot be written says so in a dialog on macOS and Windows, and on the
 terminal on Linux, which has no dialog here. `src/files.rs` has the rule and
 its tests.
 
+On macOS and Windows a system notification says where the screenshot went,
+and **clicking it opens the file** in the host's default image viewer. It is
+raised under the program's own name only, so it needs the installed program:
+the `.app` on macOS, which asks for permission the first time; on Windows, the
+program started from the Start menu entry the installer makes, and the click
+counts while the toast is on screen. `cargo run` and a bare `.exe` raise
+nothing. Linux has none. `src/notify.rs` says why each platform does it the way
+it does.
+
 **`Escape` is where the real RESET is.** The TO7/70 has a large RESET button at
 the top left of the machine, which is where `Escape` sits on a modern keyboard.
 Everything else here is mapped by what a key *means*; the reset is mapped by

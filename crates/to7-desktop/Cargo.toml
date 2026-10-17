@@ -68,6 +68,30 @@ cpal = "0.18"
 muda = "0.21"
 rfd = "0.17"
 
+# A system notification when a screenshot is written, which says where it went
+# and opens it when clicked: `src/notify.rs`. One library per platform, each
+# the native one, and none on Linux, where it would be D-Bus through `zbus`,
+# some forty crates of async runtime for one toast.
+#
+# macOS: `UNUserNotificationCenter`. The older `NSUserNotificationCenter`
+# (`notify-rust`'s default there) was tried first and cannot do this job: its
+# delegate does not implement `shouldPresentNotification`, so a notification
+# from the application in front — and the emulator is in front when `Cmd`+`S`
+# is pressed — goes into Notification Center with no banner. Taken directly
+# rather than through `notify-rust`'s `preview-macos-un`, whose 4.18 keeps the
+# call that waits for a click commented out until its 5.0. It needs the
+# process to be a signed bundle (ad hoc is enough), and every version wants
+# Rust 1.90.
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-usernotifications = "0.3.1"
+
+# Windows: WinRT toasts, filed under the `AppUserModelID` the installer puts on
+# the Start menu shortcut (`installer/windows/aumid.nsh`); without one a toast
+# would say "Windows PowerShell". Without default features, which are the
+# Linux backend and nothing else.
+[target.'cfg(target_os = "windows")'.dependencies]
+notify-rust = { version = "4.18", default-features = false }
+
 # The Windows executable's icon, compiled into the `.exe` as a resource by
 # `build.rs`. A build dependency: it runs at compile time and none of it is in
 # the program. Without its default `toml` feature it takes one crate,

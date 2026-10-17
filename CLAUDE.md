@@ -266,6 +266,18 @@ Ubuntu.
 Whatever the menu offers stays reachable from the command line and the keyboard
 on every platform; that is the condition on anything going in it.
 
+The screenshot notification takes **one library per platform**, each gated to
+it, and none on Linux, where it would be D-Bus through `zbus` and some forty
+crates of async runtime for one toast: `mac-usernotifications` on macOS, for
+`UNUserNotificationCenter`, and `notify-rust` without default features on
+Windows. Both are the binary's, in `src/notify.rs`. The macOS one is taken
+directly rather than through `notify-rust`, whose `NSUserNotificationCenter`
+default never shows a banner for the application in front, and whose 4.18
+cannot wait for a click on the other backend; it is also what put the toolchain
+at 1.90. Neither sends anything under an identity it does not have: macOS
+reads it from the bundle, so `cargo run` raises nothing, and Windows from the
+shortcut the installer gives an `AppUserModelID` (`installer/windows/aumid.nsh`).
+
 `winresource` is a **build dependency** of `to7-desktop`, without its default
 `toml` feature, which leaves it one crate of its own, `version_check`. It
 compiles the Windows icon and properties into the `.exe` from `build.rs`, at
