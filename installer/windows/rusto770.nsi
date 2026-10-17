@@ -40,6 +40,11 @@ RequestExecutionLevel admin
 ; The organisation of the macOS bundle's identifier, org.chelonix.rusto770.
 !define PUBLISHER "Chelonix"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}"
+; The identity Windows files the program's toast notifications under, set on
+; the Start menu shortcut by aumid.nsh. The macOS bundle's identifier, so the
+; program names one ID on both, and `to7-desktop` must pass the same string to
+; `notify-rust`.
+!define AUMID "org.chelonix.rusto770"
 
 Name "${APPNAME} ${VERSION}"
 OutFile "${OUTFILE}"
@@ -57,6 +62,7 @@ VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "© 2026 Jean-Christophe Sirot — Apache-2.0"
 
 !include "MUI2.nsh"
+!include "aumid.nsh"
 
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
@@ -95,6 +101,7 @@ Section "${APPNAME}" SecMain
 
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
   CreateShortcut "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" "$INSTDIR\rusto770.exe"
+  !insertmacro SetShortcutAppUserModelID "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" "${AUMID}"
   CreateShortcut "$SMPROGRAMS\${APPNAME}\Uninstall ${APPNAME}.lnk" "$INSTDIR\uninstall.exe"
 
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "${APPNAME}"
