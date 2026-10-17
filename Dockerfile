@@ -12,7 +12,7 @@
 # The last stage is a `scratch` holding nothing but the binaries, so that
 # command drops them straight into `dist/` on the host.
 
-# The toolchain is pinned by `rust-toolchain.toml` (1.89, the declared MSRV),
+# The toolchain is pinned by `rust-toolchain.toml` (1.90, the declared MSRV),
 # and this base image is pinned to the same version so the container is not
 # quietly building against something newer than what CI checks. Bump the two
 # together.
@@ -24,7 +24,7 @@
 # builder instead, so the same three artifacts come out on any host. The price
 # is emulation on an arm64 host; Docker Desktop's Rosetta backend makes that
 # cheap enough, and CI runs on amd64 where it costs nothing.
-FROM --platform=linux/amd64 rust:1.89-bookworm AS base
+FROM --platform=linux/amd64 rust:1.90-bookworm AS base
 
 # `cargo build` in a container has no reason to look at a terminal.
 ENV CARGO_TERM_COLOR=never
