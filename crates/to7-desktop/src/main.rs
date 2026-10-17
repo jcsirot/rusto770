@@ -1471,7 +1471,7 @@ impl Emulator {
             if let Some(speaker) = &mut self.speaker {
                 speaker.play(self.system.bus_mut().drain_sound());
                 // Once a second, for `RUSTO770_SOUND_STATS`.
-                if self.frame % 50 == 0 {
+                if self.frame.is_multiple_of(50) {
                     speaker.report();
                 }
             }

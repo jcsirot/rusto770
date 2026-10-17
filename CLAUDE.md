@@ -215,9 +215,8 @@ now need it: the boot comparator reads its ROMs out of a MAME romset zip, and
 so does the frontend, along with the same `.m7` images and the same PNG. It
 depends on `to7-core` — the sizes and the legality checks are the machine's —
 plus `zip` with `flate2` behind it, because a romset's entries are deflated and
-hand-writing an inflate here would be absurd, and `png`. `zip` is on 7.x:
-`zip` 8 wants 1.88, which the toolchain did not reach until it moved to 1.89,
-and moving to 8 is a change of its own rather than a side effect of that one.
+hand-writing an inflate here would be absurd, and `png`. `zip` is on 9.x:
+every 7.x was yanked, and 9 wants Rust 1.88.
 
 It also takes `postcard`, for save states: the format `to7-core` deliberately
 does not have. `savestate` puts a header in front of it — magic, version,
@@ -258,12 +257,12 @@ display stack: CI and the Docker image install `libasound2-dev` for it, and
 the Linux binaries need `libasound.so.2`. It is taken in the binary only —
 `src/speaker.rs` — so the library and its tests stay free of a device; the
 buffer in front of the card is the library's, `src/audio.rs`, and tested.
-Version 0.18 builds on the pinned 1.89. Two of them are
+Version 0.18 builds on the pinned 1.90. Two of them are
 **gated to macOS and Windows** — `muda` for the menu bar and `rfd` for the file
 dialog — because `muda`'s Linux backend attaches a menu to a GTK window and a
 `winit` window is not one. Gating them rather than carrying them keeps `gtk3`
 and `libxdo` out of a build that cannot use them, and out of CI, which runs on
-Ubuntu. `muda` is pinned to 0.19 because 0.20 wants Rust 1.90, one past the toolchain.
+Ubuntu.
 Whatever the menu offers stays reachable from the command line and the keyboard
 on every platform; that is the condition on anything going in it.
 

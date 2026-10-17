@@ -2,5 +2,5 @@
 # build actually checks that MSRV instead of assuming it.
 # Bump it together with `workspace.package.rust-version`.
 [toolchain]
-channel = "1.89"
+channel = "1.90"
 components = ["rustfmt", "clippy"]

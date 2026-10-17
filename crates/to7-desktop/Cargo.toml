@@ -48,7 +48,7 @@ dirs = "7"
 # The sound card. A frontend's job, like the window: the machine hands over
 # samples, and this plays them. CoreAudio on macOS, WASAPI on Windows and ALSA
 # on Linux, which is why CI and the Linux build install `libasound2-dev`.
-# Version 0.18 builds on the pinned 1.89.
+# Version 0.18 builds on the pinned 1.90.
 cpal = "0.18"
 
 # The native menu bar and the native file dialog, on the two platforms where a
@@ -64,11 +64,8 @@ cpal = "0.18"
 # acquired a second subject for nothing. The keyboard shortcuts are unchanged
 # and work everywhere; `--cassette` still puts a tape in at start-up on every
 # platform. See `src/main.rs`'s `menu` module.
-#
-# `muda` is pinned to 0.19: 0.20 requires Rust 1.90 and `rust-toolchain.toml`
-# pins 1.89. The toolchain decides, here as everywhere.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-muda = "0.19"
+muda = "0.21"
 rfd = "0.17"
 
 # The Windows executable's icon, compiled into the `.exe` as a resource by
