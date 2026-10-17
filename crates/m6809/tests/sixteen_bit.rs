@@ -663,15 +663,9 @@ fn an_indexed_16_bit_instruction_adds_the_postbyte_cycles() {
 
 /// `STX ,X++` and its kin: which `X` reaches memory?
 ///
-/// The address was never in question — post-increment addresses from before
-/// the bump — but the datum was, and neither the datasheet nor the
-/// undocumented-behaviour notes say. The MAME-harvested corpus settled it
-/// across eleven cases covering all four auto-modifying forms in both direct
-/// and indirect postbytes: **the value written is the one from after the
-/// modification**. See `corpus/DISAGREEMENTS.md`.
-///
-/// The corpus is a net, not an explanation, so the rule is written out here
-/// with its four forms and their arithmetic visible.
+/// The address is the one from before the modification; the value written is
+/// the one from after it. The four auto-modifying forms are spelled out here
+/// with their arithmetic. See `docs/m6809.md` and `corpus/DISAGREEMENTS.md`.
 #[test]
 fn a_16_bit_store_writes_the_register_from_after_its_postbyte_modified_it() {
     // (program, X before, address written, value expected there)

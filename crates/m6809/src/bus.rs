@@ -3,27 +3,14 @@
 /// What the 6809 can do with the outside world: read and write a byte, and
 /// look at its three interrupt lines.
 ///
-/// `read` takes `&mut self`, and that is not an oversight. On a real TO7/70,
-/// reading a PIA register acknowledges an interrupt: a read *does* have side
-/// effects, and the type ought to say so.
+/// `read` takes `&mut self`: a read may have side effects, such as a
+/// peripheral register acknowledging an interrupt.
 ///
-/// # Why the interrupt lines live here
+/// [`nmi`][Bus::nmi], [`irq`][Bus::irq] and [`firq`][Bus::firq] report the
+/// level of each interrupt line at the moment [`Cpu::step`][crate::Cpu::step]
+/// samples it. Their defaults report no line asserted.
 ///
-/// [`nmi`][Bus::nmi], [`irq`][Bus::irq] and [`firq`][Bus::firq] are asked at
-/// the moment the CPU samples them, where it already holds the borrow on the
-/// bus. There is one source of truth for the level — whatever the peripheral
-/// says right now — and no synchronisation step for a caller to forget.
-///
-/// The two alternatives were weighed and rejected, both for Rust-specific
-/// reasons. MAME and usim hold the level as a field on the CPU, written from
-/// outside; here a peripheral lives *behind* the `Bus` and cannot reach into
-/// the CPU while the bus is mutably borrowed. Passing the levels to
-/// [`step`][crate::Cpu::step] fares no better: `NMI` is edge-triggered, so the
-/// CPU needs persistent state whatever the caller hands it, and a level passed
-/// as a parameter solves nothing on its own.
-///
-/// The defaults are what keep every existing test bus compiling untouched: a
-/// machine with no interrupt sources says nothing and gets the right answer.
+/// See `docs/m6809.md` for the reasoning behind both.
 pub trait Bus {
     /// Reads a byte at `addr`.
     fn read(&mut self, addr: u16) -> u8;
@@ -50,13 +37,11 @@ pub trait Bus {
 
     /// Whether the `NMI` line is asserted right now.
     ///
-    /// `true` means asserted. The real line is active low, and nothing above
-    /// the pin cares: a `bool` named after the interrupt is easier to read
-    /// than a level named after a voltage.
+    /// `true` means asserted, whatever the polarity of the real pin.
     ///
-    /// `NMI` is edge-triggered — the CPU fires on the transition from
-    /// unasserted to asserted, not on the level — so a source may drop the
-    /// line as soon as it likes, and a source that holds it fires once.
+    /// `NMI` is edge-triggered: the CPU fires on the transition from
+    /// unasserted to asserted, not on the level. A source that holds the line
+    /// fires once.
     fn nmi(&self) -> bool {
         false
     }
@@ -81,8 +66,8 @@ pub trait Bus {
 
 /// 64 KB of RAM without a single peripheral.
 ///
-/// This is the test bus: it exercises the CPU without knowing anything about
-/// the TO7/70. No production code should use it.
+/// A test bus: reads and writes go straight to memory, and no interrupt line
+/// is ever asserted.
 #[cfg(feature = "std")]
 #[derive(Clone)]
 pub struct FlatBus {

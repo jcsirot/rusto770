@@ -1,20 +1,12 @@
 //! The three hardware interrupt lines: recognition, priority, masking, the
 //! three sequences, and the two ways a stopped CPU wakes up.
 //!
-//! Two things here are worth more than the rest.
-//!
-//! `an_irq_the_handler_never_acknowledges_fires_again_immediately` is the real
-//! behaviour of the machine, and the reason `Bus::read` takes `&mut self`: a
-//! level-triggered line stays asserted until the peripheral is *read*, and a
-//! handler that forgets to read it re-enters for ever. Every TO7/70 interrupt
-//! handler has that shape.
+//! `an_irq_the_handler_never_acknowledges_fires_again_immediately` shows that
+//! a level-triggered line stays asserted until the peripheral is read, so a
+//! handler that never reads it re-enters.
 //!
 //! The three `..._stacks_the_frame_the_datasheet_describes` tests read the raw
-//! bytes off the stack rather than round-tripping through `RTI`, for the
-//! reason `stack.rs` documents at length: the sequence and `RTI` walk the same
-//! register order in opposite directions, so a mistake made in both cancels
-//! out perfectly. `FIRQ` is what finally closes that hole — until now nothing
-//! in the emulator produced an E-clear frame except a hand-built stack.
+//! bytes off the stack instead of round-tripping through `RTI`.
 
 mod common;
 

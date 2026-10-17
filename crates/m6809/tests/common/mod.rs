@@ -99,19 +99,14 @@ impl Access {
 
 /// A [`FlatBus`] that also records every access, in order.
 ///
-/// Some 6809 instructions are defined by an access rather than by its result,
-/// and `FlatBus` cannot tell a read that happened from one that did not.
-/// `CLR` is the case that matters: it reads the location it is about to
-/// overwrite, and on a TO7/70 that read is what acknowledges a PIA interrupt.
-/// An emulator that treats `CLR` as a pure write passes every value-based test
-/// there is and then hangs on real software.
+/// For tests whose subject is which accesses happen rather than what they
+/// return, `CLR` reading before it writes for one.
 ///
 /// The log includes instruction fetches, since those are reads too — use
 /// [`TracingBus::accesses_to`] to look at one address in isolation.
 ///
-/// It also holds the three interrupt lines, which is the other half of the
-/// same idea: an `IRQ` that a handler never acknowledges keeps being taken,
-/// and only a bus that can drop a line *because it was read* can show it.
+/// It also holds the three interrupt lines, and can drop a line when an
+/// address is read.
 #[derive(Debug)]
 pub struct TracingBus {
     inner: FlatBus,

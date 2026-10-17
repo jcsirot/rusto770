@@ -18,8 +18,8 @@ use m6809::{Bus, Ccr, Cpu, CpuState, FlatBus, vectors};
 
 /// `load_hex` plus the two stack pointers every test in this file assumes.
 ///
-/// The shared helpers leave both at zero on purpose — see `common` — so this
-/// is where the S and U stacks of `$4000` and `$5000` come from.
+/// The shared helpers leave both at zero, so this sets S to `$4000` and U to
+/// `$5000`.
 fn setup(program: &[u8]) -> (Cpu, FlatBus) {
     let (mut cpu, bus) = load_hex(program);
     cpu.s = 0x4000;
