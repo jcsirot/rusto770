@@ -42,8 +42,7 @@ fn empty() -> Machine {
     Machine::new(&[0; MONITOR_LEN], &[0; MC6846_ROM_LEN])
 }
 
-/// The machine this milestone found must still work: an empty slot reads the
-/// filler everywhere, not just at the two ends.
+/// An empty slot reads the filler everywhere, not just at the two ends.
 #[test]
 fn an_empty_slot_reads_the_filler_across_the_whole_window() {
     let mut m = empty();

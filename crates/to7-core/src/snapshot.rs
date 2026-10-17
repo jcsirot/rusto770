@@ -2,49 +2,27 @@
 //!
 //! # What is in a [`Snapshot`], and what is not
 //!
-//! Everything that changes while the machine runs: the CPU, `cycles` and the
-//! `NMI` latch included; the 128 KB of RAM, video pages and banks together;
-//! both PIAs, the MC6846, the frame clock; which keys are down and where the
-//! light pen points; the cartridge bank latch and the RAM bank; and the
-//! cassette — the tape, where the head is on it and whether the motor turns.
-//! A key held down when the snapshot is taken is down when it comes back:
-//! dropping input state quietly is a divergence like any other.
+//! Everything that changes while the machine runs: the CPU, `cycles` and the `NMI`
+//! latch included; the 128 KB of RAM, video pages and banks together; both PIAs,
+//! the MC6846, the frame clock; which keys are down and where the light pen points;
+//! the cartridge bank latch and the RAM bank; and the cassette — the tape, where
+//! the head is on it and whether the motor turns.
 //!
-//! **Not the ROMs and not the cartridge image.** Those arrive as bytes at
-//! construction, and a save state must not become a second place they are
-//! copied — the same invariant that keeps this crate from opening a file. A
-//! snapshot names them by [`Fingerprint`] instead, and [`System::restore`]
-//! takes them the way [`Machine::with_cartridge`] does and refuses to resume
-//! against ones that do not match. The cassette *is* included, whole, because
-//! unlike a ROM it goes in and out during a session, and where the head is on
-//! it is exactly what a save state exists to freeze.
+//! Not the ROMs and not the cartridge image. A snapshot names them by
+//! [`Fingerprint`], and [`System::restore`] takes them the way
+//! [`Machine::with_cartridge`] does and refuses to resume against ones that do not
+//! match.
 //!
 //! # Nothing derived, nothing cached
 //!
-//! Every field here is a plain value the machine holds; that was checked
-//! rather than assumed. [`crate::frame::Timing`] is a cycle and a level;
-//! [`crate::video::Frame`] is computed from video RAM on demand and never
-//! kept; the light pen's frame schedule is a field of its own. The one piece
-//! of `Machine` that **is** derived — which video page the window at
-//! `$4000-$5FFF` shows — is left out and recomputed from the MC6846's port on
-//! the way back in, so a snapshot cannot hold a page and a port that disagree.
-//! The RAM bank is not derived in the same way — an unknown select code leaves
-//! the previous bank standing — so it is kept.
+//! Every field is a plain value the machine holds. The one piece of `Machine` that
+//! is derived, which video page the window at `$4000-$5FFF` shows, is left out and
+//! recomputed from the MC6846's port on the way back in. The RAM bank is kept.
 //!
-//! # Why on `System`, and not on `Machine`
+//! # Format
 //!
-//! A snapshot needs both halves, and [`System`] is the thing that owns both.
-//! Restoring into a `System` rather than handing back a `(Cpu, Machine)` pair
-//! means the result is ready to step and cannot be stepped any other way —
-//! the rule in `clock.rs`, applied to the one place a CPU and a machine are
-//! put together from outside.
-//!
-//! # No format
-//!
-//! `Snapshot` derives `Serialize` and `Deserialize` and that is all this crate
-//! says about bytes. The file — magic, version, checksum, encoding — is
-//! `to7-files`' `savestate`, exactly as a `.k7`'s layout is `to7-files`' and
-//! not [`crate::cassette`]'s.
+//! `Snapshot` derives `Serialize` and `Deserialize`. The file format is
+//! `to7-files`' `savestate`; see `docs/savestate.md`.
 
 use core::fmt;
 
@@ -62,11 +40,8 @@ use crate::pia::Pia;
 
 /// A 64-bit FNV-1a hash, fed in pieces.
 ///
-/// A dozen lines, and hand-written on purpose: nothing about a fingerprint
-/// needs to resist an adversary, only to tell one ROM from another, and
-/// `CLAUDE.md`'s rule on dependencies argues against a crate for this.
-/// Public because `to7-files` checksums a save file with the same function
-/// rather than a second one.
+/// Not cryptographic: it tells one ROM from another. Public because
+/// `to7-files` checksums a save file with the same function.
 #[derive(Debug, Clone, Copy)]
 pub struct Fnv1a(u64);
 
@@ -305,9 +280,7 @@ impl System<Machine> {
     /// A machine built from these ROMs and this cartridge, then put back in
     /// the state `snapshot` was taken in.
     ///
-    /// Built the ordinary way first — [`Machine::with_cartridge`] — so the
-    /// ROMs and the cartridge reach the machine through the one door they
-    /// always do.
+    /// Built through [`Machine::with_cartridge`] first, then overwritten.
     ///
     /// # Errors
     ///

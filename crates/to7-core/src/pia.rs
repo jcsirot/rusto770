@@ -1,36 +1,25 @@
 //! The MC6821 peripheral interface adapter.
 //!
-//! Two of these sit on a TO7/70 — the system PIA and the game PIA — so this is
-//! one chip with two instances. The two halves of a 6821, A and B, are
-//! identical apart from what they are wired to, so they are one type here as
-//! well.
+//! Two sit on a TO7/70, the system PIA and the game PIA, so this is one chip with
+//! two instances. The halves A and B are one type.
 //!
-//! # The input pins are supplied, not stored
+//! # Inputs
 //!
-//! [`Pia::read`] takes the values on the port pins as an argument. The
-//! alternative — a `set_input` the machine calls whenever something changes —
-//! is a second copy of a value that can go stale, and going stale is silent.
-//! The keyboard makes the point: which row answers depends on what port B is
-//! *currently* driving, so the machine computes it at the moment of the read
-//! and hands it over.
+//! [`Pia::read`] takes the values on the port pins as an argument; nothing stores
+//! them.
 //!
-//! # The acknowledgement is the read, and nothing else
+//! # Acknowledgement
 //!
-//! Reading a peripheral data register clears both interrupt flags of that
-//! half. There is no acknowledge bit anywhere on the chip: a handler that
-//! forgets the read re-enters for ever. This is what [`m6809::Bus::read`]
-//! takes `&mut self` for, and it is the first code in this project that needs
-//! it.
+//! Reading a peripheral data register clears both interrupt flags of that half.
+//! This is why [`m6809::Bus::read`] takes `&mut self`.
 //!
-//! # Register selection is not this module's business
+//! # Register selection
 //!
-//! The four registers are in the datasheet's order here — `PRA`/`DDRA`, `CRA`,
-//! `PRB`/`DDRB`, `CRB`. The TO7/70 wires the two select lines crossed over,
-//! and that is a fact about the machine's address decoder, not about the chip:
-//! [`crate::machine`] applies it.
+//! The four registers are in the datasheet's order: `PRA`/`DDRA`, `CRA`,
+//! `PRB`/`DDRB`, `CRB`. The TO7/70 crosses the two select lines; [`crate::machine`]
+//! applies that.
 //!
-//! Everything here follows the MC6821 datasheet and MAME's `pia6821_device`,
-//! which agree.
+//! Source: the MC6821 datasheet and MAME's `pia6821_device`.
 
 // Two pedantic lints have nothing useful to say about a device register file.
 // The four booleans are four named flags of the real chip, and packing them
@@ -58,11 +47,7 @@ mod ctl {
     /// The same bit as [`C2_IRQ_ENABLE`], read the other way round: **while
     /// C2 is an output in set/reset mode, this bit is the level it drives.**
     ///
-    /// The datasheet gives bits 3 and 4 two meanings each, chosen by bit 5,
-    /// and MAME's `6821pia.cpp` spells both out — `irq2_enabled` and `c2_set`
-    /// are the same `BIT(c, 3)`, `c2_low_to_high` and `c2_set_mode` the same
-    /// `BIT(c, 4)`. Naming them twice is what keeps a reader from having to
-    /// hold that in their head.
+    /// Bits 3 and 4 have two meanings each, chosen by bit 5.
     pub const C2_LEVEL: u8 = C2_IRQ_ENABLE;
     /// The same bit as [`C2_RISING`]: while C2 is an output, set selects
     /// set/reset mode — the pin follows [`C2_LEVEL`] — and clear selects the
@@ -186,19 +171,10 @@ impl Half {
 
     /// The level on the C2 *pin*, whichever way it is configured.
     ///
-    /// This is MAME's `ca2_output_z`, `m_out_ca2 | c2_input(m_ctl_a)`: a C2
-    /// left as an input is pulled up and reads high, and only an output can
-    /// pull it low. That matters here rather than being a detail, because
-    /// the machine's cassette motor hangs off this pin and a PIA out of reset
-    /// has its control register at zero — an input, so **high, so the motor
-    /// is off**, which is the state MAME's machine configuration starts its
-    /// cassette in.
-    ///
-    /// The strobe mode is idle-high and is not modelled further. Its pulse is
-    /// one E cycle long and is triggered by a read of the data register, so a
-    /// motor wired to a strobed C2 would not run at all; nothing on this
-    /// machine uses it that way, and a program that did would show up as a
-    /// motor that never starts rather than as a silent wrong answer.
+    /// A C2 left as an input is pulled up and reads high; only an output can
+    /// pull it low (MAME's `ca2_output_z`). After reset the control register
+    /// is zero, so the pin is high. The strobe mode is idle-high and its pulse
+    /// is not modelled.
     const fn c2_line(&self) -> bool {
         if self.ctl & ctl::C2_OUTPUT == 0 {
             true

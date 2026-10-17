@@ -208,8 +208,8 @@ fn the_pen_button_and_the_cassette_share_the_port_without_colliding() {
 /// bit.
 ///
 /// The reader here is the crudest one that can work — find the start bit,
-/// then take one sample a bit apart from it — and it is deliberately not the
-/// ROM's: what is being checked is the wiring, not the monitor.
+/// then take one sample a bit apart from it. It is not the ROM's: what is
+/// checked is the wiring.
 #[test]
 fn a_byte_comes_back_off_the_pin_a_bit_at_a_time() {
     let mut tape = Tape::new();

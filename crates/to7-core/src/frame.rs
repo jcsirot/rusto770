@@ -1,13 +1,11 @@
 //! Where the beam is, and the 50 Hz signal that comes off it.
 //!
-//! This is the one part of the machine that moves on its own. Everything else
-//! answers the CPU; this counts cycles whether anybody is looking or not, and
-//! [`crate::Clocked`] is how the cycles reach it.
+//! This counts cycles whether anybody is looking or not; [`crate::Clocked`] is how
+//! the cycles reach it.
 //!
-//! # The geometry, and where the numbers come from
+//! # Geometry
 //!
-//! MAME's `to_video.h` gives the picture's shape and `to_video.cpp` the timing
-//! that hangs off it:
+//! Source: MAME's `to_video.h` and `to_video.cpp`.
 //!
 //! ```text
 //! THOM_BORDER_HEIGHT   47      lines of top border
@@ -15,66 +13,45 @@
 //! 312 lines a frame, 64 us a line
 //! ```
 //!
-//! 312 x 64 = 19 968 microseconds a frame — **50.08 Hz, not 50**. The `to770`
-//! driver clocks its `MC6809E` at 1 MHz, so one microsecond is one CPU cycle
-//! and [`CYCLES_PER_FRAME`] is that same 19 968.
+//! 312 x 64 = 19 968 microseconds a frame, 50.08 Hz. The CPU runs at 1 MHz, so a
+//! microsecond is a CPU cycle and [`CYCLES_PER_FRAME`] is 19 968. The frame's
+//! origin is the screen's vertical blank (`thom_vblank`), and every position is
+//! measured from it.
 //!
-//! The frame's origin is the screen's vertical blank: `thom_vblank` resets
-//! `m_video_timer` to zero there, and every position below is measured from
-//! it.
+//! The beam counter works in whole microseconds (`get_vsignal`); the 16 MHz of the
+//! video device belongs to the screen's raster. See [`Position::count`].
 //!
-//! # The 16 MHz that is not here
+//! # `INIT`
 //!
-//! The video device is clocked at 16 MHz and `screen().set_raw` is given 1024
-//! pixels a line, so it is tempting to think the beam counter counts at 16
-//! times the CPU's rate. **It does not.** `get_vsignal` works in whole
-//! microseconds — `video_elapsed()` divides down to them — and derives every
-//! signal from that. The 16 MHz belongs to the screen's raster, not to the
-//! counter the CPU can read. See [`Position::count`], where the unit is
-//! pinned.
+//! Two things in MAME are called `init`, and they are opposite:
 //!
-//! # `INIT` is inverted between the wire and the register
+//! * the wire: `thom_vblank` arms `m_init_timer` for [`INIT_FALLS`] with
+//!   `init = 0`, which drives the callback low, then re-arms for
+//!   `64 * ACTIVE_HEIGHT - 24` later with `1 - init`, which drives it high at
+//!   [`INIT_RISES`]. The callback is wired to the system PIA's `CA1`, so `CA1` is
+//!   low across the active area;
+//! * the register bit: `get_vsignal` computes
+//!   `init = gpl < 64 * ACTIVE_HEIGHT - 24` on a `gpl` measured from
+//!   [`INIT_FALLS`], which is true across the active area, and `gatearray_r`
+//!   offset 3 returns it in bit 7.
 //!
-//! Two things in MAME are both called `init` and they are **opposites**:
+//! The bit the CPU reads is the complement of the level on the pin. Both halves
+//! are reproduced as MAME has them.
 //!
-//! * the wire. `thom_vblank` arms `m_init_timer` for [`INIT_FALLS`] with no
-//!   parameter, so `set_init` fires with `init = 0` and drives the callback
-//!   low; it then re-arms for `64 * ACTIVE_HEIGHT - 24` later with `1 - init`,
-//!   which drives it high again at [`INIT_RISES`]. The callback is wired
-//!   straight to the system PIA's `CA1` — `thomson.cpp`, `to770` machine
-//!   configuration — so **`CA1` is low across the active area**;
-//! * the register bit. `get_vsignal` computes
-//!   `init = gpl < 64 * ACTIVE_HEIGHT - 24` on a `gpl` measured *from*
-//!   [`INIT_FALLS`], which is **true** across that same active area, and
-//!   `gatearray_r` offset 3 returns it in bit 7.
+//! # From time to place, and back
 //!
-//! So the bit the CPU reads is the complement of the level on the pin. That
-//! reads like a bug and may well be one, but MAME is the oracle here and both
-//! halves are reproduced as they are. If a trace ever disagrees, this is the
-//! paragraph to come back to.
+//! [`Position::at`] gives where the beam is at a cycle, which is what the gate
+//! array reports. [`Point::cycle`] gives the cycle at which the beam reaches a
+//! point, which is what the light pen needs.
 //!
-//! # From time to place, and back again
+//! The two are inverses only inside the picture. A line is [`CYCLES_PER_LINE`]
+//! cycles and only [`VISIBLE_CYCLES_PER_LINE`] of them carry pixels, while `count`
+//! keeps counting eight pixels a cycle, so `count` runs past the end of its line:
+//! line 0 column 40 and line 1 column 0 are both 320. [`Position::point`] reads a
+//! `count` as a pixel of the picture, so a cycle from the invisible tail of a line
+//! comes back 24 cycles later, on the line below.
 //!
-//! [`Position::at`] answers "where is the beam at cycle *c*", which is what
-//! the gate array reports. The light pen asks the other question — "at what
-//! cycle does the beam reach the point this thing is aimed at" — and that is
-//! [`Point::cycle`].
-//!
-//! **The two are not inverses everywhere, and the reason is in the geometry
-//! rather than in the code.** A line is [`CYCLES_PER_LINE`] cycles long and
-//! only [`VISIBLE_CYCLES_PER_LINE`] of them carry pixels, so the beam spends
-//! the remaining 24 outside the picture while `count` keeps counting eight
-//! pixels a cycle. `count` therefore runs past the end of its line and
-//! collides with the start of the next: line 0 column 40 and line 1 column 0
-//! are both 320. A `count` on its own cannot say which of the two it came
-//! from, so [`Position::point`] reads it the only way it can — as a pixel of
-//! the picture — and a cycle from the invisible tail of a line comes back 24
-//! cycles later than it went in, on the line below.
-//!
-//! That is not a defect to correct. It is what the counter does, it is what
-//! the round-trip test measures over a whole frame, and it is why a light pen
-//! aimed at the picture is exact while the same arithmetic applied to the
-//! blanking interval is not.
+//! The design notes are in `docs/to7-core.md`.
 
 /// Cycles in one scanline, at the 1 MHz the `to770` gives its CPU.
 pub const CYCLES_PER_LINE: u32 = 64;
@@ -96,21 +73,17 @@ pub const ACTIVE_WIDTH: u32 = 320;
 
 /// How many pixels the beam covers in one cycle: eight.
 ///
-/// `v.count = v.line * 320 + (gpl & 63) * 8` in `get_vsignal` — the eight is
-/// there, and it is the whole reason the pen's horizontal resolution is a
-/// character cell rather than a pixel.
+/// `v.count = v.line * 320 + (gpl & 63) * 8` in `get_vsignal`.
 pub const PIXELS_PER_CYCLE: u32 = 8;
 
 /// How many of a line's cycles carry picture: 320 / 8 = 40.
 ///
-/// The other 24 are blanking, and they are what makes [`Position::at`] and
-/// [`Point::cycle`] inverses only inside the picture. See the module docs.
+/// The other 24 are blanking. See the module docs.
 pub const VISIBLE_CYCLES_PER_LINE: u32 = ACTIVE_WIDTH / PIXELS_PER_CYCLE;
 
 /// Where in the frame `CA1` goes low: `64 * THOM_BORDER_HEIGHT + 7`.
 ///
-/// The seven is MAME's and unexplained there; it is transcribed rather than
-/// rounded off.
+/// The seven is transcribed from MAME.
 pub const INIT_FALLS: u32 = CYCLES_PER_LINE * BORDER_HEIGHT + 7;
 
 /// Where it goes high again: `64 * THOM_ACTIVE_HEIGHT - 24` later.
@@ -118,44 +91,21 @@ pub const INIT_RISES: u32 = INIT_FALLS + CYCLES_PER_LINE * ACTIVE_HEIGHT - 24;
 
 /// How far ahead of ours MAME's frame clock runs, in cycles.
 ///
-/// **Measured, not derived.** Our frame's origin is the CPU's reset; MAME's is
-/// its screen's vertical blank, and nothing makes the two coincide by
-/// construction. So the offset was asked of the oracle: MAME's four gate-array
-/// registers were dumped at a known cycle and compared against ours, twice,
-/// with the BASIC cartridge in the slot.
-///
-/// | configuration | at cycle | how far MAME's beam was ahead |
-/// |---|---|---|
-/// | BASIC 1.0 | 1 536 010 | 1 cycle |
-/// | BASIC 1.0 | 2 048 009 | 1 cycle |
-/// | empty slot | 2 048 011 | 1 cycle |
-///
-/// Half a million cycles apart, two configurations, and the same answer: it is
-/// a phase and not a drift — the two clocks run at the same rate, as they must,
-/// both being 19 968 cycles of the same 1 MHz. With it applied, all four
-/// registers agree exactly at all three points.
-///
-/// **The mechanism is not known.** The reset MAME charges before the first
-/// instruction is four cycles, not one, so that is not it. What is known is
-/// that applying this puts the beam exactly where the oracle has it, and that
-/// it moves the two `INIT` edges by the same cycle — which is the right thing
-/// for a single clock that was uniformly late. `to7-dev-tools`' `video` command
-/// re-measures it on every capture and says so if it ever moves.
+/// Measured against MAME with `to7-dev-tools`' `video` command, not derived;
+/// see `docs/to7-core.md`.
 pub const MAME_PHASE: u32 = 1;
 
 /// The four signals the gate array exposes, at one instant.
 ///
-/// Named as MAME names them, because that is what makes them checkable
-/// against `get_vsignal`.
+/// Named as MAME names them in `get_vsignal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Position {
     /// Where the beam is, **in pixels from the top-left of the picture**,
     /// counting 320 to the line: `line * 320 + column * 8`.
     ///
-    /// Eight per cycle, not sixteen and not one — a line is 64 cycles and 320
-    /// pixels wide. It runs to just over 100 000 and therefore does not fit in
-    /// the two registers that report it; the chip returns the low sixteen
-    /// bits, and so does [`Position::gatearray`].
+    /// Eight per cycle. It runs to just over 100 000 and does not fit in the
+    /// two registers that report it; the chip returns the low sixteen bits,
+    /// and so does [`Position::gatearray`].
     pub count: u32,
     /// Whether the beam is inside a line's active window: `(gpl & 63) <= 40`.
     pub inil: bool,
@@ -171,13 +121,8 @@ impl Position {
     /// Where the beam is at `cycle` cycles into the frame.
     ///
     /// `get_vsignal`, transcribed: the position is measured from
-    /// [`INIT_FALLS`] rather than from the frame's start, wrapping into the
-    /// previous frame's tail for the border above it.
-    ///
-    /// A free function of the cycle rather than a method on [`Timing`],
-    /// because that is what it is: two machines at the same cycle have the
-    /// same beam, and [`Timing::position`] is this called with the clock's
-    /// own cycle.
+    /// [`INIT_FALLS`], wrapping into the previous frame's tail for the border
+    /// above it.
     #[must_use]
     pub const fn at(cycle: u32) -> Self {
         // MAME's `gpl`: microseconds since the top border ended, and one
@@ -336,8 +281,7 @@ impl Point {
 pub struct Timing {
     /// Cycles since the start of the frame, always below [`CYCLES_PER_FRAME`].
     cycle: u32,
-    /// The level on `CA1`, held rather than derived. See
-    /// [`Timing::init_line`].
+    /// The level on `CA1`, held. See [`Timing::init_line`].
     init: bool,
 }
 
@@ -370,8 +314,7 @@ impl Timing {
 
     /// Advances the beam by `cycles`, driving `CA1` at the edges it crosses.
     ///
-    /// The modulo is what makes this a *clock* rather than a counter: a frame
-    /// ends and the next begins, and nothing outside has to know when.
+    /// The cycle count wraps at [`CYCLES_PER_FRAME`].
     pub const fn advance(&mut self, cycles: u32) {
         let before = self.cycle;
         self.cycle = (before + cycles % CYCLES_PER_FRAME) % CYCLES_PER_FRAME;
@@ -392,17 +335,10 @@ impl Timing {
 
     /// The level on `CA1` right now: **low across the active area**.
     ///
-    /// The wire, not the register bit — see the module docs for why those are
-    /// not the same thing.
-    ///
-    /// Held rather than computed, and the difference shows exactly once. MAME
-    /// drives this pin from two scheduled callbacks, so between power-on and
-    /// the first falling edge the pin has **never been driven** and the PIA's
-    /// own `ca1` is still low — even though the beam is in the top border,
-    /// where the steady level is high. A machine that computed the level from
-    /// the beam would raise `CA1` on its very first instruction and hand the
-    /// system PIA a rising edge that the real one never sees. After that first
-    /// falling edge the two agree for ever.
+    /// The wire, not the register bit (see the module docs). Until the first
+    /// falling edge the pin has never been driven and reads low, though the
+    /// beam is in the top border where the steady level is high; after that
+    /// the two agree.
     #[must_use]
     pub const fn init_line(&self) -> bool {
         self.init
@@ -416,7 +352,7 @@ impl Timing {
 
     /// Everything the gate array can be asked about the beam, right now.
     ///
-    /// The arithmetic is [`Position::at`]'s; this only supplies the cycle.
+    /// [`Position::at`] at the clock's own cycle.
     #[must_use]
     pub const fn position(&self) -> Position {
         Position::at(self.cycle)
@@ -428,10 +364,8 @@ impl Timing {
 /// Half-open at the start and closed at the end — an advance that lands
 /// exactly on the edge has crossed it — and it wraps, because a frame does.
 ///
-/// Visible to the crate because the light pen crosses edges of its own and
-/// must do it the same way: a tick advances the beam in one lump, so anything
-/// that happens at a cycle *inside* the tick has to be noticed as an edge that
-/// was passed rather than as a state evaluated at the end.
+/// Shared with the light pen: a tick advances the beam in one lump, so an edge
+/// inside it is noticed as passed.
 pub(crate) const fn crossed(before: u32, after: u32, edge: u32) -> bool {
     let span = (after + CYCLES_PER_FRAME - before) % CYCLES_PER_FRAME;
     let distance = (edge + CYCLES_PER_FRAME - before) % CYCLES_PER_FRAME;

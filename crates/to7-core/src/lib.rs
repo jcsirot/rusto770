@@ -1,7 +1,9 @@
 //! The TO7/70 around the CPU: the memory map and its peripherals.
 //!
 //! `m6809` knows nothing about this machine and talks to it only through
-//! [`m6809::Bus`]. This crate is what answers.
+//! [`m6809::Bus`]; this crate is what answers. The ROMs and the cartridge arrive as
+//! bytes and nothing here opens a file. Design notes and open questions are in
+//! `docs/to7-core.md`.
 //!
 //! ```no_run
 //! use m6809::{Bus, Cpu};
@@ -13,52 +15,22 @@
 //! cpu.reset(&mut machine);
 //! ```
 //!
-//! # It holds no files
+//! # Modules
 //!
-//! The ROMs arrive as bytes and nothing here opens one. A crate that needed
-//! a path to be given its ROMs would not be testable at all.
+//! * [`machine`]: the memory map and the [`Machine`] that answers the CPU.
+//! * [`clock`]: [`System`], which owns the CPU and the machine and advances the
+//!   peripherals by what each instruction cost.
+//! * [`mc6846`], [`pia`]: the timer and port chip, and the two PIAs.
+//! * [`frame`], [`video`]: the beam and the 50 Hz signal, and the picture of
+//!   palette indices computed from video RAM.
+//! * [`keyboard`], [`lightpen`]: the key matrix and the light pen.
+//! * [`cartridge`]: the slot behind `$0000-$3FFF`.
+//! * [`cassette`]: the tape, its motor and the demodulated bit.
+//! * [`sound`]: the buzzer and the 6-bit DAC, mixed into samples.
+//! * [`snapshot`]: save states, as values; the file format is `to7-files`'.
+//! * [`regions`]: the memory map as a table.
 //!
-//! # How far it goes
-//!
-//! The memory map, the video window's two pages and the MC6846 — port, timer
-//! and all; both PIAs and their interrupt lines; the screen those two pages
-//! describe; the cartridge slot, banks and all, see [`cartridge`]; and **a
-//! clock**; and the keyboard matrix, which the machine reads and
-//! [`Machine::set_key`] writes; and **the light pen**, which
-//! [`Machine::set_light_pen`] aims and [`lightpen`] explains; and **the
-//! cassette reader**, which [`Machine::insert_cassette`] loads and
-//! [`cassette`] explains — the tape, its motor and the demodulated bit the
-//! monitor's routine measures; and **the speaker**, which
-//! [`Machine::enable_sound`] turns on and [`sound`] explains — the buzzer and
-//! the 6-bit DAC, mixed and averaged into samples at whatever rate the
-//! frontend asks for.
-//!
-//! # The clock, and the one `step`
-//!
-//! Five things now move with time: the beam, the 50 Hz signal it puts on the
-//! system PIA's `CA1`, the MC6846's timer, the tape — that one only while
-//! its motor line says so — and the speaker, once someone listens. They advance by catch-up at
-//! instruction boundaries, and the thing that advances them is [`System`],
-//! which owns the CPU as well as the machine so that neither can run without
-//! the other. See [`clock`] for the model and what it approximates, and
-//! [`frame`] for the geometry it is built on.
-//!
-//! A [`Frame`] is still computed on demand rather than scanned out by that
-//! beam: nothing in the boot waits for the screen, and the beam counter the
-//! gate array reports is a position, not a picture. See [`video`].
-//!
-//! # Save states
-//!
-//! [`System::snapshot`] freezes a running machine into a [`Snapshot`] and
-//! [`System::restore`] puts one back, given the same ROMs and cartridge — the
-//! snapshot names those by [`Fingerprint`] and never carries them. `serde`'s
-//! derives are all this crate contributes; the file is `to7-files`'. See
-//! [`snapshot`].
-//!
-//! The gaps are not hidden. Reads of an unbuilt peripheral return zero, and
-//! `crates/to7-dev-tools`'s boot comparator stops at the first place where that
-//! answer differs from MAME's — which names the next thing to build instead of
-//! guessing at it.
+//! Reads of an unbuilt peripheral return zero.
 
 pub mod cartridge;
 pub mod cassette;

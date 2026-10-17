@@ -135,8 +135,11 @@ easy to miss — a **read** of `$0000-$0003`, which returns the byte from the
 bank that was showing and selects a new one. MAME installs that read handler
 for any loaded cartridge, one bank or four, and the monitor's own presence test
 walks straight through it: a checksum over `$0000-$0019` seeded with `$55` and
-checked against `$001A`. With BASIC 1.0 in the slot it comes out right, and the
-monitor offers it.
+checked against `$001A`. With BASIC 1.0 in the slot it comes out right (the sum
+is `$60` and `$001A` holds `$60`), and the monitor offers it. With an empty slot
+the 26 bytes are all `$39`, the sum is `$1F`, `$001A` reads `$39`, and the
+monitor draws the trolley. Both numbers are the ones MAME's own traces carry at
+`$FA29` in the two configurations.
 
 ![the TO7/70 monitor offering BASIC 1.0](to770-basic-menu.png)
 
@@ -152,14 +155,25 @@ stalled and nothing is waiting on a clock.
 Three things move with time: the beam, the 50 Hz signal it puts on the system
 PIA's `CA1` — 19 968 cycles a frame, so 50.08 Hz — and the MC6846's timer,
 which counts, reloads and raises `IRQ`. They advance by catch-up at instruction
-boundaries; see [architecture.md](architecture.md#the-machine-and-its-clock).
+boundaries; see [to7-core.md](to7-core.md#the-clock).
 
 The beam is the part that could be checked against the oracle, and was: MAME's
 four gate-array registers, dumped at a known cycle, **agree with ours exactly**
 — at three points, in both configurations. Lining them up turned up a
 one-cycle phase difference between the two frame clocks, which is measured and
-named rather than assumed away; `frame::MAME_PHASE` carries the three
-measurements.
+named rather than assumed away. MAME's beam was ahead of ours by one cycle
+each time, so `frame::MAME_PHASE` is 1; the two clocks run at the same rate, so
+it is a phase and not a drift. Applying it puts all four registers in agreement
+at the three points, and moves the two `INIT` edges by the same cycle. The
+mechanism is not known: MAME charges four cycles for the reset before the first
+instruction, not one. `to7-dev-tools`' `video` command re-measures it on every
+capture.
+
+| configuration | at cycle | how far MAME's beam was ahead |
+|---|---|---|
+| BASIC 1.0 | 1 536 010 | 1 cycle |
+| BASIC 1.0 | 2 048 009 | 1 cycle |
+| empty slot | 2 048 011 | 1 cycle |
 
 No interrupt fires during the boot even so. The frame signal arrives and the
 PIA latches it — `CRA` reads `$BC`, flag and all — but the monitor never
