@@ -1,51 +1,21 @@
-//! The files around the machine: romsets and cartridge images in, screenshots
-//! out.
+//! The files around the machine: romsets and cartridge images in, cassette
+//! images both ways, screenshots and save states out.
 //!
-//! # Why this is a crate and not a module
+//! * [`romset`] reads the two ROMs out of a MAME romset zip.
+//! * [`cartridge`] reads a `.m7` image and checks it with
+//!   [`to7_core::Cartridge::load`].
+//! * [`k7`] parses a `.k7` into blocks and raw runs, builds the
+//!   [`to7_core::cassette::Tape`] from it, and reads one back.
+//! * [`basic`] converts a tokenised BASIC program to text and back, and
+//!   writes it as a `.k7`.
+//! * [`binary`] writes a binary file as a `.k7`, as `SAVEM` would.
+//! * [`screenshot`] writes a [`to7_core::video::Frame`] as an indexed PNG.
+//! * [`savestate`] is the file a [`to7_core::Snapshot`] becomes: a header and
+//!   the snapshot.
 //!
-//! `to7-core` opens no files, and that is an invariant rather than an
-//! accident: a machine that could only be built from a path could not be
-//! tested at all. It takes its ROMs and its cartridge as bytes, and something
-//! else has to produce them.
-//!
-//! For a while that something else was `to7-tools`, which was fine while it
-//! was the only caller. It is not any more: `to7-desktop` needs the same two
-//! ROMs, the same `.m7` images and the same PNG. Reading files is neither the
-//! machine's job nor a tool's speciality, so it is here, where both can reach
-//! it and neither owns it.
-//!
-//! # What it does not do
-//!
-//! It has no opinion of its own about what is legal. A romset entry is the
-//! length `to7-core` declares; an image is a cartridge exactly when
-//! [`to7_core::Cartridge::load`] says so. This crate reports the path in the
-//! message and nothing more, so that a file rejected here would be rejected
-//! by the machine too.
-//!
-//! [`k7`] is the newest of them and the one with the most opinions: a `.k7`
-//! is a stream of blocks with a checksum, and the rule that checksum follows
-//! is not in MAME at all — it was read out of BASIC 1.0's own block reader,
-//! which is the program that refuses a bad one. Same division as everywhere
-//! here: the file format is this crate's, the signal it becomes is
-//! `to7-core`'s.
-//!
-//! [`basic`] handles what a `.k7` carries when it is a BASIC program, both
-//! ways: the tokenised form BASIC keeps in memory back to the text `LIST`
-//! prints, and a program's text stored as typing it would store it, written
-//! as `SAVE` writes it. Its keyword tables are written into the code, so that
-//! neither needs a ROM, and a test holds them against the cartridge when it
-//! is there.
-//!
-//! [`screenshot`] goes the other way, and belongs with the rest for the same
-//! reason: a frame written by the tools and a frame written by the frontend
-//! must be the same file, or the door between the interactive world and the
-//! measured one does not open.
-//!
-//! [`savestate`] is the file a [`to7_core::Snapshot`] becomes: a header that
-//! lets a foreign, future, truncated or damaged file be told apart and
-//! refused, and the snapshot inside it. `to7-core` decides what a snapshot
-//! holds; this decides what its bytes look like, the same division as `.k7`
-//! and the tape.
+//! Nothing here decides what a legal image is: that is `to7-core`'s. The
+//! design notes are in `docs/to7-files.md`, the `.k7` layout in
+//! `docs/cassette.md` and the save-state layout in `docs/savestate.md`.
 
 pub mod basic;
 pub mod binary;

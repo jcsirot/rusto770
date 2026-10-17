@@ -38,10 +38,9 @@ pub fn save(name: &str, start: u16, data: &[u8], exec: u16) -> Vec<u8> {
 /// $FF  $00 $00     exec (2)             no more segments; run from `exec`
 /// ```
 ///
-/// Two-byte fields go most significant byte first. Read out of BASIC 1.0's
-/// `SAVEM`, at `$2D68` in the cartridge, and checked against its `LOADM`, at
-/// `$2F8A`, which reads a mark, a length and an address for as long as the
-/// mark is `$00`. `SAVEM` only ever writes one segment, and so does this.
+/// Two-byte fields go most significant byte first. The layout is BASIC 1.0's
+/// `SAVEM`, at `$2D68` in the cartridge, and `LOADM`, at `$2F8A`. One segment
+/// is written.
 ///
 /// # Panics
 ///

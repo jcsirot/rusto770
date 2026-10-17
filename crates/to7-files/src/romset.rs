@@ -1,7 +1,6 @@
 //! Reading the two TO7/70 ROMs out of a MAME romset zip.
 //!
-//! The entry names are MAME's, unchanged, so the archive can be used exactly
-//! as it comes.
+//! The entry names are MAME's.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -49,9 +48,7 @@ fn read_entry<R: std::io::Read + std::io::Seek>(
     into: &mut [u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
     if archive.index_for_name(name).is_none() {
-        // Only to say what the archive holds instead: a name that does not
-        // decode is left out of the list rather than allowed to replace the
-        // error that matters, which is the missing entry.
+        // The names that do not decode are left out of the list.
         let held: Vec<_> = archive.file_names().filter_map(Result::ok).collect();
         return Err(format!(
             "{}: no `{name}` in the romset; it holds {}",
