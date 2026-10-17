@@ -1,10 +1,7 @@
 //! Recursive descent over the token stream.
 //!
-//! The grammar is line-oriented and flat — no recursion, no operator
-//! precedence, one level of brackets — so this is a hand-written parser on
-//! purpose. A combinator library would add a layer of indirection between the
-//! syntax and the error messages, and the error messages are half of what this
-//! crate is for.
+//! The grammar is line-oriented and flat: no operator precedence, one level of
+//! brackets.
 //!
 //! # The grammar
 //!
@@ -218,9 +215,7 @@ impl Parser<'_> {
         })
     }
 
-    /// A label must end with a colon. Classic 6809 assemblers use column 1
-    /// instead, but this source lives inside indented Rust string literals
-    /// where column 1 means nothing.
+    /// A label is an identifier followed by a colon.
     fn label(&mut self) -> Option<Label> {
         let (Some(Tok::Ident(name)), Some(Tok::Colon)) = (self.peek(), self.peek_at(1)) else {
             return None;
@@ -234,8 +229,7 @@ impl Parser<'_> {
     // -- pseudo-op operands ------------------------------------------------
 
     /// The single unsigned 16-bit literal `ORG` and `RMB` take. A symbol is
-    /// refused: pass 1 has to know the address counter, and a forward
-    /// reference here would make assembly depend on itself.
+    /// refused.
     fn absolute_operand(&mut self, what: &str) -> Result<u16, Error> {
         if self.at_line_end() {
             return Err(self.err(format!("{what} needs a value")));
@@ -291,8 +285,8 @@ impl Parser<'_> {
     fn operand(&mut self, mnemonic: Mnemonic) -> Result<Operand, Error> {
         let table = Table::get();
 
-        // A register list is decided by the instruction, not by the operand's
-        // shape: `pshs b,x` and `lda b,x` are spelled identically.
+        // A register list is decided by the instruction: `pshs b,x` and
+        // `lda b,x` are spelled identically.
         if table.encoding(mnemonic, AddrMode::RegisterList).is_some() {
             let name = mnemonic.name().unwrap_or("?");
             if self.at_line_end() {
@@ -301,8 +295,7 @@ impl Parser<'_> {
             return Ok(Operand::Registers(self.register_list(mnemonic)?));
         }
 
-        // A register pair is decided the same way, and for the same reason:
-        // `tfr a,b` and `lda a,b` are spelled identically.
+        // So is a register pair: `tfr a,b` and `lda a,b` are spelled identically.
         if table.encoding(mnemonic, AddrMode::RegisterPair).is_some() {
             let name = mnemonic.name().unwrap_or("?");
             if self.at_line_end() {
@@ -336,8 +329,7 @@ impl Parser<'_> {
             }));
         }
 
-        // A comma anywhere in what is left of the line means indexed: there
-        // are no expressions, so a comma cannot come from anywhere else.
+        // A comma anywhere in the rest of the line means indexed.
         if self.rest_of_line_has_comma() {
             let form = self.indexed_body(false)?;
             return Ok(Operand::Indexed(IndexedOperand {
@@ -447,8 +439,7 @@ impl Parser<'_> {
                 "an indexed operand cannot both decrement and increment its register",
             ));
         }
-        // The single-step forms have no indirect encoding. The silicon does
-        // something when asked; it is not specified, so we refuse to ask.
+        // The single-step forms have no indirect encoding.
         if indirect && (pre == 1 || post == 1) {
             let written = if pre == 1 { "[,-R]" } else { "[,R+]" };
             return Err(self.err_at(
@@ -482,12 +473,8 @@ impl Parser<'_> {
 
     /// The two registers of a `TFR` or `EXG`, source first.
     ///
-    /// **Mixed widths are refused here**, rather than assembled into a
-    /// postbyte the emulator would trap on. `TFR A,X` does *something* on real
-    /// silicon — the 6809Decoder notes describe it — but it is undocumented,
-    /// and this project refuses undocumented behaviour rather than
-    /// approximating it. The undefined register codes need no check of their
-    /// own: they have no spelling, so they cannot be written.
+    /// Mixed widths (`TFR A,X`) are refused. The undefined register codes have
+    /// no spelling, so they cannot be written.
     fn register_pair(&mut self, instruction: &str) -> Result<(TransferReg, TransferReg), Error> {
         let source = self.transfer_register()?;
         let offset = self.offset();
@@ -553,9 +540,8 @@ impl Parser<'_> {
 
     /// The postbyte bits one name in a push/pull list stands for.
     ///
-    /// Bit 6 is the asymmetric one: it names U for `PSHS`/`PULS` and S for
-    /// `PSHU`/`PULU`. A stack instruction can never stack its own pointer, so
-    /// naming it is an error rather than a no-op.
+    /// Bit 6 names U for `PSHS`/`PULS` and S for `PSHU`/`PULU`. Naming the
+    /// instruction's own stack pointer is an error.
     fn stacked_register(&self, mnemonic: Mnemonic, name: &str, offset: usize) -> Result<u8, Error> {
         let on_system_stack = matches!(mnemonic, Mnemonic::Pshs | Mnemonic::Puls);
         let instruction = mnemonic.name().unwrap_or("?");

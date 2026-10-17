@@ -102,36 +102,8 @@ The CPU's design notes, its approximations and its open questions are in
 
 ## The assembler
 
-**The assembler is a test tool, and it lives outside the CPU.** A program
-written as `&[0xD6, 0x01, 0xDB, 0x03, ...]` and a comment saying what it means
-are two independent claims with nothing confronting them, so `asm6809` exists
-to let a CPU test be read:
-
-```text
-        org   $1000
-        lda   #$00
-        ldb   #$04
-loop:   adda  ,x+
-        subb  #$01
-        bne   loop
-done:
-```
-
-It is a separate crate because `m6809` keeps zero dependencies and stays
-`no_std`, while the assembler uses `logos` for its lexer. `m6809` dev-depends
-on it in turn — a cycle Cargo allows, because dev-dependencies are not part of
-the normal build graph.
-
-Opcode selection is a **reverse lookup of the same opcode table the dispatcher
-uses**, so the assembler can only emit instructions the emulator implements: a
-mnemonic the dispatcher lacks is an unknown word rather than bytes that trap at
-run time. The register pairs go further — `tfr a,x` mixes an 8-bit register
-with a 16-bit one, which the datasheet leaves undefined, so the assembler
-refuses it at the exact column rather than emitting a postbyte the CPU would
-trap on. And it never guesses a size from a symbol — the widest form is the
-default and `<` is the only thing that narrows it — which makes assembly a
-single deterministic pass over sizes, with no convergence loop for a test to
-depend on.
+The assembler's purpose, syntax rules and design decisions are in
+[asm6809.md](asm6809.md).
 
 ## Undocumented behaviour
 

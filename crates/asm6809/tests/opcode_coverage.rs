@@ -9,9 +9,8 @@
 //! The exception is an alias. `m6809::opcodes::ALIASES` holds eleven
 //! undocumented encodings of instructions the table already has — `$01` is
 //! `NEG` direct just as `$00` is — and an assembler that emitted one would be
-//! writing a program no datasheet describes. They are skipped here because
-//! they are skipped in `asm6809`'s reverse index, which is the decision; this
-//! file only declines to contradict it.
+//! writing a program no datasheet describes. They are skipped here as they are
+//! skipped in `asm6809`'s reverse index.
 
 use asm6809::assemble;
 use m6809::opcodes::ALIASES;
@@ -141,9 +140,8 @@ fn an_instruction_is_exactly_as_long_as_its_mode_says() {
 
 #[test]
 fn the_coverage_is_not_accidentally_empty() {
-    // 268 opcodes across the three pages today, which is the whole instruction
-    // set. The number is allowed to grow; what would be a bug is the loops
-    // above quietly iterating over nothing.
+    // 268 opcodes across the three pages. The number may grow; the check is
+    // that the loops above do not iterate over nothing.
     assert!(implemented().len() >= 268, "{}", implemented().len());
 }
 

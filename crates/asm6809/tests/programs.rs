@@ -130,7 +130,7 @@ fn the_pseudo_ops_lay_out_data() {
 
 #[test]
 fn fdb_can_hold_a_forward_reference() {
-    // What a vector table looks like, and the reason `FDB` takes a symbol.
+    // A vector table: `FDB` takes a symbol.
     let program = assemble(
         r"
         org   $FFFA
