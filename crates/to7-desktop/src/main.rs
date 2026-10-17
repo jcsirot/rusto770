@@ -39,6 +39,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+mod notify;
 mod speaker;
 
 /// A TO7/70, in a window.
@@ -1005,6 +1006,8 @@ struct Emulator {
     osd: Osd,
     /// Where screenshots go, or `None` when there is nowhere. See `files`.
     screenshot_dir: Option<PathBuf>,
+    /// The host's notifications, where it has any. See `notify`.
+    notifier: Option<notify::Notifier>,
 }
 
 impl std::fmt::Debug for Emulator {
@@ -1089,6 +1092,7 @@ impl Emulator {
             speaker,
             osd: Osd::default(),
             screenshot_dir,
+            notifier: notify::Notifier::new(),
         };
         emulator.listen();
         emulator
@@ -1845,6 +1849,9 @@ impl Emulator {
             Ok(()) => {
                 eprintln!("wrote {}", path.display());
                 self.osd.show(osd::screenshot(), Instant::now());
+                if let Some(notifier) = self.notifier {
+                    notifier.screenshot(&path);
+                }
             }
             Err(e) => self.complain(TITLE, &format!("{}: {e}", path.display())),
         }
