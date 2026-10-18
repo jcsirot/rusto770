@@ -1,91 +1,51 @@
 //! The tape, and the signal the machine hears coming off it.
 //!
-//! There is no cassette *file* on a real TO7/70. There is a strip of tape
-//! carrying an audio-frequency signal, and a monitor routine that measures it
-//! in a busy loop. So this module's job is the reverse of a file reader's:
-//! **it turns bytes back into a timed signal**, and answers what the pin the
-//! ROM watches is holding at a given cycle. Nothing here opens a file, and
-//! nothing here knows what a `.k7` block is — that is `to7-files`' business,
-//! exactly as it is for the cartridge.
+//! This module turns bytes into a timed signal and answers what the pin the ROM
+//! watches is holding at a given cycle. Nothing here opens a file or knows what a
+//! `.k7` block is: `to7-files` builds the [`Tape`].
 //!
-//! # What the machine actually reads, which is not the tape
+//! # What the machine reads
 //!
-//! The obvious model — the pin carries the modulated wave, and the ROM counts
-//! its zero crossings — is wrong, and MAME says so in a comment above
+//! The pin carries a demodulated bit, not the tape's waveform. MAME's comment above
 //! `to7_get_cassette`: "the input is demodulated by the cassette-reader before
-//! being sent to the computer: we got 0 when the signal is around 4.5 kHz and
-//! 1 when the signal is around 6.3 kHz". The demodulator is **in the tape
-//! recorder**, not in the software: two frequency filters and a comparator.
+//! being sent to the computer: we got 0 when the signal is around 4.5 kHz and 1
+//! when the signal is around 6.3 kHz". The ROM's routine measures how long the bit
+//! stays where it is.
 //!
-//! So the pin carries a demodulated bit, and the ROM's routine measures how
-//! long that bit stays where it is. Two consequences that are easy to get
-//! backwards: the pin does not toggle at 6.3 kHz, and the ROM is not decoding
-//! frequencies. What it decodes is the *width* of levels this module
-//! produces.
+//! # The three layers
 //!
-//! # The three layers, and where each one comes from
+//! **A byte is eleven bits**: one start bit at 0, eight data bits low bit first,
+//! two stop bits at 1 (`K7_PUT_BYTE` in MAME's `src/lib/formats/thom_cas.cpp`).
 //!
-//! **A byte is eleven bits.** One start bit at 0, eight data bits low bit
-//! first, two stop bits at 1 — `K7_PUT_BYTE` in MAME's
-//! `src/lib/formats/thom_cas.cpp`, and the same framing its
-//! `src/mame/thomson/thomson_m.cpp` comment describes.
+//! **A bit is a burst**: a 0 is five periods at 4.5 kHz, a 1 is seven periods at
+//! 6.3 kHz (`K7_PUT_BIT`). Both last exactly 1/900 s, so every bit occupies the
+//! same [`UNITS_PER_BIT`] and a bit index is a division. MAME's `TO7_BIT_LENGTH` of
+//! 0.001114 s is not the bit period; it is 0.3% longer and is not used here.
 //!
-//! **A bit is a burst.** A 0 is five periods at 4.5 kHz, a 1 is seven periods
-//! at 6.3 kHz — `K7_PUT_BIT`, same file. Note what those two numbers do:
-//! 5/4500 and 7/6300 are **both exactly 1/900 s**, so every bit occupies the
-//! same [`UNITS_PER_BIT`] on the tape whatever its value, and a bit index is
-//! a plain division. The `TO7_BIT_LENGTH` of 0.001114 s that appears in both
-//! MAME files is *not* that period: it is used to index the speed-hack's bit
-//! array and to print a tape's length, and it is 0.3% longer. Taking it for
-//! the bit period would make the signal drift against itself.
+//! **A bit is read through a window.** [`Cassette::level`] is `to7_get_cassette`
+//! transcribed: count the transitions in [`WINDOW`] of signal starting at the
+//! current position, and answer 1 if there are at least [`THRESHOLD`]. The window
+//! is `TO7_BIT_LENGTH * 15 / 14` and looks forward from the position, so the
+//! demodulated edge arrives a fraction of a bit before its bit starts. A window of
+//! 6.3 kHz signal holds 15 transitions, one of 4.5 kHz holds 10 or 11, and the cut
+//! is at 13.
 //!
-//! **A bit is read back through a window.** [`Cassette::level`] is
-//! `to7_get_cassette` transcribed: take [`WINDOW`] of signal starting at the
-//! current position, count the transitions in it, and answer 1 if there are at
-//! least [`THRESHOLD`]. The window is `TO7_BIT_LENGTH * 15 / 14`, slightly
-//! wider than a bit, and it looks *forward* from the position — which is why
-//! the demodulated edge arrives a fraction of a bit before the bit it belongs
-//! to actually starts.
+//! # Units
 //!
-//! The numbers that threshold separates: a window of 6.3 kHz signal holds
-//! 15 transitions, a window of 4.5 kHz holds 10 or 11, and the cut is at 13.
-//! There is no third case to worry about — the margin is two transitions
-//! either side.
+//! Time is counted in units of 1/63 000 000 s: a 6.3 kHz half-period is 5 000, a
+//! 4.5 kHz half-period is 7 000, a bit is 70 000, a CPU cycle is 63, and the
+//! window's `15/14` is 75 195. Nothing is a float.
 //!
-//! # Everything is an integer, and the unit is 1/63 000 000 s
+//! The transitions in a window are counted on the ideal square wave, analytically;
+//! see `docs/to7-core.md` for how that differs from MAME.
 //!
-//! Both half-periods and the CPU's microsecond divide that unit exactly: a
-//! 6.3 kHz half-period is 5 000 of them, a 4.5 kHz half-period is 7 000, a bit
-//! is 70 000, a CPU cycle is 63, and even the window's `15/14` comes out at
-//! 75 195 with nothing left over. So no part of this is a float, no part of it
-//! accumulates rounding, and a tape an hour long is as exact as one bit.
+//! # Past the end, and the motor
 //!
-//! # Where this departs from MAME, deliberately
+//! A position beyond the last bit sees no transitions, so the pin reads 0.
 //!
-//! MAME builds a real waveform at the cassette image's sample rate and then
-//! reads 40 samples out of it to count sign changes, so its count carries the
-//! artefacts of that resampling. This counts the transitions of the ideal
-//! square wave in the window, analytically. On a clean signal — and the signal
-//! this module produces is as clean as the one MAME's loader produces — the
-//! two agree, because 40 samples across the window is 2.7 samples per
-//! half-period and no half-period is missed. What is not reproduced is
-//! MAME's behaviour on a *dirty* signal, which is the case it admits itself it
-//! does not handle well.
-//!
-//! # Past the end of the tape there is silence
-//!
-//! A position beyond the last bit sees no transitions at all, so the pin reads
-//! 0 — not the last bit, not a wrap-around. That is what MAME's `get_samples`
-//! past the end of the image gives its counter too.
-//!
-//! # The motor is not optional
-//!
-//! [`Cassette::advance`] moves the tape only while the motor is on, so a tape
-//! inserted long before `LOAD` runs is still at its first bit when the
-//! machine finally asks for it. The line that decides is the system PIA's
-//! `CA2` and the machine wires it; see [`crate::machine`]. **With the motor
-//! off the pin reads 1**, which is MAME's `to7_get_cassette` returning 1 for
-//! `CASSETTE_MOTOR_DISABLED` — a stopped tape is not silence.
+//! [`Cassette::advance`] moves the tape only while the motor is on. The line is the
+//! system PIA's `CA2`, wired by [`crate::machine`]. With the motor off the pin reads
+//! 1 (`to7_get_cassette` for `CASSETTE_MOTOR_DISABLED`).
 
 use core::fmt;
 
@@ -127,17 +87,15 @@ const HALF_PERIOD_MID: u64 = u64::midpoint(HALF_PERIOD_ONE, HALF_PERIOD_ZERO);
 /// How long `CTO` may stand still before the burst under the head is taken to
 /// be finished: two bits.
 ///
-/// The monitor puts the timer back as it found it between blocks, so the pin
-/// stops moving for about a second — 1 069 243 cycles on the recording this
-/// was measured on. Without this rule that second would decode as nine
-/// hundred bits nobody wrote.
+/// Between blocks the monitor leaves the pin still for about a second
+/// (1 069 243 cycles on the measured recording); beyond this it is silence, not
+/// bits.
 const SILENCE: u64 = 2 * UNITS_PER_BIT;
 
 /// How much signal the demodulator looks at: `TO7_BIT_LENGTH * 15 / 14`.
 ///
 /// `to7_get_cassette` asks for exactly that much and gets 40 samples of it.
-/// In this module's unit it is a whole number, and it is a little wider than
-/// [`UNITS_PER_BIT`] — the window always overlaps the following bit.
+/// It is a whole number of units, a little wider than [`UNITS_PER_BIT`].
 pub const WINDOW: u64 = 1114 * 15 * (UNITS_PER_SECOND / 1_000_000) / 14;
 
 /// Transitions in a [`WINDOW`] at or above which the demodulator answers 1.
@@ -150,17 +108,11 @@ pub const BITS_PER_BYTE: usize = 11;
 
 /// The bits on a tape, in the order the head passes over them.
 ///
-/// Built rather than parsed: a caller pushes the bytes it wants recorded and
-/// the synchronisation runs between them, and this applies the framing. What
-/// decides where those runs go is the file's block structure, which lives in
-/// `to7-files` — this type is the seam between the two, the way
-/// [`crate::Cartridge`] is for a `.m7`.
+/// A caller pushes the bytes it wants recorded and the synchronisation runs
+/// between them, and this applies the framing.
 ///
 /// A save state carries it packed eight bits to a byte, low bit first, after a
-/// count of bits — rather than one `bool` per bit, which is what a derive
-/// would have written: the
-/// tape is by far the largest thing a snapshot can hold, and a format is not
-/// guaranteed to spend one bit on a `bool`.
+/// count of bits.
 #[derive(Clone, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(try_from = "Packed")]
 pub struct Tape {
@@ -239,9 +191,7 @@ impl Tape {
 
     /// A run of `bits` ones, which is what a synchronisation gap is.
     ///
-    /// MAME's `K7_FILL_1`, and the comment above it says what it is for: the
-    /// motor is cut off and started again between files, and a long run of 1
-    /// bits is what lets the ROM find the rhythm again afterwards.
+    /// MAME's `K7_FILL_1`.
     pub fn push_sync(&mut self, bits: usize) {
         self.bits.resize(self.bits.len() + bits, true);
     }
@@ -266,12 +216,8 @@ impl Tape {
 
     /// Records `bit` at `index`, over whatever was there.
     ///
-    /// A recording head passes over the tape it is on: what it writes replaces
-    /// what was under it, and what is further along is left alone — which is
-    /// why this writes in place rather than truncating. `index` is the
-    /// recorder's cursor and moves one bit at a time, so it is either inside
-    /// the tape or exactly at its end; anything else is a cursor that has
-    /// skipped, and there is no sensible bit to put in the hole.
+    /// Writes in place: what is further along the tape is left alone. `index`
+    /// is inside the tape or exactly at its end; anything else panics.
     pub fn write_bit(&mut self, index: usize, bit: bool) {
         assert!(
             index <= self.bits.len(),
@@ -330,9 +276,7 @@ struct Recorder {
     cursor: usize,
     /// What `CTO` was at the last look.
     level: bool,
-    /// How long it has held that level. `None` while no edge has been seen
-    /// yet: the interval before the first edge started at an arbitrary
-    /// moment and measures nothing.
+    /// How long it has held that level. `None` until the first edge.
     held: Option<u64>,
     /// The burst being accumulated, `None` between bursts.
     burst: Option<Burst>,
@@ -476,12 +420,9 @@ impl Cassette {
     /// Moves the head on by `cycles` — or by nothing, if the motor is off —
     /// and gives the recording head, if one is down, what `CTO` did meanwhile.
     ///
-    /// **While recording, the head's position is the recorder's cursor rather
-    /// than elapsed time.** A tape holds bits and has nowhere to hold the
-    /// silence between two blocks, so a silence is not recorded and the head
-    /// does not move over it. A tape recorded here is therefore shorter than
-    /// the recording took — and it plays back exactly what was written, which
-    /// is what a tape is for. That is a deliberate departure from a real deck.
+    /// While recording, the head's position is the recorder's cursor rather
+    /// than elapsed time: a silence is not recorded and the head does not move
+    /// over it.
     pub fn advance(&mut self, cycles: u32, cto: bool) {
         if !self.motor {
             return;
@@ -722,8 +663,7 @@ mod tests {
     /// The heart of it: read at a bit's own boundary, the demodulator gives
     /// that bit back — for all 256 bytes and every bit of their framing.
     ///
-    /// This is the round trip the milestone asks for, and it runs on pure
-    /// timed signal: no machine, no ROM, no file.
+    /// It runs on pure timed signal: no machine, no ROM, no file.
     #[test]
     fn every_bit_is_recovered_at_its_own_boundary() {
         let tape = every_neighbourhood();

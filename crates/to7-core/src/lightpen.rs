@@ -1,85 +1,48 @@
 //! The photodetector on the end of a stylus.
 //!
-//! A light pen does not measure a position. It measures an **instant**: the
-//! beam sweeps past the point the pen is aimed at, the pen sees the flash, and
-//! the machine reads its beam counter. The position is inferred from *when* in
-//! the frame the pulse arrived, which is why [`crate::frame`] had to exist
-//! first.
+//! A light pen measures an instant: the beam sweeps past the point the pen is aimed
+//! at, the pen sees the flash, and the machine reads its beam counter. This module
+//! follows MAME's `to_video.cpp`, `thomson.cpp` and `thomson_m.cpp`.
 //!
-//! # What MAME actually does on a TO7/70, which is not what one expects
+//! # The reading
 //!
-//! Three things were looked up in `to_video.cpp`, `thomson.cpp` and
-//! `thomson_m.cpp` rather than assumed, and each of them came back different
-//! from the obvious guess.
+//! There is no latch. `to770_video_device::gatearray_r` computes
+//! `get_lightpen_vsignal(m_lightpen_decal, m_lightpen_step - 1, 0)` at the moment of
+//! the read, from the pen's aimed-at position, and returns that instead of the live
+//! beam. [`LightPen::position`] is that reconstruction. It reduces to
+//! `count = (y + step - 1) * 320 + x + 17`: pixel-exact horizontally, where the
+//! beam counter reads to the nearest eight. The 17 is `TO7_LIGHTPEN_DECAL`, the
+//! horizontal shift the monitor stores in `$60D2`.
 //!
-//! **There is no latch.** The natural design is to record where the beam was
-//! when the pen fired and report that. MAME does not: `to770_video_device::
-//! gatearray_r` computes `get_lightpen_vsignal(m_lightpen_decal,
-//! m_lightpen_step - 1, 0)` at the moment of the *read*, from the pen's
-//! aimed-at position, and returns that instead of the live beam. So what the
-//! counter reports while the pen is armed is where the pen is pointing,
-//! reconstructed — not a memory of an instant. [`LightPen::position`] is that
-//! reconstruction, transcribed.
+//! The system PIA's port A is not involved: on a `to770`, `to770_sys_porta_in` is
+//! the keyboard only, and the position is read through the gate array alone.
 //!
-//! It reduces to something simple. With `xdec = 17` and `xdec2 = 0` the three
-//! terms of MAME's `count` collapse to
-//! **`count = (y + step - 1) * 320 + x + 17`**: the pen reads *pixel*-exact
-//! horizontally, where the beam counter reads to the nearest eight. The 17 is
-//! `TO7_LIGHTPEN_DECAL`, which `thomson.cpp` says is "horizontal lightpen
-//! shift, stored in `$60D2`" — a calibration constant of the real pen, not an
-//! emulator's fudge.
+//! # The pulses
 //!
-//! **The system PIA's port A is not involved.** `to7_sys_porta_in` returns the
-//! pen's position instead of the keyboard when the pen is active, and it is
-//! tempting to carry that over. It is the **TO7**, not the TO7/70: the
-//! `to770` machine configuration wires `to770_sys_porta_in`, which is the
-//! keyboard and only ever the keyboard, and its `CB2` handler is the video
-//! overlay rather than the pen. On this machine the position is read through
-//! the gate array and nowhere else.
+//! `set_lightpen_steps(3)` means four pulses: `thomson_video_device::lightpen_step`
+//! re-arms itself while `step < m_lightpen_nb`, so steps 0 to 3 fire, 64
+//! microseconds (one scan line) apart. [`PULSES_PER_FRAME`] interrupts a frame; the
+//! step number is the vertical offset of the reading, so the four interrupts of a
+//! frame report four lines, one apart.
 //!
-//! **`set_lightpen_steps(3)` means four pulses, not three.**
-//! `thomson_video_device::lightpen_step` re-arms itself while
-//! `step < m_lightpen_nb`, so steps 0, 1, 2 and 3 all fire, 64 microseconds
-//! — one scan line — apart. A real pen responds over more than one line, and
-//! this is how that is modelled: [`PULSES_PER_FRAME`] interrupts a frame,
-//! sweeping the four lines around the one aimed at. And because the step
-//! number is the vertical offset the reading is computed with, **the four
-//! interrupts of one frame report four different lines**, one apart. The
-//! monitor's routine gets a small spread rather than one number, which is
-//! what a real photodetector gives it.
+//! `thomson_state::to7_lightpen_cb` is `cb1_w(1)` then `cb1_w(0)`: both edges, in
+//! that order, so a PIA armed for either edge sees its flag set. The system PIA's
+//! `IRQB` goes to `mainfirq`, so the pen reaches the CPU as `FIRQ`.
 //!
-//! # The pulse, and what it is wired to
+//! The callback fires only while the pen is armed (`if (m_lightpen)`), that is
+//! after a write of bit 0 of `$E7E4`. The schedule still runs; the pulse is
+//! suppressed.
 //!
-//! `thomson_state::to7_lightpen_cb` is two lines: `cb1_w(1)` then `cb1_w(0)`.
-//! Both edges happen, in that order, in no time at all — so a PIA armed for
-//! either edge sees its flag set, and which edge the monitor selects does not
-//! change whether it fires. The system PIA's `IRQB` goes to `mainfirq`, so the
-//! pen arrives at the CPU as **`FIRQ`**, the same line the 50 Hz signal uses
-//! through `CA1`.
+//! # Events inside a tick
 //!
-//! The callback fires only while the pen is armed — `if (m_lightpen)` guards
-//! it — so a program that has not written bit 0 of `$E7E4` gets no interrupts
-//! at all. The timer still re-arms; it is the pulse that is suppressed, not
-//! the schedule.
+//! [`LightPen::advance`] asks which pulse cycles a tick crossed, using
+//! `crate::frame`'s `crossed`, the mechanism `INIT` uses.
 //!
-//! # An event inside a tick
+//! # Off the screen
 //!
-//! Everything else on this machine either answers the CPU or advances
-//! smoothly. The pen is the first thing that has to happen at a *particular
-//! cycle within a tick*, and a catch-up tick steps over that cycle in one
-//! lump. So [`LightPen::advance`] asks which pulse cycles the tick **crossed**
-//! rather than what is true at its end, using `crate::frame`'s own `crossed`
-//! — the same mechanism `INIT` already uses, shared rather than reinvented.
-//!
-//! # Off the screen is a state, and it is ours rather than MAME's
-//!
-//! MAME's `get_lightpen_pos` clamps the pen to the screen, so its pen is
-//! always somewhere and always pulses. That is an artefact of reading a
-//! mouse through an `IPT_LIGHTGUN` port, not a fact about the hardware: a
-//! photodetector aimed at nothing never sees a flash. Here the aim is an
-//! [`Option`], `None` does not pulse, and the counter reads zero. This is the
-//! one place in this module that departs from the oracle, and it departs
-//! deliberately.
+//! The aim is an [`Option`]. `None` never pulses and the counter reads zero. MAME's
+//! `get_lightpen_pos` clamps the pen to the screen, so its pen always pulses; this
+//! is the one departure from MAME in this module. See `docs/to7-core.md`.
 
 use crate::frame::{
     ACTIVE_HEIGHT, BORDER_HEIGHT, CYCLES_PER_FRAME, CYCLES_PER_LINE, PIXELS_PER_CYCLE, Point,
@@ -95,32 +58,24 @@ pub const PULSES_PER_FRAME: u8 = STEPS + 1;
 
 /// `TO7_LIGHTPEN_DECAL`, in pixels.
 ///
-/// `thomson.cpp` calls it the "horizontal lightpen shift, stored in `$60D2`",
-/// which makes it a calibration constant the monitor knows about rather than
-/// an arbitrary offset.
+/// `thomson.cpp`: the "horizontal lightpen shift, stored in `$60D2`".
 pub const DECAL: u32 = 17;
 
 /// How far above the aimed-at line the first pulse of a frame lands.
 ///
 /// From `thom_vblank`: the timer is armed for
-/// `64 * (THOM_BORDER_HEIGHT + l.line - 2) + 16` microseconds, and `l.line` is
-/// already one less than the aimed-at line — `get_lightpen_vsignal(0, -1, 0)`
-/// passes `ydec = -1` — and then rounded down to an even line.
+/// `64 * (THOM_BORDER_HEIGHT + l.line - 2) + 16` microseconds, where `l.line`
+/// is one less than the aimed-at line (`get_lightpen_vsignal(0, -1, 0)` passes
+/// `ydec = -1`), rounded down to an even line.
 const LINES_EARLY: i32 = 2;
 
 /// The 16 microseconds into that line at which the first pulse lands.
 ///
-/// MAME's, unexplained there, and transcribed rather than rounded off — the
-/// same treatment [`crate::frame::INIT_FALLS`]' seven gets.
+/// Transcribed from MAME.
 const FIRST_PULSE_OFFSET: i32 = 16;
 
-/// `l.line &= ~1` in `thom_vblank`, commented there as a "hack (avoid lock in
-/// MO6 palette selection)".
-///
-/// It is not an MO6-only hack in effect: the same code runs for every machine,
-/// so on a TO7/70 the four pulses of a frame start on an **even** line
-/// whatever the pen is aimed at. Pinned rather than tidied away, because
-/// tidying it would move the pen by a line for half the screen.
+/// `l.line &= ~1` in `thom_vblank`. It runs for every machine, so on a TO7/70
+/// the four pulses of a frame start on an even line.
 const fn even(line: i32) -> i32 {
     line & !1
 }
@@ -129,27 +84,22 @@ const fn even(line: i32) -> i32 {
 /// does about it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LightPen {
-    /// Where it points, or `None` for a pen aimed off the picture — at the
-    /// border, or off the screen entirely. See the module docs.
+    /// Where it points, or `None` for a pen aimed off the picture. See the
+    /// module docs.
     aim: Option<Point>,
-    /// Whether the tip is in contact. The MC6846's port bit 1 reports it, and
-    /// nothing else on this machine cares: the pen pulses whether or not it is
-    /// pressed, exactly as MAME's does.
+    /// Whether the tip is in contact, reported by the MC6846's port bit 1. The
+    /// pen pulses whether or not it is pressed.
     contact: bool,
     /// `m_lightpen`, set by writing bit 0 of `$E7E4`. It gates both the pulse
     /// and what the counter answers with.
     armed: bool,
     /// `m_lightpen_step`: which of the frame's four pulses fired last. It is
-    /// the vertical offset the reading is computed with, it survives the frame
-    /// boundary, and MAME's `device_reset` does not clear it.
+    /// the vertical offset of the reading and survives the frame boundary.
     step: u8,
     /// Where the pen was when the frame began.
     ///
-    /// The schedule is fixed at the vertical blank — `thom_vblank` reads the
-    /// pen once and arms the timer from it — while the *reading* uses wherever
-    /// the pen is at the moment of the read. Two different instants, and
-    /// keeping them apart is the difference between a pen that moves smoothly
-    /// and one whose interrupts arrive on lines it has already left.
+    /// The schedule is fixed at the vertical blank (`thom_vblank`) while the
+    /// reading uses wherever the pen is at the moment of the read.
     scheduled: Option<Point>,
 }
 
@@ -235,13 +185,8 @@ impl LightPen {
 
     /// Advances the pen across one tick, and says how many times it fired.
     ///
-    /// The count rather than the cycles, because that is all the machine needs
-    /// to know: each pulse is one `CB1` transition pair, and they are
-    /// indistinguishable once they reach the PIA.
-    ///
-    /// A tick crossing several pulse cycles fires several times, and the last
-    /// of them is the one whose step the reading is computed with — which is
-    /// what a chain of one-shot timers does.
+    /// A tick crossing several pulse cycles fires several times; the last one's
+    /// step is the one the reading uses.
     pub const fn advance(&mut self, before: u32, after: u32) -> u8 {
         if !self.armed {
             // `if (m_lightpen)` guards the callback: no pulse, and no step
@@ -265,13 +210,10 @@ impl LightPen {
     /// What the gate array reports while the pen is armed.
     ///
     /// `get_lightpen_vsignal(m_lightpen_decal, m_lightpen_step - 1, 0)`,
-    /// transcribed. Two details differ from the beam's own
-    /// [`Position::at`] and both are MAME's: `inil` compares against 41 here
-    /// and 40 there, and a position outside the active window reports a
-    /// **count of zero** rather than wherever the arithmetic landed.
-    // `inil` and `init` are MAME's names for two different signals, and they
-    // are one letter apart in its source as well as here. Renaming either
-    // would break the correspondence that makes this checkable.
+    /// transcribed. Two details differ from [`Position::at`]: `inil` compares
+    /// against 41 here and 40 there, and a position outside the active window
+    /// reports a count of zero.
+    // `inil` and `init` are MAME's names.
     #[allow(clippy::similar_names)]
     #[must_use]
     pub fn position(&self) -> Position {
@@ -333,9 +275,7 @@ mod tests {
 
     /// The round trip through the pen, over every pixel and every step.
     ///
-    /// This is the self-consistency claim the milestone rests on, and it is
-    /// deliberately written as the **consumer's** arithmetic rather than the
-    /// producer's: undo the 17-pixel shift and the step's line offset, and the
+    /// Written as the consumer's arithmetic, not the producer's: undo the 17-pixel shift and the step's line offset, and the
     /// point aimed at must come back exactly. That is what the monitor's
     /// routine has to do, and it is independent of how [`LightPen::position`]
     /// computes the number.

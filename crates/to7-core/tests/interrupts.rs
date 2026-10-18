@@ -223,9 +223,8 @@ fn only_the_edge_the_control_register_selects_interrupts() {
     assert_eq!(system.bus().peek(COUNTER), 0);
 }
 
-/// The behaviour every TO7/70 handler is written around, and the reason
-/// `Bus::read` takes `&mut self`: without the read, the flag stays set, the
-/// line stays asserted, and `RTI` walks straight back into the handler.
+/// Without the read, the flag stays set, the line stays asserted, and `RTI`
+/// walks straight back into the handler.
 #[test]
 fn a_handler_that_never_reads_the_pia_re_enters_for_ever() {
     let (mut system, _) = boot(NEVER_ACKNOWLEDGES);

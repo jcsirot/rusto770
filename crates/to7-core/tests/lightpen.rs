@@ -7,9 +7,8 @@
 //!
 //! **None of this was compared against MAME.** It is transcribed from
 //! `to_video.cpp`, `thomson.cpp` and `thomson_m.cpp`, cited where it is used,
-//! and checked here for self-consistency. That is a weaker claim than the
-//! keyboard's or the beam's, and it is made deliberately: see the milestone's
-//! summary.
+//! and checked here for self-consistency, a weaker claim than the keyboard's
+//! or the beam's; see `docs/verification.md`.
 
 use asm6809::assemble;
 use m6809::{Bus, Cpu, StepKind};

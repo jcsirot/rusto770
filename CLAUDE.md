@@ -374,8 +374,8 @@ tests are the only safety net. Treat them accordingly.
 of the evidence, and how to run it. It is not a development log. The detail
 lives in `docs/`: `verification.md` holds the evidence for each subsystem,
 `architecture.md` the workspace-level design decisions, one `<crate>.md` per
-crate for that crate's own design notes and open questions (`m6809.md` is the
-first), `build.md` the release build, and
+crate for that crate's own design notes and open questions (`m6809.md`, `asm6809.md`,
+`to7-core.md`), `build.md` the release build, and
 `corpus-from-mame.md`, `cassette.md` and `savestate.md` their own subjects.
 
 Every claim says what backs it, and the words are not interchangeable:
@@ -463,6 +463,7 @@ name, not by a link that can dangle), and `cargo doc --no-deps` must stay clean.
 ## Known open questions
 
 Open questions live in the design document of the crate they concern, under a
-"Known open questions" heading: [`docs/m6809.md`](docs/m6809.md) for the CPU.
+"Known open questions" heading: [`docs/m6809.md`](docs/m6809.md) for the CPU,
+[`docs/to7-core.md`](docs/to7-core.md) for the machine.
 When a question is settled, move the answer into the same document's design
 notes and delete the question. Do not leave one in source comments.

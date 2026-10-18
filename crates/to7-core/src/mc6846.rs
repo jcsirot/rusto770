@@ -1,58 +1,41 @@
 //! The MC6846: 2 KB of ROM, an 8-bit parallel port, and a 16-bit timer.
 //!
-//! The ROM is mapped by the machine. **The port and the timer are here**, and
-//! the timer is what milestone 5 added: it counts, it reloads, and it drives
-//! the CPU's `IRQ` through the merger the machine builds.
+//! The ROM is mapped by the machine. The port and the timer are here. The timer
+//! counts, reloads and drives the CPU's `IRQ` through the merger the machine
+//! builds.
 //!
-//! # Why the port is worth doing properly
+//! # The port
 //!
-//! On the TO7/70 one bit of this port moves 8 KB of memory: bit 0 selects
-//! which video page appears at `$4000-$5FFF`. Latching that bit alone would be
-//! a few lines shorter and wrong in two ways the monitor actually exercises.
+//! Bit 0 selects which video page appears at `$4000-$5FFF`.
 //!
-//! **A pin drives its value only when the direction register says it is an
-//! output.** What the outside world sees is `PDR & DDR`; what the CPU reads
-//! back is that, plus whatever the world is driving on the pins the direction
-//! register leaves as inputs. On a TO7/70 that is one bit — bit 1, the light
-//! pen's button, through `to7_timer_port_in` — and like [`crate::pia`]'s, the
-//! pins are **supplied to the read** rather than stored here, so they cannot
-//! go stale.
+//! A pin drives its value only when the direction register says it is an output.
+//! What the outside world sees is `PDR & DDR`; what the CPU reads back is that,
+//! plus whatever the world drives on the pins the direction register leaves as
+//! inputs. The pins are supplied to the read (`to7_timer_port_in`); nothing stores
+//! them. On a TO7/70 the one pin something drives is bit 1, the light pen's button.
 //!
-//! **The port comes up held in reset.** `PCR` bit 7 is the reset bit and it is
-//! *set* at power-on: until the program clears it, writes to `PDR` and `DDR`
-//! do nothing at all. The monitor's boot writes `$387D` to `$E7C1` in one go —
-//! `PCR = $38`, releasing the reset, and `DDR = $7D` in the same instruction —
-//! and only then starts using bit 0. A port that ignored `PCR` would accept
-//! writes the real chip refuses.
+//! The port comes up held in reset: `PCR` bit 7 is set at power-on, and until the
+//! program clears it writes to `PDR` and `DDR` do nothing. The monitor's boot
+//! writes `$387D` to `$E7C1`: `PCR = $38`, releasing the reset, and `DDR = $7D`.
 //!
-//! Both come from the MC6846 datasheet and from MAME's `mc6846_device`, which
-//! agree.
+//! Source: the MC6846 datasheet and MAME's `mc6846_device`, which agree.
 //!
-//! # The other bits of the port, for the milestone that wants them
+//! Bit 0 is the video page. Bit 3 is the keyboard LED. Bits 2, 4, 5 and 6 are the
+//! four bits of the border colour, bit 2 inverted (MAME's `to770_timer_port_out`).
+//! Bits 1 and 7 are unused on this machine and marked inputs by `DDR = $7D`.
 //!
-//! Bit 0 is the video page. Bit 3 is the keyboard LED. Bits 2, 4, 5 and 6 are
-//! the four bits of the border colour — bit 2 inverted, per MAME's
-//! `to770_timer_port_out`. Bits 1 and 7 are unused on this machine, and the
-//! monitor's `DDR = $7D` marks both of them inputs.
+//! # The timer
 //!
-//! # The timer counts down, and what it counts
+//! The chip runs at 1 MHz, the CPU's own rate, so one timer clock is one CPU cycle
+//! and [`Mc6846::tick`] takes the cycles an instruction cost.
 //!
-//! `thomson.cpp` gives the chip `16_MHz_XTAL / 16` — **1 MHz, the CPU's own
-//! rate** — so one of this timer's clocks is one CPU cycle and
-//! [`Mc6846::tick`] takes the cycles an instruction cost.
-//!
-//! MAME models the timer as a delay rather than as a register that decrements:
-//! a launch schedules `FACTOR * (preset + 1)` clocks, an expiry reschedules
-//! `FACTOR * (latch + 1)`, and a read of the counter divides the *remaining*
-//! delay back down by `FACTOR`. [`Mc6846::remaining`] is that delay and
-//! [`Mc6846::counter`] that division, so the count and the interrupt cannot
-//! come from two sets of arithmetic that drift apart.
-//!
+//! The timer is modelled as a delay, as in MAME: a launch schedules
+//! `FACTOR * (preset + 1)` clocks, an expiry reschedules `FACTOR * (latch + 1)`,
+//! and a read of the counter divides the remaining delay by `FACTOR`.
+//! [`Mc6846::remaining`] is the delay and [`Mc6846::counter`] the division.
 //! `FACTOR` is the ÷8 prescaler, `TCR` bit 2.
 //!
-//! # Which timer modes are implemented, and which are not
-//!
-//! `MODE` is `TCR & $38`, and MAME implements four of the eight values:
+//! `MODE` is `TCR & $38`:
 //!
 //! | mode | what it does at expiry |
 //! |---|---|
@@ -60,55 +43,36 @@
 //! | `$20` cascaded single-shot | `CTO` follows `TCR` bit 7 |
 //! | `$30` single-shot | `CTO` low at expiry, high one prescaled clock after a launch |
 //!
-//! The other four — `$08` and `$18` (frequency comparison), `$28` and `$38`
-//! (pulse width comparison) — **are not implemented, here or in MAME**, which
-//! logs and stops the timer. This does the same rather than quietly treating
-//! them as continuous, because a mode that ran anyway would produce interrupts
-//! the oracle does not produce. [`Mc6846::unimplemented_mode`] says whether
-//! one was ever asked for, so a tool can report it instead of a divergence
-//! nobody can explain.
+//! The other four modes (`$08` and `$18`, frequency comparison; `$28` and `$38`,
+//! pulse width comparison) are not implemented, here or in MAME: the timer stops
+//! and [`Mc6846::unimplemented_mode`] reports it. The external clock (`CTC`), the
+//! gate input (`CTG`) and `CP1` latching are not implemented either.
 //!
-//! The external clock (`CTC`) and the gate input (`CTG`) are not implemented
-//! either, and neither is `CP1` latching — the same three MAME's own header
-//! lists as missing.
+//! # `CP2`
 //!
-//! # `CP2` is the buzzer, and `CP1` is not wired
+//! `CP1` is unconnected and `CP2` drives the buzzer. `CP2` is an output while
+//! `PCR` bit 5 is set; with bit 4 set as well it is a direct output at the level of
+//! bit 3 (MAME's `m_cp2_cpu = (data >> 3) & 1`). With bit 4 clear the pin stays
+//! where it was. [`Mc6846::cp2`] is the level. The port's reset bit does not hold
+//! it: it obeys a `PCR` written with bit 7 set. The monitor's boot write leaves it
+//! high.
 //!
-//! The chip has two control lines beside its port, meant for a handshake with
-//! a peripheral. Thomson used neither for that. `CP1` is left unconnected, and
-//! `CP2` drives the buzzer: `to7_base` wires the chip's `cp2` output to a
-//! one-bit DAC.
+//! The composite interrupt flag is the OR of the timer, `CP1` and `CP2`.
+//! [`Mc6846::irq`] carries all three terms; on this machine only the timer's can
+//! fire.
 //!
-//! `CP2` is an output while `PCR` bit 5 is set. With bit 4 set as well it is a
-//! *direct* output and drives the level of bit 3 — MAME's `m_cp2_cpu =
-//! (data >> 3) & 1` — which is all a program does to make a sound: it writes
-//! `PCR` with bit 3 set, then clear, at the pitch it wants. With bit 4 clear
-//! it would be one of the handshake modes, which MAME logs as not implemented
-//! and which leave the pin where it was here too. [`Mc6846::cp2`] is the
-//! level. **The port's reset bit does not hold it**: MAME moves `CP2` after
-//! the reset block rather than inside it, so unlike `PDR` and `DDR` it obeys
-//! a `PCR` written with bit 7 set. The monitor's boot write, `PCR = $38`,
-//! leaves it high.
-//!
-//! The composite interrupt flag is the OR of three sources: the timer, `CP1`
-//! and `CP2`. With no `CP1` input and `CP2` an output, `CSR` bits 1 and 2 can
-//! never be set on this machine and only the timer's term can fire.
-//! [`Mc6846::irq`] carries all three anyway: the term that cannot fire here is
-//! what the next machine needs, and it is checkable against `update_irq` as
-//! written.
+//! The design notes are in `docs/to7-core.md`.
 
 /// The register file.
 ///
-/// The four booleans are four pins and flags of the real chip — the timer's
-/// running, its `CTO` pin, the armed acknowledgement and the unimplemented
-/// mode. Packing them into a byte would hide what they are, so clippy's
-/// preference for a state machine is declined here as it is in `pia`.
+/// The four booleans are the timer's running flag, the `CTO` pin, the armed
+/// acknowledgement and the unimplemented-mode flag.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Mc6846 {
     /// Combination status register: bit 0 the timer's flag, bits 1 and 2
-    /// `CP1`'s and `CP2`'s. Bit 7, the composite flag, is derived rather than
-    /// stored — see [`Mc6846::status`].
+    /// `CP1`'s and `CP2`'s. Bit 7, the composite flag, is derived — see
+    /// [`Mc6846::status`].
     csr: u8,
     /// Peripheral control register. Bit 7 is the reset bit; the rest is stored
     /// so a read gives back what was written.
@@ -140,9 +104,9 @@ pub struct Mc6846 {
     /// The `CTO` pin, before the enable that [`Mc6846::cto`] applies.
     cto: bool,
     /// Whether a read of `CSR` has seen the timer's flag set and so armed its
-    /// clearing. MAME's `m_csr0_to_be_cleared`.
+    /// clearing (MAME's `m_csr0_to_be_cleared`).
     status_seen: bool,
-    /// Whether a timer mode neither this nor MAME implements was asked for.
+    /// Whether an unimplemented timer mode was asked for.
     unimplemented_mode: bool,
 }
 
@@ -210,7 +174,7 @@ const TCR_MODE: u8 = 0x38;
 
 /// What the timer control register reads as before anything programs it.
 ///
-/// MAME's `device_reset` puts a 1 there: the timer held in preset.
+/// The timer held in preset (MAME's `device_reset`).
 const TCR_AT_RESET: u8 = 0x01;
 
 /// What the latch and the preset hold before anything programs them.
@@ -253,9 +217,7 @@ impl Mc6846 {
     /// What the output pins are driving.
     ///
     /// A pin outside `DDR` is an input and drives nothing, which reads as a
-    /// zero here. The machine polls this after every write rather than being
-    /// called back: one owner, no callback plumbing, and nothing to forget to
-    /// register.
+    /// zero here. The machine polls this after every write.
     #[must_use]
     pub const fn port_output(&self) -> u8 {
         self.pdr & self.ddr
@@ -263,9 +225,9 @@ impl Mc6846 {
 
     /// The `CTO` pin, as the outside world sees it.
     ///
-    /// MAME's `CTO` macro: driven only in the single-shot mode or while `TCR`
-    /// bit 7 enables it, and low otherwise. On a TO7/70 it goes to the
-    /// cassette output, which nothing reads yet.
+    /// Driven only in the single-shot mode or while `TCR` bit 7 enables it,
+    /// and low otherwise (MAME's `CTO` macro). On a TO7/70 it is the cassette
+    /// output.
     #[must_use]
     pub const fn cto(&self) -> bool {
         if self.mode() == mode::SINGLE_SHOT || self.tcr & TCR_OUT_ENABLE != 0 {
@@ -294,11 +256,7 @@ impl Mc6846 {
                 && self.pcr & PCR_CP2_OUTPUT == 0)
     }
 
-    /// Whether a timer mode neither this chip nor MAME implements has been
-    /// asked for.
-    ///
-    /// Not an error and not a panic: the machine has to keep running, and a
-    /// divergence in the boot comparison is a better report than a crash.
+    /// Whether a timer mode that is not implemented has been asked for.
     #[must_use]
     pub const fn unimplemented_mode(&self) -> bool {
         self.unimplemented_mode
@@ -327,8 +285,7 @@ impl Mc6846 {
         }
     }
 
-    /// The clocks left before the interval expires, for a test that wants the
-    /// delay rather than the count.
+    /// The clocks left before the interval expires.
     #[must_use]
     pub const fn remaining(&self) -> u32 {
         self.remaining
@@ -410,8 +367,7 @@ impl Mc6846 {
         self.csr &= !CSR_TIMER;
     }
 
-    /// A mode neither MAME nor this implements: the timer stops rather than
-    /// pretending to be one of the modes that do.
+    /// An unimplemented mode: the timer stops.
     fn stop_unimplemented(&mut self) {
         self.unimplemented_mode = true;
         self.started = false;
@@ -419,27 +375,20 @@ impl Mc6846 {
         self.remaining = 0;
     }
 
-    /// Reads a register **without any of the side effects a read has**, for
-    /// inspection.
+    /// Reads a register without the side effects a read has: reading the
+    /// counter through [`Mc6846::read`] can acknowledge the timer's flag. See
+    /// [`crate::machine::Machine::peek`].
     ///
-    /// See [`crate::machine::Machine::peek`]: reading the counter through
-    /// [`Mc6846::read`] can acknowledge the timer's flag, so a debugger coming
-    /// through there would clear what it was trying to look at.
-    ///
-    /// `pins` is what the outside world is driving on the port, supplied
-    /// rather than stored — the same rule [`crate::pia`] states and for the
-    /// same reason. On a TO7/70 the only pin anything drives is bit 1, the
-    /// light pen's button.
+    /// `pins` is what the outside world drives on the port; on a TO7/70 bit 1,
+    /// the light pen's button, and bit 7, the cassette reader's demodulated
+    /// output.
     #[must_use]
     pub const fn peek(&self, offset: u16, pins: u8) -> u8 {
         match offset & 7 {
             reg::CSR | reg::CSR_ALIAS => self.status(),
             reg::PCR => self.pcr,
             reg::DDR => self.ddr,
-            // MAME's `PORT` macro: `(m_pdr & m_ddr) | (m_in_port_cb(0) &
-            // ~m_ddr)`. An earlier comment here claimed the `to770` registers
-            // no input callback; it does — `to7_base` sets `in_port` to
-            // `to7_timer_port_in`, and `to770` inherits it.
+            // MAME's `PORT` macro: `(m_pdr & m_ddr) | (m_in_port_cb(0) & ~m_ddr)`.
             reg::PDR => self.port_output() | (pins & !self.ddr),
             reg::TCR => self.tcr,
             reg::COUNTER_HI => (self.counter() >> 8) as u8,
@@ -451,8 +400,6 @@ impl Mc6846 {
     /// The status register as it reads: the source flags, plus the composite
     /// one recomputed from them.
     ///
-    /// MAME stores bit 7 in `m_csr` and refreshes it in `update_irq`. Deriving
-    /// it means the bit and [`Mc6846::irq`] cannot disagree.
     const fn status(&self) -> u8 {
         if self.irq() {
             self.csr | CSR_COMPOSITE
@@ -463,11 +410,9 @@ impl Mc6846 {
 
     /// Reads a register, with everything reading one really does.
     ///
-    /// The acknowledgement is two steps of one gesture: **reading `CSR` arms
-    /// the clearing, reading either counter register performs it**. A handler
-    /// that reads the counter without having read the status first leaves the
-    /// flag standing — the chip's way of making sure the status was seen.
-    /// `m_csr0_to_be_cleared` is MAME's name for the arming.
+    /// Reading `CSR` arms the clearing of the timer's flag; reading either
+    /// counter register performs it. A counter read without a status read
+    /// first leaves the flag standing.
     pub const fn read(&mut self, offset: u16, pins: u8) -> u8 {
         let value = self.peek(offset, pins);
         match offset & 7 {

@@ -1,13 +1,12 @@
 //! The memory map, and the one bit that moves it.
 //!
-//! Transcribed from MAME's `to770_map` in `src/mame/thomson/thomson.cpp`, and
-//! checked against a dump of a freshly started `to770`.
+//! Source: MAME's `to770_map` in `src/mame/thomson/thomson.cpp`.
 //!
 //! ```text
 //! $0000-$3FFF  cartridge ROM, 4 x 16 KB banks   (nothing plugged in: $39)
 //! $4000-$5FFF  video window, one of two 8 KB pages
 //! $6000-$9FFF  16 KB of base RAM, never banked
-//! $A000-$DFFF  banked RAM, 6 x 16 KB            (bank 0 only, for now)
+//! $A000-$DFFF  banked RAM, 6 x 16 KB
 //! $E000-$E7BF  extension ROM                    (nothing plugged in)
 //! $E7C0-$E7C7  MC6846
 //! $E7C8-$E7CB  the system PIA: keyboard, RAM bank
@@ -17,56 +16,40 @@
 //! $F000-$FFFF  the 4 KB monitor ROM
 //! ```
 //!
-//! # The video window is the whole point of this milestone
+//! # The video window
 //!
-//! There are 16 KB of video RAM and an 8 KB window onto it. The two halves are
-//! the *forme* page — which pixels are lit — and the *couleur* page. One is
-//! visible at a time, and **reads and writes follow the same page**, so this is
-//! one index and not two.
+//! There are 16 KB of video RAM and an 8 KB window onto it: the *forme* page
+//! (which pixels are lit) and the *couleur* page. One is visible at a time, and
+//! reads and writes follow the same page.
 //!
-//! Bit 0 of the MC6846's port chooses. Note the inversion, which reads like a
-//! bug and is not: **bit 0 set selects the page at offset `$0000`**, bit 0
-//! clear selects the one at `$2000`. MAME's `thom_set_mode_point` writes it as
-//! `m_thom_mode_point = (!point) * 0x2000`, and its reset calls it with 0 — so
-//! a machine that has just powered on shows the *second* page.
+//! Bit 0 of the MC6846's port chooses: bit 0 set selects the page at offset
+//! `$0000`, bit 0 clear the one at `$2000` (MAME's `thom_set_mode_point`). After
+//! reset the second page is shown.
 //!
-//! # The two PIAs, and the crossed select lines
+//! # The two PIAs
 //!
-//! The TO7/70 wires both PIAs' two register-select lines **crossed over**, so
-//! the four registers are not in the datasheet's order:
+//! Both PIAs' register-select lines are crossed, so the four registers are not in
+//! the datasheet's order:
 //!
 //! ```text
 //! $E7C8  PRA / DDRA      $E7CA  CRA
 //! $E7C9  PRB / DDRB      $E7CB  CRB
 //! ```
 //!
-//! A 6821 implemented faithfully and then mapped in the canonical order puts
-//! the control registers where the monitor expects data, and the result does
-//! not look like an addressing mistake — it looks like a PIA answering
-//! nonsense. The mapping is MAME's `read_alt`, and [`REGISTERS`] pins it.
+//! The mapping is MAME's `read_alt`, and [`REGISTERS`] pins it.
 //!
-//! # What is deliberately missing
+//! # Unbuilt peripherals
 //!
-//! No extension I/O. Reads of what is not built return zero and writes are dropped. That is not an
-//! oversight to fix quietly: the boot comparator stops at the first
-//! divergence, so an unimplemented peripheral the monitor depends on
-//! announces itself with an address, and that address is what says what to
-//! build next.
+//! The extension I/O is not built: reads of what is not built return zero and
+//! writes are dropped.
 //!
-//! What used to be on that list and is not any more: the MC6846's timer, the
-//! gate array's beam counters at `$E7E4-$E7E7`, the 50 Hz signal on the
-//! system PIA's `CA1`, and the light pen — its pulse on `CB1`, the counter it
-//! takes over through bit 0 of `$E7E4`, and its button on bit 1 of the
-//! MC6846's port. And **the cassette**: its motor on the system PIA's `CA2`
-//! and its demodulated bit on bit 7 of that same MC6846 port, which was the
-//! last hardcoded zero in this machine's MC6846 port pins. And **the
-//! speaker**: the buzzer on the MC6846's `CP2` and the DAC on the game PIA's
-//! port B, read as levels every tick — see [`crate::sound`]. All of them
-//! arrive through [`Machine::tick`], which is the only thing on this machine
-//! that moves without the CPU asking.
+//! Everything that moves without the CPU asking, the beam counters at
+//! `$E7E4-$E7E7`, the 50 Hz signal on the system PIA's `CA1`, the MC6846's timer,
+//! the light pen, the cassette and the speaker, advances through
+//! [`Machine::tick`]. `$E7E4-$E7E7` is the one block in the map that takes a
+//! write: bit 0 of the first register arms the pen. See [`crate::lightpen`].
 //!
-//! `$E7E4-$E7E7` is now the one block in the map that takes a **write**: bit 0
-//! of the first register arms the pen. See [`crate::lightpen`].
+//! The design notes are in `docs/to7-core.md`.
 
 use m6809::{Bus, Cpu};
 
@@ -108,48 +91,36 @@ const _: () = assert!(BANKED_RAM + RAM_BANKS * BANK_LEN == RAM_LEN);
 
 /// What the RAM holds at power-on.
 ///
-/// Dumped rather than guessed, with `save ram.bin,0x0000,0x10000` typed into
-/// the debugger of a freshly started `to770`: every mapped RAM address reads
-/// `$FF`. A real machine's DRAM comes up holding whatever it feels like, so
-/// this is a fact about the oracle rather than about the hardware — and it
-/// matters, because the monitor reads RAM it has never written. Its fourth
-/// instruction tests `$60FE` for the warm-boot marker `$A55A`.
+/// Every mapped RAM address of a freshly started MAME `to770` reads `$FF`. The
+/// monitor reads RAM it has never written: it tests `$60FE` for the warm-boot
+/// marker `$A55A`.
 const RAM_AT_POWER_ON: u8 = 0xFF;
 
 /// What the cartridge window reads with no cartridge inserted.
 ///
-/// MAME fills the region with `ROM_FILL(0x00000, 0x10000, 0x39)`, and `$39`
-/// happens to be `RTS` — so a monitor that probes the slot and jumps into it
-/// comes straight back.
+/// `$39` (`RTS`), MAME's `ROM_FILL(0x00000, 0x10000, 0x39)`.
 const NO_CARTRIDGE: u8 = 0x39;
 
 /// What an address nobody drives reads as.
 ///
-/// A real undriven bus floats and usually reads `$FF`. MAME returns zero, and
-/// a dump of `$E000-$E7BF` on a running `to770` confirms it — so zero it is,
-/// because MAME is what the comparator scores us against.
+/// Zero, as MAME returns for `$E000-$E7BF`.
 const UNMAPPED: u8 = 0x00;
 
-/// What a peripheral this milestone does not build reads as.
+/// What a peripheral that is not built reads as.
 ///
-/// The same zero, and a different decision: [`UNMAPPED`] is a fact about a bus
-/// with nothing on it, this is a placeholder for a chip that exists on the
-/// real machine. When one of them turns out to be wrong, the other must not
-/// move with it.
+/// A placeholder for a chip that exists but is not built; kept apart from
+/// [`UNMAPPED`], which is a bus with nothing on it.
 const UNBUILT: u8 = 0x00;
 
 /// The four PIA registers in the order the TO7/70's address lines put them.
 ///
-/// MAME reaches both PIAs through `read_alt`/`write_alt`, which is
-/// `read(((offset << 1) & 0x02) | ((offset >> 1) & 0x01))` — the two select
-/// bits swapped. Written out rather than computed, because a table can be read
-/// against the datasheet and a bit-twiddle cannot.
+/// MAME's `read_alt`/`write_alt` swap the two select bits:
+/// `read(((offset << 1) & 0x02) | ((offset >> 1) & 0x01))`.
 pub const REGISTERS: [Reg; 4] = [Reg::DataA, Reg::DataB, Reg::ControlA, Reg::ControlB];
 
 /// What the system PIA's port B reads on its input pins.
 ///
-/// Nothing drives them. MAME's PIA returns zero for undriven port B pins —
-/// they are three-state, and it says so — rather than the pull-ups port A has.
+/// Nothing drives them; undriven port B pins read zero, as in MAME.
 const SYS_PORT_B_INPUT: u8 = 0x00;
 
 /// The MC6846 port bit the light pen's button drives.
@@ -159,45 +130,36 @@ const PEN_BUTTON: u8 = 0x02;
 
 /// The MC6846 port bit the cassette reader drives.
 ///
-/// The other half of the same `to7_timer_port_in`:
-/// `cass = to7_get_cassette() ? 0x80 : 0`. It carries the **demodulated** bit,
-/// not the tape's waveform — see [`crate::cassette`], which is where all of
-/// that lives. With nothing in the reader it is clear, which is
-/// `to7_get_cassette` returning 0 for a cassette that does not exist; with a
-/// tape in and the motor off it is set.
+/// MAME's `to7_timer_port_in`: `cass = to7_get_cassette() ? 0x80 : 0`. It
+/// carries the demodulated bit (see [`crate::cassette`]). With nothing in the
+/// reader it is clear; with a tape in and the motor off it is set.
 const CASSETTE_INPUT: u8 = 0x80;
 
 /// What the game PIA reads with nothing plugged in.
 ///
 /// Port A is the joystick directions, active low, so idle is all ones. Port B
-/// is the buttons, also active low, except bits 0-1 and 4-5 which MAME's input
-/// definition marks active high and therefore idle at zero: `$CC`.
+/// is the buttons, active low except bits 0-1 and 4-5, which are active high:
+/// `$CC`.
 const IDLE_JOYSTICK: Pins = Pins { a: 0xFF, b: 0xCC };
 
 /// The TO7/70 around the CPU.
 ///
 /// It owns the memory and the peripherals and speaks to the CPU through
-/// [`Bus`]. It holds no files: the ROMs arrive as bytes, so a test can build a
-/// machine without a romset and this crate never touches a filesystem.
+/// [`Bus`]. The ROMs arrive as bytes.
 pub struct Machine {
-    /// Video, base and banked RAM in one allocation, as MAME has it.
+    /// Video, base and banked RAM in one allocation.
     ram: Box<[u8]>,
     monitor: Box<[u8; MONITOR_LEN]>,
     mc6846_rom: Box<[u8; MC6846_ROM_LEN]>,
     mc6846: Mc6846,
-    /// Where the beam is. The only part of this machine that moves without
-    /// the CPU asking it to: see [`Machine::tick`]. It starts at
-    /// [`crate::frame::MAME_PHASE`], which is where the oracle's beam was
-    /// found to be.
+    /// Where the beam is. It starts at [`crate::frame::MAME_PHASE`]; see
+    /// [`Machine::tick`].
     timing: Timing,
     /// Keyboard, cassette, the RAM bank — and the `FIRQ` line.
     sys_pia: Pia,
-    /// Which keys are down. Nothing here decides *when* they go down: a
-    /// frontend or a tool says so through [`Machine::set_key`].
+    /// Which keys are down, set through [`Machine::set_key`].
     keyboard: Keyboard,
-    /// Where the light pen points, and everything that follows from it. Same
-    /// rule as the keyboard: a frontend says where it is aimed through
-    /// [`Machine::set_light_pen`], and the machine does the rest.
+    /// Where the light pen points, set through [`Machine::set_light_pen`].
     light_pen: LightPen,
     /// Joysticks, connected to nothing, and the sound's 6-bit DAC on port B
     /// — and the `IRQ` line.
@@ -207,26 +169,19 @@ pub struct Machine {
     video_page: usize,
     /// What is in the slot, if anything.
     cartridge: Option<Cartridge>,
-    /// The bank the window shows, as the machine latched it: the low two bits
-    /// of the address a write to `$0000-$1FFF` — or a read of `$0000-$0003` —
-    /// carried.
-    ///
-    /// Kept unreduced, and reduced modulo the cartridge's bank count at every
-    /// use, which is what MAME does with `m_thom_cart_bank`. With nothing in
-    /// the slot every bank reads [`NO_CARTRIDGE`] and this latches all the
-    /// same, because the machine really does latch it.
+    /// The bank the window shows, as latched: the low two bits of the address
+    /// of a write to `$0000-$1FFF` or a read of `$0000-$0003`. Kept unreduced
+    /// and reduced modulo the cartridge's bank count at every use; it latches
+    /// with no cartridge too.
     cart_bank: u8,
     /// Which of the six RAM banks answers at `$A000-$DFFF`.
     ///
     /// Chosen by the system PIA's `DDRB`; see [`Machine::follow_the_bank_select`].
     ram_bank: usize,
-    /// What is in the cassette reader, if anything. A frontend puts one there
-    /// with [`Machine::insert_cassette`]; the motor line and the head are the
-    /// machine's, through [`Machine::tick`].
+    /// What is in the cassette reader, put there by
+    /// [`Machine::insert_cassette`].
     cassette: Option<Cassette>,
-    /// The speaker, if anyone is listening. `None` until a frontend asks for
-    /// samples with [`Machine::enable_sound`]: nothing else would ever take
-    /// them, and they would pile up.
+    /// The speaker. `None` until [`Machine::enable_sound`].
     sound: Option<Sound>,
 }
 
@@ -306,18 +261,13 @@ impl Machine {
             .map_or(NO_CARTRIDGE, |cart| cart.read(self.cart_bank, addr))
     }
 
-    /// The MC6846 as the machine sees it, for tests and for a future frontend.
+    /// The MC6846, to look at.
     #[must_use]
     pub const fn mc6846(&self) -> &Mc6846 {
         &self.mc6846
     }
 
-    /// Where the beam is, for a test or a frontend that wants to ask.
-    ///
-    /// There is no setter beside it. The 50 Hz signal used to arrive through
-    /// one — `set_video_sync`, a wire for the milestone that would drive it —
-    /// and now [`Machine::tick`] drives it from this clock. Two sources for
-    /// one line would be one too many.
+    /// Where the beam is. [`Machine::tick`] drives it.
     #[must_use]
     pub const fn timing(&self) -> &Timing {
         &self.timing
@@ -326,14 +276,13 @@ impl Machine {
     /// Presses or releases a key.
     ///
     /// The matrix carries a level rather than an event, so this is idempotent
-    /// and a key stays down until something says otherwise. Naming keys rather
-    /// than rows and bits is deliberate: a caller should not have to know the
-    /// matrix, and [`crate::keyboard`] is the only place that does.
+    /// and a key stays down until released. Keys are named; only
+    /// [`crate::keyboard`] knows the matrix.
     pub fn set_key(&mut self, key: Key, pressed: bool) {
         self.keyboard.set(key, pressed);
     }
 
-    /// Which keys are down, for a test or a frontend that wants to ask.
+    /// Which keys are down.
     #[must_use]
     pub const fn keyboard(&self) -> &Keyboard {
         &self.keyboard
@@ -341,20 +290,13 @@ impl Machine {
 
     /// Points the light pen at a pixel of the picture, or at nothing.
     ///
-    /// `None` is a pen aimed at the border, off the screen, or put down —
-    /// a real state, and not the same thing as a pen aimed at the top-left
-    /// pixel. A pen aimed at nothing never pulses.
-    ///
-    /// The window-pixels-to-frame-pixels arithmetic is emphatically **not**
-    /// here: a frontend undoes its own scaling and letterboxing and hands over
-    /// a [`Point`], and everything after that is the machine's business. Same
-    /// division of labour as [`Machine::set_key`], which takes a key rather
-    /// than a row and a bit.
+    /// `None` is a pen aimed at the border, off the screen, or put down; it
+    /// never pulses. The caller hands over a [`Point`] of the frame.
     pub const fn set_light_pen(&mut self, at: Option<Point>, contact: bool) {
         self.light_pen.aim(at, contact);
     }
 
-    /// The light pen, for a test or a frontend that wants to ask.
+    /// The light pen.
     #[must_use]
     pub const fn light_pen(&self) -> &LightPen {
         &self.light_pen
@@ -362,26 +304,15 @@ impl Machine {
 
     /// Puts a tape in the reader, rewound to its first bit.
     ///
-    /// Same division of labour as [`Machine::set_key`] and
-    /// [`Machine::set_light_pen`]: a frontend reads the file and builds the
-    /// [`Tape`] — that is `to7-files`' `k7` module — and everything after
-    /// that, the motor, the head and the demodulator, is the machine's.
-    ///
-    /// It can be done at any time, unlike the cartridge, because that is what
-    /// a cassette *is*: the tape is put in and the program is asked for
-    /// afterwards. The head does not move until the motor starts, so a tape
-    /// inserted at reset is still at its first bit whenever `LOAD` gets
-    /// round to it.
+    /// The caller builds the [`Tape`] (see `to7-files`' `k7` module). It can
+    /// be done at any time. The head does not move until the motor starts.
     pub fn insert_cassette(&mut self, tape: Tape) {
         self.cassette = Some(Cassette::new(tape));
     }
 
     /// Puts the recording head down on the tape in the reader, or lifts it.
     ///
-    /// A frontend's `Record` switch, and nothing is written without it. The
-    /// machine drives `CTO` whenever the monitor writes, so a deck that
-    /// recorded of its own accord would overwrite a tape someone only meant
-    /// to play.
+    /// Nothing is written to the tape unless the head is down.
     pub fn set_cassette_recording(&mut self, on: bool) {
         if let Some(cassette) = &mut self.cassette {
             cassette.set_recording(on);
@@ -400,7 +331,7 @@ impl Machine {
         self.cassette = None;
     }
 
-    /// What is in the reader, for a test or a frontend that wants to ask.
+    /// What is in the reader.
     #[must_use]
     pub const fn cassette(&self) -> Option<&Cassette> {
         self.cassette.as_ref()
@@ -415,9 +346,7 @@ impl Machine {
 
     /// Everything that changes while the machine runs, beside `cpu`.
     ///
-    /// Here rather than in [`crate::snapshot`] because the fields are this
-    /// type's and private. The video page is not taken: see
-    /// [`Machine::apply`].
+    /// The video page is not taken: see [`Machine::apply`].
     pub(crate) fn capture(&self, cpu: &Cpu) -> Snapshot {
         Snapshot {
             fingerprint: self.fingerprint(),
@@ -441,10 +370,8 @@ impl Machine {
     /// Everything is checked before anything is written, so a refusal leaves
     /// the machine as it was built.
     ///
-    /// The video page is recomputed from the MC6846's port rather than read
-    /// out of the snapshot, because it *is* the port: [`Machine::follow_the_port`]
-    /// runs after every write to the chip, and a snapshot that stored both
-    /// could hold a page and a port that disagree.
+    /// The video page is recomputed from the MC6846's port
+    /// ([`Machine::follow_the_port`]).
     pub(crate) fn apply(&mut self, snapshot: Snapshot) -> Result<Cpu, SnapshotError> {
         self.fingerprint().admits(&snapshot.fingerprint)?;
         if snapshot.ram.len() != RAM_LEN {
@@ -488,9 +415,8 @@ impl Machine {
 
     /// What the outside world drives on the MC6846's port pins.
     ///
-    /// Two bits on this machine, and they are the two `to7_timer_port_in`
-    /// returns: the light pen's button, and the cassette reader's demodulated
-    /// output. The monitor's `DDR = $7D` marks both of them inputs.
+    /// Two bits, as in MAME's `to7_timer_port_in`: the light pen's button and
+    /// the cassette reader's demodulated output.
     fn mc6846_pins(&self) -> u8 {
         let mut pins = 0;
         if self.light_pen.contact() {
@@ -505,9 +431,8 @@ impl Machine {
     /// What the gate array answers about the beam — or about the pen, if the
     /// pen is armed.
     ///
-    /// `to770_video_device::gatearray_r` computes both and picks with
-    /// `m_lightpen`. The switch is the whole interface: get it right and the
-    /// reading is right.
+    /// Source: `to770_video_device::gatearray_r`, which picks with
+    /// `m_lightpen`.
     fn gate_array(&self, addr: u16) -> u8 {
         if self.light_pen.armed() {
             self.light_pen.position().gatearray(addr)
@@ -518,9 +443,7 @@ impl Machine {
 
     /// What the keyboard matrix is driving onto the system PIA's port A.
     ///
-    /// Port B's three low bits select a row, inverted. The inversion itself is
-    /// [`Keyboard::row`]'s, which is where it is documented and where the
-    /// probe's measurement is recorded.
+    /// Port B's three low bits select a row, inverted ([`Keyboard::row`]).
     const fn keyboard_row(&self) -> u8 {
         self.keyboard.row(self.sys_pia.output_b())
     }
@@ -535,15 +458,9 @@ impl Machine {
 
     /// Points `$A000-$DFFF` at the bank the system PIA selects.
     ///
-    /// The select does not come from port B's *output* but from the
-    /// complement of its **direction register** — MAME's `port_b_z_mask()`,
-    /// which is `~ddr_b`, decoded over its top five bits. `$F8` means "leave
-    /// the bank alone", and so does anything the table does not name.
-    ///
-    /// This encoding is MAME's model of open bank-select lines. **No hardware
-    /// document was found to corroborate it**; it is taken as given because
-    /// MAME is what the boot comparator scores us against, and a divergence
-    /// here would say so loudly.
+    /// The select is the complement of port B's direction register (MAME's
+    /// `port_b_z_mask()`, `~ddr_b`), decoded over its top five bits. `$F8`, or
+    /// any code the table does not name, leaves the bank alone.
     fn follow_the_bank_select(&mut self) {
         let select = !self.sys_pia.ddr_b() & 0xF8;
         let bank = match select {
@@ -553,8 +470,7 @@ impl Machine {
             0x98 => 3,
             0x58 => 4,
             0xD8 => 5,
-            // $F8 is "none selected", and an unknown code leaves the bank
-            // standing rather than guessing at one.
+            // $F8 is "none selected"; an unknown code leaves the bank alone.
             _ => return,
         };
         self.ram_bank = bank;
@@ -562,15 +478,9 @@ impl Machine {
 
     /// Reads an address **without any of the side effects a read has**.
     ///
-    /// For inspection only — a memory dump, a watch, a debugger. Reading a PIA
-    /// data register through [`Bus::read`] clears that half's interrupt flags,
-    /// and reading `$0000-$0003` with a cartridge in the slot selects a bank,
-    /// so anything that looks at memory to *diagnose* the machine must come
-    /// through here instead. Looking at a machine must not change it.
-    ///
-    /// MAME draws the same line, and in the same place: its
-    /// `to7_cartridge_r` switches banks only when
-    /// `!machine().side_effects_disabled()`.
+    /// For inspection. Reading a PIA data register through [`Bus::read`]
+    /// clears that half's interrupt flags, and reading `$0000-$0003` with a
+    /// cartridge in the slot selects a bank; this does neither.
     #[must_use]
     pub fn peek(&self, addr: u16) -> u8 {
         if let Some(index) = self.ram_index(addr) {
@@ -599,11 +509,8 @@ impl Machine {
 
     /// All 16 KB of video RAM: the *forme* page, then the *couleur* page.
     ///
-    /// The window's current selection does not come into it. The screen reads
-    /// the same two pages whatever the CPU sees at `$4000-$5FFF` — MAME's
-    /// `m_vpage` is set only by the TO8/TO9 video devices and stays at zero
-    /// here — so this is the whole of what the screen scans, in a fixed order,
-    /// and it is what the video RAM comparison is taken from.
+    /// The window's selection does not come into it: the screen reads the same
+    /// two pages whatever the CPU sees at `$4000-$5FFF`.
     #[must_use]
     pub fn video_ram(&self) -> &[u8] {
         &self.ram[VRAM..VRAM + 2 * VIDEO_PAGE_LEN]
@@ -611,10 +518,7 @@ impl Machine {
 
     /// The picture the two pages currently describe.
     ///
-    /// Computed here and now, from memory. Nothing is scanned out, nothing is
-    /// buffered, and asking twice with nothing in between gives the same
-    /// answer — there is no beam on this machine yet, and the monitor's boot
-    /// never waits for one.
+    /// Computed from memory when asked; nothing is buffered.
     #[must_use]
     pub fn frame(&self) -> Frame {
         let (forme, couleur) = self.video_ram().split_at(VIDEO_PAGE_LEN);
@@ -627,13 +531,8 @@ impl Machine {
 
     /// Points the video window at the page the port's bit 0 selects.
     ///
-    /// Polled after every write to the chip rather than wired as a callback:
-    /// there is one owner of both, and a poll cannot be forgotten at
-    /// construction the way a callback registration can.
-    ///
-    /// The inversion is real. `thom_set_mode_point` is
-    /// `m_thom_mode_point = (!point) * 0x2000`, so **bit 0 set means offset
-    /// zero**. Anyone who "fixes" this will send the boot score down.
+    /// Called after every write to the chip. Bit 0 set means offset zero
+    /// (`m_thom_mode_point = (!point) * 0x2000`).
     fn follow_the_port(&mut self) {
         self.video_page = if self.mc6846.port_output() & 1 == 0 {
             VIDEO_PAGE_LEN
@@ -658,12 +557,8 @@ impl Machine {
     /// Starts producing samples at `rate` per second, for a frontend to take
     /// with [`Machine::drain_sound`].
     ///
-    /// The speaker starts at the level the pins are at, not at silence: a
-    /// machine that has booted rests with the buzzer high, and starting from
-    /// zero would be a step the first sample heard.
-    ///
-    /// A save state does not carry the speaker. [`System::restore`] builds a
-    /// new machine, which is silent until this is called on it again.
+    /// The speaker starts at the level the pins are at. A save state does not
+    /// carry it: call this again on a machine built by [`System::restore`].
     ///
     /// [`System::restore`]: crate::System::restore
     pub fn enable_sound(&mut self, rate: u32) {
@@ -688,21 +583,12 @@ impl Machine {
 impl Bus for Machine {
     /// Reads, side effects and all.
     ///
-    /// Only the PIAs have any: reading either data register clears that half's
-    /// interrupt flags, which is the whole acknowledgement mechanism of a
-    /// 6821 and the reason this method takes `&mut self`. [`Machine::peek`] is
-    /// the same decode without them, for anything that only wants to look.
+    /// Only the PIAs and the cartridge window have any. [`Machine::peek`] is
+    /// the same decode without them.
     fn read(&mut self, addr: u16) -> u8 {
         match addr {
-            // A read of the first four bytes of the window selects a bank
-            // too, and the byte it returns comes from the bank that was
-            // showing *before* it — MAME's `to7_cartridge_r` reads
-            // `m_cart_rom` first and assigns `m_thom_cart_bank` after.
-            //
-            // The handler exists only while something is in the slot:
-            // `to7_update_cart_bank` installs it under
-            // `if (m_thom_cart_nb_banks)`, which is as true of a one-bank
-            // cartridge as of a four-bank one. An empty slot never switches.
+            // A read of `$0000-$0003` selects a bank, and returns the byte of the
+            // bank showing before it. An empty slot never switches.
             0x0000..=0x0003 if self.cartridge.is_some() => {
                 let byte = self.cartridge_byte(addr);
                 self.cart_bank = (addr & 3) as u8;
@@ -725,10 +611,7 @@ impl Bus for Machine {
         }
     }
 
-    // The arms below say what each region does with a write, and several of
-    // them do nothing. Merging them would save three lines and erase the
-    // difference between "the cartridge window's upper half ignores writes",
-    // "a ROM is a ROM" and "this chip is not built yet".
+    // Each arm is one region; several drop the write.
     #[allow(clippy::match_same_arms)]
     fn write(&mut self, addr: u16, value: u8) {
         if let Some(index) = self.ram_index(addr) {
@@ -736,12 +619,10 @@ impl Bus for Machine {
             return;
         }
         match addr {
-            // A write to the low half of the cartridge window is not a write
-            // at all: it selects a bank, and the bank is the address's low two
-            // bits. The high half ignores writes entirely.
+            // A write to the low half of the cartridge window selects a bank:
+            // the address's low two bits.
             0x0000..=0x1FFF => self.cart_bank = (addr & 3) as u8,
-            // The upper half of the window is not a bank select and not
-            // memory: writes go nowhere.
+            // The upper half of the window drops writes.
             0x2000..=0x3FFF => {}
             0xE7C0..=0xE7C7 => {
                 self.mc6846.write(addr & 7, value);
@@ -754,13 +635,11 @@ impl Bus for Machine {
                 self.follow_the_bank_select();
             }
             0xE7CC..=0xE7CF => self.game_pia.write(REGISTERS[(addr & 3) as usize], value),
-            // `to770_video_device::gatearray_w`: `if (!offset) m_lightpen =
-            // data & 1`. Offset zero alone — the other three registers of the
-            // block are read-only — and bit 0 alone.
+            // `gatearray_w`: offset zero, bit 0 arms the pen. The other three
+            // registers are read-only.
             0xE7E4 => self.light_pen.arm(value),
             0xE7E5..=0xE7E7 => {}
-            // ROM, unmapped space, and the peripherals this milestone does not
-            // build. All of them drop writes.
+            // ROM, unmapped space and unbuilt peripherals drop writes.
             _ => {}
         }
     }
@@ -768,12 +647,8 @@ impl Bus for Machine {
     /// The system PIA drives `FIRQ`, and the game PIA and the MC6846 drive
     /// `IRQ`.
     ///
-    /// Not the other way round: MAME's `to7_base` feeds the system PIA's
-    /// `IRQA` and `IRQB` into `mainfirq`, and the game PIA's into `mainirq`
-    /// alongside the MC6846's timer — `m_mc6846->irq().set("mainirq", ...)`.
-    /// Both lines are combinational: a level the CPU samples between
-    /// instructions, computed from the flags the chips hold. What advances the
-    /// chips is [`Machine::tick`], and it is the only thing that does.
+    /// Both lines are levels computed from the flags the chips hold (MAME's
+    /// `to7_base`: `mainfirq` and `mainirq`).
     fn firq(&self) -> bool {
         self.sys_pia.irq()
     }
@@ -787,32 +662,21 @@ impl Clocked for Machine {
     /// Advances the beam, the timer and the tape by an instruction's cycles,
     /// and records onto the tape if a head is down on it.
     ///
-    /// Three peripherals move, and the beam drives a fourth thing: `CA1` is
-    /// sampled after the advance and handed to the system PIA, which is where
-    /// the 50 Hz `FIRQ` comes from. The PIA's `CA1` is edge-triggered, so
-    /// passing the level every tick is enough — [`Pia::set_ca1`] sets its flag
-    /// on the transition and ignores a level that has not changed.
-    ///
-    /// An instruction is at most a couple of dozen cycles and the two edges
-    /// are 3015 and 12 776 cycles apart, so no tick can straddle both: every
-    /// edge is seen, at the boundary after it rather than at the cycle it
-    /// happened on. See [`crate::clock`].
+    /// `CA1` is sampled after the advance and handed to the system PIA, which
+    /// raises the 50 Hz `FIRQ`; [`Pia::set_ca1`] sets its flag on the
+    /// transition only. See [`crate::clock`].
     fn tick(&mut self, cycles: u32) {
         let before = self.timing.cycle();
         self.timing.advance(cycles);
         let after = self.timing.cycle();
         self.sys_pia.set_ca1(self.timing.init_line());
 
-        // `thom_vblank` fixes the pen's schedule for the frame from where the
-        // pen is at the vertical blank, which is this clock's origin. The
-        // reading, later, uses wherever the pen is by then: two instants, kept
-        // apart.
+        // The pen's schedule for the frame is fixed from where the pen is at
+        // the vertical blank, this clock's origin (`thom_vblank`).
         if cycles >= CYCLES_PER_FRAME || after < before {
             self.light_pen.start_frame();
         }
-        // Each pulse is `cb1_w(1)` then `cb1_w(0)` — both edges, in that
-        // order — so a PIA armed for either sets its flag, and `IRQB` reaches
-        // the CPU as `FIRQ`.
+        // Each pulse is `cb1_w(1)` then `cb1_w(0)`.
         for _ in 0..self.light_pen.advance(before, after) {
             self.sys_pia.set_cb1(true);
             self.sys_pia.set_cb1(false);
@@ -825,21 +689,13 @@ impl Clocked for Machine {
             sound.advance(cycles, level);
         }
 
-        // The cassette hears two lines, and both are read here as levels
-        // rather than driven from the writes that changed them: each says
-        // where it *is*, every tick, and nothing has to remember to announce
-        // a change.
+        // Both cassette lines are read as levels every tick.
         //
-        // The motor is the system PIA's `CA2`. The inversion is
-        // `to7_set_cassette_motor`'s — `state ? DISABLED : ENABLED` — and
-        // this is the one place it is applied.
+        // The motor is the system PIA's `CA2`, inverted as in
+        // `to7_set_cassette_motor` (`state ? DISABLED : ENABLED`).
         //
-        // `CTO` is the MC6846 timer's output, and while a `SAVE` runs it is
-        // the recorded signal itself: the monitor's writer at `$F116` reloads
-        // the timer for every half-period and the pin follows. It is sampled
-        // after the `tick` above, so it is the level this instruction leaves
-        // behind — and since the timer only moves it at an instruction
-        // boundary anyway, nothing falls between the two.
+        // `CTO` is the MC6846 timer's output; during a `SAVE` it is the
+        // recorded signal. It is sampled after the `tick` above.
         let cto = self.mc6846.cto();
         if let Some(cassette) = &mut self.cassette {
             cassette.set_motor(!self.sys_pia.ca2_line());
@@ -869,9 +725,8 @@ mod tests {
         m.write(0xE7C2, 0x7D);
     }
 
-    /// The bug the boot comparator stopped on at milestone 0: the monitor
-    /// writes both video pages, flipping between them, and a machine with one
-    /// memory there loses the first set of writes.
+    /// The monitor writes both video pages, flipping between them; a machine
+    /// with one memory there loses the first set of writes.
     #[test]
     fn the_two_video_pages_keep_their_own_bytes_through_a_flip() {
         let mut m = machine();
@@ -1083,10 +938,9 @@ mod tests {
 
     // ============================================== the two PIAs
 
-    /// The trap this milestone was warned about: the select lines are crossed,
-    /// so `$E7C9` is port B and not the control register a datasheet reader
-    /// would put there. Pinned by behaviour rather than by inspection —
-    /// writing a control register and a data register have different effects.
+    /// The select lines are crossed, so `$E7C9` is port B and not the control
+    /// register. Pinned by behaviour: writing a control register and a data
+    /// register have different effects.
     #[test]
     fn the_pia_registers_sit_where_the_crossed_select_lines_put_them() {
         let mut m = machine();

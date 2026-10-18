@@ -1,25 +1,17 @@
 //! What goes behind the window at `$0000-$3FFF`.
 //!
-//! A Memo7 cartridge is a raw dump and nothing else: bank *n* at offset *n* x
-//! 16 KB, no header, no checksum, no magic. MAME's `to7_cartridge` in
-//! `src/mame/thomson/thomson_m.cpp` reads the file straight into the 64 KB
-//! `"cartridge"` region and derives the bank count from the length alone.
+//! A Memo7 cartridge is a raw dump: bank *n* at offset *n* x 16 KB, no header, no
+//! checksum, no magic. The bank count comes from the image's length alone.
+//! Source: MAME's `to7_cartridge` in `src/mame/thomson/thomson_m.cpp`.
 //!
-//! # The region is 64 KB even when the image is not
+//! # The region is 64 KB
 //!
-//! MAME declares `ROM_REGION(0x10000, "cartridge", 0)` filled with
-//! `ROM_FILL(0x00000, 0x10000, 0x39)` — the same `$39` an empty slot reads —
-//! and then copies the image over the front of it. A 16 KB image therefore
-//! leaves 48 KB of `$39` behind it, which is visible: the bank register takes
-//! two bits whatever the image's size, and MAME reduces the selection modulo
-//! the bank *count*, so bank 1 of a one-bank cartridge is bank 0 again and the
-//! filler is never reached that way. It is reachable by an image shorter than
-//! 16 KB, which is legal, so this type keeps the whole 64 KB rather than only
-//! the bytes of the file.
+//! [`Cartridge`] holds a 64 KB region filled with [`FILLER`], with the image
+//! copied over the front of it. A bank selection is reduced modulo the bank
+//! count, so bank 1 of a one-bank cartridge is bank 0 again; the filler is
+//! visible only behind an image shorter than 16 KB.
 //!
 //! # Sizes
-//!
-//! From the same function, unchanged:
 //!
 //! | image | banks |
 //! |---|---|
@@ -29,18 +21,12 @@
 //! | exactly `$10000` | 4 |
 //! | anything else | refused |
 //!
-//! **An empty file is refused here and would be one bank in MAME.** That is a
-//! deliberate divergence and the only one: a zero-byte image is a mistake at
-//! the shell, not a cartridge, and MAME's `size <= 0x04000` was plainly not
-//! written with it in mind. Nothing else about the table is ours.
+//! An empty image is refused ([`CartridgeError::Empty`]).
 //!
-//! # How the machine knows one is there
+//! # Detection
 //!
-//! Nothing tells it. There is no presence line and no register: MAME's
-//! `to7_update_cart_bank` changes what the window *reads* and nothing else,
-//! and an empty slot reads [`FILLER`] because that is what the region was
-//! filled with. So the monitor has to look, and what it looks at was read off
-//! a trace of it doing so rather than guessed:
+//! There is no presence line and no register: an empty slot reads [`FILLER`]. The
+//! monitor checks the window with a checksum:
 //!
 //! ```text
 //! FA1A: LDD  #$4955      ; B = $55, the seed
@@ -52,24 +38,14 @@
 //! FA2B: BNE  $FA60       ; no cartridge
 //! ```
 //!
-//! **A checksum over the first 26 bytes of the window, seeded with `$55` and
-//! checked against the 27th.** With `basic.m7` the sum is `$60` and `$001A`
-//! holds `$60`, so the monitor takes the branch that lists it in the menu;
-//! with an empty slot the 26 bytes are all `$39`, the sum is `$1F`, `$001A`
-//! reads `$39`, and the monitor goes to `$FA60` and draws the trolley instead.
-//! Both numbers are the ones MAME's own traces carry at `$FA29` in the two
-//! configurations.
-//!
-//! Note what that loop does on a four-bank cartridge: `ADDB ,X+` reads
-//! `$0000`, `$0001`, `$0002` and `$0003`, and each of those **switches banks**
-//! (see `Machine`'s read of the window). The checksum is therefore taken
-//! across four banks and not one — which is why the read-triggered switch has
-//! to be there even though `basic.m7` has a single bank and would never
-//! notice.
+//! The sum of the first 26 bytes, seeded with `$55`, must equal the 27th. On a
+//! four-bank cartridge the loop reads `$0000`-`$0003`, and each of those reads
+//! switches banks (see `Machine`'s read of the window), so the checksum is taken
+//! across four banks.
 
 use core::fmt;
 
-/// The cartridge region, as MAME sizes it: four banks of 16 KB.
+/// The cartridge region: four banks of 16 KB.
 pub const CART_LEN: usize = 0x1_0000;
 
 /// One bank of the cartridge window.
@@ -77,15 +53,14 @@ pub const BANK_LEN: usize = 0x4000;
 
 /// What the region holds where the image does not reach.
 ///
-/// MAME's `ROM_FILL(0x00000, 0x10000, 0x39)`, which is also what an empty slot
-/// reads — `$39` being `RTS`, so a monitor that jumps into a slot with nothing
-/// in it comes straight back.
+/// `$39` (`RTS`), which is also what an empty slot reads. Source: MAME's
+/// `ROM_FILL(0x00000, 0x10000, 0x39)`.
 pub const FILLER: u8 = 0x39;
 
 /// Why an image was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CartridgeError {
-    /// The image is not one of the four sizes MAME accepts.
+    /// The image is not one of the four legal sizes.
     InvalidLength { len: usize },
     /// The image has no bytes at all.
     Empty,
@@ -111,12 +86,10 @@ impl core::error::Error for CartridgeError {}
 
 /// A cartridge, ready to be plugged into a [`Machine`][crate::Machine].
 ///
-/// It holds the 64 KB region rather than the image, for the reason the module
-/// docs give, and the bank count the image's length decided.
+/// It holds the 64 KB region and the bank count the image's length gave.
 #[derive(Clone)]
 pub struct Cartridge {
-    /// [`CART_LEN`] bytes, always. A boxed slice rather than a boxed array
-    /// because 64 KB is too much to build on the stack first.
+    /// [`CART_LEN`] bytes, always.
     rom: Box<[u8]>,
     banks: usize,
 }
@@ -136,7 +109,7 @@ impl Cartridge {
     ///
     /// # Errors
     ///
-    /// If the image is empty, or not one of the four lengths MAME accepts.
+    /// If the image is empty, or not one of the four legal lengths.
     pub fn load(image: &[u8]) -> Result<Self, CartridgeError> {
         let banks = match image.len() {
             0 => return Err(CartridgeError::Empty),
@@ -155,10 +128,8 @@ impl Cartridge {
     /// A 64-bit FNV-1a over what the slot holds, for a save state to say which
     /// cartridge it was taken with — see [`crate::snapshot`].
     ///
-    /// Taken over the bank count and the whole 64 KB region, which is what the
-    /// machine can see, rather than over the file: two images that differ only
-    /// in trailing filler are the same cartridge to the CPU, and one image
-    /// under two names is the same cartridge too.
+    /// Taken over the bank count and the whole 64 KB region, not over the
+    /// file.
     #[must_use]
     pub fn fingerprint(&self) -> u64 {
         let mut hash = crate::snapshot::Fnv1a::new();
@@ -175,10 +146,8 @@ impl Cartridge {
 
     /// The byte bank `bank` holds at `offset` inside the window.
     ///
-    /// `bank` is the raw two-bit value the machine latched, and it is reduced
-    /// modulo the bank count here rather than at the latch — MAME keeps
-    /// `m_thom_cart_bank` unreduced and writes `m_thom_cart_bank %
-    /// m_thom_cart_nb_banks` at every use.
+    /// `bank` is the raw two-bit value the machine latched; it is reduced
+    /// modulo the bank count here.
     #[must_use]
     pub fn read(&self, bank: u8, offset: u16) -> u8 {
         let bank = bank as usize % self.banks;

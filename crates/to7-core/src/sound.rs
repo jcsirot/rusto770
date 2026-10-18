@@ -2,50 +2,35 @@
 //!
 //! # Two sources, one speaker
 //!
-//! The TO7/70 makes sound two ways, and `thomson.cpp` mixes them equally into
-//! one speaker — each at a volume of 0.5:
+//! The TO7/70 makes sound two ways, mixed equally into one speaker (MAME's
+//! `thomson.cpp`, each at a volume of 0.5):
 //!
 //! | source | where | MAME |
 //! |---|---|---|
 //! | the buzzer, one bit | the MC6846's `CP2` | `DAC_1BIT` |
 //! | a 6-bit DAC | the game PIA's port B, bits 0-5 | `DAC_6BIT_R2R` |
 //!
-//! [`level`] is that mix in whole numbers: the buzzer is worth a full-scale
-//! DAC, so the speaker sees `0..=126`. There is no mute on this machine —
-//! MAME's comes from the TO8's MC6846 and is not wired on a `to770`.
+//! [`level`] is that mix in whole numbers: the buzzer is worth a full-scale DAC,
+//! so the speaker sees `0..=126`. There is no mute.
 //!
 //! # From a wire to samples
 //!
 //! The machine's levels change at instants counted in CPU cycles, a million a
-//! second. A sound card wants numbers at a fixed rate of its own — 48 000 a
-//! second, say — and the two do not divide: a sample is 20.833… cycles.
+//! second; the host wants samples at a rate of its own, so a sample is a
+//! fractional number of cycles. Each sample is the level averaged over its window
+//! (a box filter).
 //!
-//! **Each sample is the level averaged over its window**, not the level at
-//! one instant in it. Picking one instant moves every edge to the next
-//! sample, by a different amount each time, and a square wave whose edges
-//! jitter like that grows frequencies that have nothing to do with its note:
-//! aliasing, and it is audible. An average keeps an edge where it fell — an
-//! edge in the middle of a window gives a value in between. That is a box
-//! filter: not the best filter there is, but most of the way there, and
-//! nothing beyond arithmetic.
-//!
-//! # Counting without a fraction
-//!
-//! The 20.833… cycles are never added up. Time is counted in a unit fine
-//! enough for both a cycle and a sample to be whole: **a cycle is `rate`
-//! units and a sample is a million** — [`crate::cassette`]'s trick, with a
-//! unit that depends on the rate asked for. A sum of fractions drifts; this
-//! cannot, and every cycle lands in exactly one sample.
+//! Time is counted in a unit in which both a cycle and a sample are whole: a cycle
+//! is `rate` units and a sample is a million. Every cycle lands in exactly one
+//! sample.
 //!
 //! # When a level takes effect
 //!
 //! [`Sound::advance`] is told how many cycles have gone by and the level the
-//! machine is at now. **The cycles are heard at the level from before**: an
-//! instruction spends its cycles before its write takes effect, and the
-//! machine reads the level at the instruction boundary, as it does
-//! everything else — see [`crate::clock`]. Every change is therefore dated
-//! to the end of the instruction that made it, a few microseconds late at
-//! most and by the same rule for all of them.
+//! machine is at now. The cycles are heard at the level from before: every change
+//! is dated to the end of the instruction that made it (see [`crate::clock`]).
+//!
+//! The design notes are in `docs/to7-core.md`.
 
 /// The CPU's clock, which is the unit the machine counts time in.
 const CYCLES_PER_SECOND: u64 = 1_000_000;
@@ -54,7 +39,7 @@ const CYCLES_PER_SECOND: u64 = 1_000_000;
 pub const DAC_MAX: u8 = 0x3F;
 
 /// The loudest level: both sources full on. The buzzer weighs as much as the
-/// whole DAC, as MAME's two equal volumes have it.
+/// whole DAC.
 pub const MAX_LEVEL: u8 = 2 * DAC_MAX;
 
 /// A window's sum with both sources full on for all of it.

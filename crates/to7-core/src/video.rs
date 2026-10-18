@@ -1,46 +1,32 @@
 //! Turning the two video pages into a picture.
 //!
 //! There are 16 KB of video RAM and the machine sees 8 KB of it at a time
-//! ([`machine`][crate::machine] says which). The screen does not: it reads
-//! **both** pages, always the same two, whatever the MC6846's bit 0 is doing
-//! to the CPU's window. MAME's `m_vpage` is set only by the TO8/TO9 video
-//! devices and stays at zero here, so the displayed pages are the first two.
+//! ([`machine`][crate::machine] says which). The screen reads both pages, always
+//! the same two, whatever the MC6846's bit 0 does to the CPU's window:
 //!
-//! * the *forme* page — which of a byte's eight pixels are lit;
-//! * the *couleur* page — the two colours those eight pixels choose between.
+//! * the *forme* page: which of a byte's eight pixels are lit;
+//! * the *couleur* page: the two colours those eight pixels choose between.
 //!
-//! 40 bytes to a line, 200 lines: 8000 of each page's 8192 bytes are seen, and
-//! the remaining 192 are not scanned out.
+//! 40 bytes to a line, 200 lines: 8000 of each page's 8192 bytes are scanned out.
 //!
-//! # What is transcribed, and from where
+//! # Sources
 //!
-//! Three things are decided by the hardware and cannot be reasoned out from
-//! first principles. All three are taken from MAME, which is the oracle
-//! everything else in this repository is scored against, and each is named at
-//! the point where it is used:
+//! The tables and encodings are transcribed from MAME:
 //!
-//! * the **colour encoding** — `UPDATE_LOW(to770)` in
-//!   `src/mame/thomson/to_video.cpp`. See [`gpl`];
-//! * the **palette** — `thom_pal_init` and `thom_configure_palette` in
-//!   `src/mame/thomson/thomson_m.cpp`. The palette PROM is `NO_DUMP` in the
-//!   romset, so MAME's own values are the source and there is no chip to read.
-//!   See [`PALETTE_12BIT`];
-//! * the **border colour** — `to770_timer_port_out` in the same file. See
+//! * the colour encoding: `UPDATE_LOW(to770)` in `src/mame/thomson/to_video.cpp`,
+//!   see [`gpl`];
+//! * the palette: `thom_pal_init` and `thom_configure_palette` in
+//!   `src/mame/thomson/thomson_m.cpp`, see [`PALETTE_12BIT`];
+//! * the border colour: `to770_timer_port_out` in the same file, see
 //!   [`border_index`].
 //!
-//! # No clock, and nothing to advance
+//! # Frames
 //!
-//! A [`Frame`] is computed from video RAM when someone asks for one. There is
-//! no beam, no `tick`, and no scheduler: the monitor never arms the system
-//! PIA's `CA1` during the boot, so nothing in the machine waits for the
-//! screen, and the milestone that makes the machine live in time is where that
-//! design gets made.
+//! A [`Frame`] is computed from video RAM when asked for: no beam, no `tick`. It
+//! holds one index per pixel, and [`palette`] gives the sixteen colours. Encoding
+//! an image is the tools' job.
 //!
-//! # It stops at palette indices
-//!
-//! [`Frame`] holds one index per pixel, and [`palette`] says what the sixteen
-//! indices look like. Encoding a PNG is the tool's job: `to7-core` will be
-//! linked into a frontend and takes no image dependency.
+//! The design notes are in `docs/to7-core.md`.
 
 use core::fmt;
 
@@ -61,17 +47,12 @@ pub const SCANNED_PER_PAGE: usize = BYTES_PER_LINE * HEIGHT;
 
 /// The sixteen colours, as MAME's `thom_pal_init` has them.
 ///
-/// Transcribed from `src/mame/thomson/thomson_m.cpp`, where the table carries
-/// the comment that the TO7 and TO7/70 palette is hardcoded in ROM and assumed
-/// to match what a TO8 sets up at boot. **The palette PROM is `NO_DUMP` in the
-/// `to770` romset** — `a2.i23` in `thomson.cpp` — so there is no dump to
-/// prefer over this, and MAME's values are what the comparison is against
-/// anyway.
+/// Transcribed from `src/mame/thomson/thomson_m.cpp`. The palette PROM is
+/// `NO_DUMP` in the `to770` romset (`a2.i23` in `thomson.cpp`).
 ///
-/// Each entry is twelve bits of colour, four per component, **blue high and
-/// red low**: `red = e & 15`, `green = (e >> 4) & 15`, `blue = (e >> 8) & 15`.
-/// Bit 12 of entry 0 is MAME's transparency flag, which nothing here uses and
-/// which [`palette`] masks off; the colour it carries is black either way.
+/// Each entry is twelve bits of colour, four per component, blue high and red
+/// low: `red = e & 15`, `green = (e >> 4) & 15`, `blue = (e >> 8) & 15`. Bit 12
+/// of entry 0 is MAME's transparency flag, which [`palette`] masks off.
 pub const PALETTE_12BIT: [u16; 16] = [
     0x1000, // 0: black
     0x000F, // 1: red
@@ -93,9 +74,7 @@ pub const PALETTE_12BIT: [u16; 16] = [
 
 /// What the sixteen colours are called, from the comments on the table above.
 ///
-/// For a report to read as "border: index 8, gray" rather than "border: 8".
-/// MAME's spelling is kept, typos and all, so that the two can be compared
-/// without a translation step.
+/// MAME's spelling is kept.
 pub const COLOUR_NAMES: [&str; 16] = [
     "black",
     "red",
@@ -117,20 +96,14 @@ pub const COLOUR_NAMES: [&str; 16] = [
 
 /// The gamma MAME corrects the Thomson palette with, as an exponent.
 ///
-/// `thom_configure_palette` is called with `1.0 / 2.8` and raises each
-/// component to it: the EF9369 palette chip of the TO8 has a built-in gamma of
-/// 2.8, and MAME's comment says the TO7/70 is given the same treatment because
-/// it looks right — "but is not verified". That caveat is theirs and it is
-/// kept here: this is a rendering choice copied from the oracle, not a
-/// measurement.
+/// `thom_configure_palette` raises each component to `1.0 / 2.8`, the EF9369's
+/// gamma. MAME says it is not verified for the TO7/70.
 const GAMMA: f64 = 1.0 / 2.8;
 
 /// The sixteen colours as 8-bit RGB.
 ///
-/// The formula is MAME's, not a table typed from one: `thom_configure_palette`
-/// computes `255 * (v / 15) ^ gamma` per component and truncates, which is
-/// what this reproduces component by component. Keeping the arithmetic means
-/// the twelve-bit entries above stay the thing that was transcribed.
+/// Each component is `255 * (v / 15) ^ gamma`, truncated, as in
+/// `thom_configure_palette`.
 #[must_use]
 pub fn palette() -> [[u8; 3]; 16] {
     let mut rgb = [[0u8; 3]; 16];
@@ -151,8 +124,7 @@ fn level(component: u16) -> u8 {
 
 /// The eight pixels one byte of each page describes, left to right.
 ///
-/// MAME calls the group a GPL and draws it in `UPDATE_LOW(to770)`, in
-/// `src/mame/thomson/to_video.cpp`:
+/// MAME's `UPDATE_LOW(to770)` in `src/mame/thomson/to_video.cpp`:
 ///
 /// ```text
 /// c[0] = pal[ ((ramb & 7) | ((ramb>>4) & 8)) ^ 8 ];
@@ -161,21 +133,11 @@ fn level(component: u16) -> u8 {
 ///         dst[ 7 - i ] = c[ rama & 1 ];
 /// ```
 ///
-/// where `rama` is the *forme* byte and `ramb` the *couleur* byte. Three
-/// things come out of it, and all three are the kind of detail that produces a
-/// picture which is merely *wrong* rather than obviously broken:
+/// where `rama` is the *forme* byte and `ramb` the *couleur* byte.
 ///
-/// **A set bit is `c[1]`**, the foreground, and it lives in the couleur byte's
-/// bits 3-6. The background is bits 0-2 plus **bit 7** as its high bit — the
-/// split is odd because the TO7/70 kept the TO7's encoding and grew a fourth
-/// bit into whatever was free.
-///
-/// **Both indices are `^ 8`.** The top bit of a colour is the "pastel" bit and
-/// it arrives inverted; `UPDATE_LOW(to9)` is the same function without the
-/// XOR, which is exactly the mistake this documents.
-///
-/// **Bit 7 of the forme byte is the leftmost pixel.** MAME writes `dst[7 - i]`
-/// while shifting `rama` right, so the low bit lands on the right.
+/// A set bit is `c[1]`, the foreground, in the couleur byte's bits 3-6. The
+/// background is bits 0-2 plus bit 7 as its high bit. Both indices are `^ 8`.
+/// Bit 7 of the forme byte is the leftmost pixel.
 #[must_use]
 pub const fn gpl(forme: u8, couleur: u8) -> [u8; 8] {
     let foreground = ((couleur >> 3) & 0x0F) ^ 8;
@@ -205,11 +167,9 @@ pub const fn gpl(forme: u8, couleur: u8) -> [u8; 8] {
 ///                         ((data & 0x04) ? 0 : 8) );
 /// ```
 ///
-/// Bits 4, 5 and 6 in order, and **bit 2 inverted** on top. Note what is *not*
-/// here: the `^ 8` that [`gpl`] applies to a pixel colour. A port reading zero
-/// therefore selects index 8, grey — which is what
-/// `to770_video_device::device_reset` sets the border to on its own, so the
-/// two agree at power-on rather than only looking as if they did.
+/// Bits 4, 5 and 6 in order, and bit 2 inverted on top. The `^ 8` of [`gpl`]
+/// is not applied: a port reading zero selects index 8, grey, which is what
+/// `to770_video_device::device_reset` sets.
 #[must_use]
 pub const fn border_index(port: u8) -> u8 {
     (if port & 0x10 == 0 { 0 } else { 1 })
@@ -220,11 +180,7 @@ pub const fn border_index(port: u8) -> u8 {
 
 /// One screen: [`WIDTH`] × [`HEIGHT`] palette indices, and the border's.
 ///
-/// The border is carried rather than drawn. It is not in video RAM, it says
-/// nothing about what the machine computed, and giving it a size here would
-/// mean deciding how many pixels of it a frame owns — MAME's own answer, 56
-/// columns and 47 lines, is a property of its screen timing and not of the
-/// picture. Whoever displays this may paint it.
+/// The border is carried as an index, not drawn: a frame has no border size.
 #[derive(Clone)]
 pub struct Frame {
     pixels: Box<[u8]>,

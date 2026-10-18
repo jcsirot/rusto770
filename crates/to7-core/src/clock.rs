@@ -2,51 +2,32 @@
 //!
 //! # Catch-up at instruction boundaries
 //!
-//! The CPU says how many cycles a step took, and everything else is advanced
-//! by that many before the next one runs. There is no event queue and nothing
-//! sub-instruction.
+//! The CPU says how many cycles a step took, and everything else is advanced by
+//! that many before the next one runs. There is no event queue and nothing
+//! sub-instruction: a peripheral's state moves in one lump at the end of an
+//! instruction. An instruction that reads the beam counter sees where the beam was
+//! when the instruction started, and an edge the tick crosses is seen at the
+//! boundary rather than at the cycle it happened on.
 //!
-//! The approximation this makes is worth naming rather than discovering:
-//! **a peripheral's state moves in one lump at the end of an instruction
-//! instead of continuously through it.** An instruction that reads the beam
-//! counter sees where the beam was when the instruction *started*, so a
-//! reading can be up to one instruction — at most a couple of dozen cycles,
-//! about three character cells of beam — behind the truth. An edge the tick
-//! crosses is likewise seen at the boundary rather than at the cycle it
-//! happened on.
+//! # Order within a step
 //!
-//! `CLAUDE.md` recorded that whether cycle accuracy has to go finer than the
-//! instruction was unsettled. It still is: this answers the question for the
-//! machine without answering it for the CPU, and [`m6809::Cpu::step`] still
-//! returns one [`m6809::Step`] per call, so the finer model remains available
-//! to anything that later needs it.
+//! [`System::step`] runs the instruction and then advances the peripherals. The
+//! CPU samples its interrupt lines at the start of a step, so a line raised by the
+//! tick is taken at the next instruction boundary.
 //!
-//! # Order within a step, and why the interrupt is seen next time
+//! # Ownership
 //!
-//! [`System::step`] runs the instruction **and then** advances the
-//! peripherals. The CPU samples its interrupt lines at the start of a step, so
-//! a line raised by the tick is taken at the *next* instruction boundary. That
-//! is a decision, not an accident of where the call landed: it is the same
-//! boundary a real 6809 samples on, and reversing the order would let an
-//! instruction be interrupted by a peripheral it had not yet let run.
+//! [`System`] owns the CPU and the machine and has the only `step`. It exposes the
+//! CPU by shared reference only.
 //!
-//! # Why the machine owns the CPU
-//!
-//! An interface with a synchronisation step for the caller to remember is one
-//! that will eventually be forgotten — the argument `bus.rs` makes about the
-//! interrupt lines, applied again. So there is one `step`, it belongs to the
-//! thing that owns both halves, and [`System`] exposes the CPU by shared
-//! reference only: everything a caller needs to *read* is reachable, and
-//! stepping the CPU behind the peripherals' back is not.
+//! The design notes are in `docs/to7-core.md`.
 
 use m6809::{Bus, Cpu, Step, Trap};
 
 /// Something that advances with the CPU's cycles.
 ///
-/// Separate from [`Bus`] because they answer different questions — `Bus` is
-/// what the CPU asks, this is what the clock tells — and because the tool
-/// crates wrap a bus in layers of their own, each of which has to pass the
-/// cycles through untouched.
+/// `Bus` is what the CPU asks; this is what the clock tells. A wrapper around a
+/// bus implements it and passes the cycles through.
 pub trait Clocked {
     /// Advances every peripheral by `cycles`.
     fn tick(&mut self, cycles: u32);
@@ -54,9 +35,7 @@ pub trait Clocked {
 
 /// A CPU and the machine it drives, stepping together.
 ///
-/// Generic over the bus so that a tool can interpose on it — the boot
-/// comparator watches every access — without either side being able to skip
-/// the tick.
+/// Generic over the bus so that a tool can wrap it.
 #[derive(Debug)]
 pub struct System<B> {
     cpu: Cpu,
@@ -98,7 +77,6 @@ impl<B: Bus + Clocked> System<B> {
 
     /// The CPU, to look at.
     ///
-    /// Shared, deliberately: see the module docs.
     #[must_use]
     pub const fn cpu(&self) -> &Cpu {
         &self.cpu

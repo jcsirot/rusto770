@@ -1,13 +1,7 @@
-//! The memory map as a table, for anything that has to *talk* about an
-//! address.
+//! The memory map as a table, for anything that has to name an address.
 //!
-//! [`machine`][crate::machine] decodes addresses; this names them. The boot
-//! comparator's divergence report is the caller that matters: knowing that the
-//! byte which came back wrong was read from `$414C` is useful, and knowing
-//! that `$414C` is the video window is the answer.
-//!
-//! The table is checked against the decoder rather than trusted to agree with
-//! it by inspection — see the tests.
+//! [`machine`][crate::machine] decodes addresses; this names them. The tests
+//! check the table against the decoder.
 
 use core::fmt;
 

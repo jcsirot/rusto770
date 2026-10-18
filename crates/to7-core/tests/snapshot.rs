@@ -150,8 +150,8 @@ fn a_restored_machine_snapshots_back_to_the_snapshot_it_was_restored_from() {
     assert_eq!(restored.snapshot(), taken);
 }
 
-/// What the snapshot deliberately does not store, derived again: the window
-/// shows the page the port selects, and the banked window the bank.
+/// What the snapshot does not store, derived again: the window shows the page
+/// the port selects, and the banked window the bank.
 #[test]
 fn the_video_window_and_the_ram_bank_come_back_where_they_were() {
     let (system, monitor) = busy();
