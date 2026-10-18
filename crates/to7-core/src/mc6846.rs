@@ -379,8 +379,9 @@ impl Mc6846 {
     /// counter through [`Mc6846::read`] can acknowledge the timer's flag. See
     /// [`crate::machine::Machine::peek`].
     ///
-    /// `pins` is what the outside world drives on the port; on a TO7/70 only
-    /// bit 1, the light pen's button.
+    /// `pins` is what the outside world drives on the port; on a TO7/70 bit 1,
+    /// the light pen's button, and bit 7, the cassette reader's demodulated
+    /// output.
     #[must_use]
     pub const fn peek(&self, offset: u16, pins: u8) -> u8 {
         match offset & 7 {

@@ -152,10 +152,11 @@ stalled and nothing is waiting on a clock.
 
 ## Clock and beam
 
-Three things move with time: the beam, the 50 Hz signal it puts on the system
+Several things move with time (see [to7-core.md](to7-core.md#the-clock)). This
+section covers three of them: the beam, the 50 Hz signal it puts on the system
 PIA's `CA1` — 19 968 cycles a frame, so 50.08 Hz — and the MC6846's timer,
 which counts, reloads and raises `IRQ`. They advance by catch-up at instruction
-boundaries; see [to7-core.md](to7-core.md#the-clock).
+boundaries. The light pen, the tape and the speaker have their own sections.
 
 The beam is the part that could be checked against the oracle, and was: MAME's
 four gate-array registers, dumped at a known cycle, **agree with ours exactly**

@@ -2,11 +2,12 @@
 //!
 //! # What is in a [`Snapshot`], and what is not
 //!
-//! Everything that changes while the machine runs: the CPU, `cycles` and the `NMI`
-//! latch included; the 128 KB of RAM, video pages and banks together; both PIAs,
+//! Everything that changes while the machine runs, except the speaker: the CPU,
+//! `cycles` and the `NMI` latch included; the 128 KB of RAM, video pages and banks together; both PIAs,
 //! the MC6846, the frame clock; which keys are down and where the light pen points;
 //! the cartridge bank latch and the RAM bank; and the cassette — the tape, where
-//! the head is on it and whether the motor turns.
+//! the head is on it and whether the motor turns. The speaker (`Machine::sound`)
+//! is not saved; call `Machine::enable_sound` again after a restore.
 //!
 //! Not the ROMs and not the cartridge image. A snapshot names them by
 //! [`Fingerprint`], and [`System::restore`] takes them the way
