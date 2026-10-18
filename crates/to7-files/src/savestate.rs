@@ -1,12 +1,11 @@
 //! Save states on disk: a fixed header, then a [`Snapshot`] as `postcard`
 //! encodes it.
 //!
-//! `to7-core` decides what a snapshot holds and derives `Serialize` on it; it
-//! has no opinion about bytes. This module is the opinion.
-//!
-//! The whole format — the header, every field of the payload in order, each
-//! refusal, the slots — is written out in `docs/savestate.md`, and a test here
-//! reads a save state by that document's tables to keep the two in step.
+//! `to7-core` decides what a snapshot holds; this module decides what its
+//! bytes look like. The whole format — the header, every field of the payload
+//! in order, each refusal, the slots — is in `docs/savestate.md`, and a test
+//! here reads a save state by that document's tables. The reasoning is in
+//! `docs/to7-files.md`.
 //!
 //! # The layout
 //!
@@ -18,49 +17,25 @@
 //! | 18 | 8 | FNV-1a of the payload, little-endian |
 //! | 26 | … | the payload |
 //!
-//! Every field is there to refuse something, and each refusal is its own
-//! [`SaveStateError`]:
+//! Each field gives its own [`SaveStateError`] when it is wrong: the magic
+//! [`NotASaveState`](SaveStateError::NotASaveState), the version
+//! [`FutureVersion`](SaveStateError::FutureVersion) or
+//! [`UnknownVersion`](SaveStateError::UnknownVersion), the length
+//! [`Truncated`](SaveStateError::Truncated) or
+//! [`TrailingBytes`](SaveStateError::TrailingBytes), the checksum
+//! [`Corrupted`](SaveStateError::Corrupted).
 //!
-//! - **The magic** turns away a file that is not a save state at all — a
-//!   `.k7`, a PNG, a `.sav` from another program.
-//! - **The version comes straight after it**, before anything whose layout a
-//!   later version might change, so a file from a future version is always
-//!   recognised as one rather than misread as damage.
-//! - **The length** tells a truncated file from a corrupted one. Without it
-//!   both would be a checksum mismatch.
-//! - **The checksum** is what catches damage `postcard` cannot: a flipped
-//!   byte of RAM decodes perfectly well, as a different machine. It is the
-//!   same FNV-1a `to7-core` fingerprints ROMs with, not a second hash.
+//! # The payload
 //!
-//! # The payload, and when [`VERSION`] must move
-//!
-//! A pair: the name of the tape in the reader, if the frontend had one to give
-//! — a snapshot holds the tape's bits and nothing about what it is called —
-//! and the [`Snapshot`].
-//!
-//! `postcard` is **not self-describing**: a field added to any state type in
-//! `to7-core` changes the payload's layout without changing anything that
-//! would fail to decode cleanly. So the layout is pinned by a test that hashes
-//! the encoding of a known snapshot, and when that test fails the fix is to
-//! bump [`VERSION`] — an old file must then be refused as
-//! [`SaveStateError::UnknownVersion`] rather than misread — and only then
-//! update the hash.
-//!
-//! # `.sav`, not `.rst`
-//!
-//! `.rst` is reStructuredText to every editor and to GitHub, which would
-//! render a save state as a broken document. `.sav` promises nothing beyond
-//! "saved data", which is exactly right; nothing Thomson claims it.
+//! A pair: the name of the tape in the reader, if the frontend had one to
+//! give, and the [`Snapshot`]. A test hashes the encoding of a known snapshot;
+//! when it fails, [`VERSION`] must be bumped before the hash is updated.
 //!
 //! # Slots
 //!
 //! A slot is a number from 1 to 9 and a file in a directory the caller
-//! chooses. The file is named after the **configuration** — the cartridge and
-//! a short form of [`Fingerprint::id`] — so that a save state taken with one
-//! ROM and cartridge is never offered as a slot of another. `System::restore`
-//! would refuse it anyway; the name is what lets a frontend not offer it in
-//! the first place. The cassette is not part of the name: it goes in and out
-//! during a session and is carried inside the save state.
+//! chooses. The file is named after the configuration: the cartridge and a
+//! short form of [`Fingerprint::id`]. The cassette is not part of the name.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -169,9 +144,9 @@ pub fn encode(state: &SaveState) -> Vec<u8> {
 
 /// Reads a save state's bytes back, or says why they are not one.
 ///
-/// The checks run in the order the header is laid out, so each file gets the
-/// most specific refusal it has earned: a foreign file is foreign before it is
-/// short, and a future one is future whatever follows its version.
+/// The checks run in the order the header is laid out: a foreign file is
+/// refused as foreign before it is short, and a future one as future whatever
+/// follows its version.
 ///
 /// # Errors
 ///
@@ -244,9 +219,7 @@ pub fn load(path: &Path) -> Result<SaveState, Box<dyn std::error::Error>> {
 
 /// Writes a save state to disk, creating the directory it goes in if need be.
 ///
-/// Written beside the destination first and then renamed over it, so a
-/// crash or a full disk part-way through leaves the slot's previous save
-/// intact rather than half of a new one.
+/// Written beside the destination first and then renamed over it.
 ///
 /// # Errors
 ///
@@ -301,11 +274,8 @@ const LABEL_MAX: usize = 32;
 /// A configuration's name, for slot files: the cartridge's file name without
 /// its extension, or `nocart`, then eight hex digits of [`Fingerprint::id`].
 ///
-/// The hash is what keeps configurations apart — two cartridges with the same
-/// file name, or two monitor ROMs, differ there — and the name is what lets a
-/// person reading a directory listing see which is which. Anything in the file
-/// name that is not a letter, a digit, `-` or `_` becomes `_`, so the result is
-/// a legal file name on every platform.
+/// Anything in the file name that is not a letter, a digit, `-` or `_` becomes
+/// `_`.
 #[must_use]
 pub fn configuration_name(fingerprint: &Fingerprint, cartridge_file: Option<&str>) -> String {
     let label = cartridge_file.map_or_else(
@@ -439,10 +409,6 @@ mod tests {
     /// Which refusal a version this reader does not write earns: above
     /// [`VERSION`], a file from a newer rusto770; at or below it, a format
     /// this one never had or no longer reads.
-    ///
-    /// Written as the rule rather than as the two values a given [`VERSION`]
-    /// happens to produce, so that the next bump does not silently turn the
-    /// flipped-bit test into an assertion about the version before it.
     fn version_refusal(found: u16) -> SaveStateError {
         if found > VERSION {
             SaveStateError::FutureVersion { found }
@@ -555,11 +521,8 @@ mod tests {
 
     /// The payload's layout, pinned.
     ///
-    /// `postcard` is not self-describing, so a field added to any state type
-    /// in `to7-core` — or reordered, or widened — silently changes what an
-    /// existing file means. **If this fails, bump [`VERSION`] first**, so that
-    /// files in the old layout are refused rather than misread, and only then
-    /// update the hash below.
+    /// The hash of the encoding of a known snapshot. If this fails, bump
+    /// [`VERSION`] before updating the hash; see `docs/to7-files.md`.
     #[test]
     fn the_payload_layout_is_pinned_to_its_version() {
         let bytes = encode(&state(Some(tape(4))));

@@ -9,36 +9,19 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# The sizes and the checks are the machine's: a romset entry is the length
-# `to7-core` expects, and an image is legal exactly when `Cartridge::load`
-# accepts it. Nothing here has an opinion of its own about either.
 to7-core = { path = "../to7-core" }
-# The two TO7/70 ROMs come out of a MAME romset zip, whose entries are
-# deflated: an inflate is needed and is not something to write by hand here.
-# Version 9, which wants Rust 1.88. Every 7.x has since been yanked, so 7 was
-# no longer a version anyone could start from. Decompression only: no
-# compression backend, no encryption, no timestamps.
+# Reads the romset zip. Version 9, decompression only. See docs/to7-files.md.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-# Named here only to pick zip's inflate backend: `deflate-flate2` turns flate2
-# on but leaves the choice of backend to whoever depends on it. `rust_backend`
-# is miniz_oxide, so nothing here needs a C toolchain.
+# Picks zip's inflate backend: `rust_backend` is miniz_oxide, which needs no C
+# toolchain.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-# A screenshot has to leave the process as a file someone can look at. Writing
-# the container by hand was tried and reverted: an emulator is complex enough
-# on its own without sixty lines of PNG plumbing sitting next to it, and
-# nothing about a sixteen-colour indexed image is this project's problem.
+# Writes the screenshot.
 png = "0.18.1"
-# The encoding inside a save state. `to7-core` derives `Serialize` on every
-# piece of machine state and deliberately takes no format; this is the format.
-# Compact — a byte is a byte, an integer a varint — and driven by serde, so
-# nothing here restates a field list the machine already owns. Not
-# self-describing, which is why `savestate` puts a version in front of it.
-# `alloc` for `to_allocvec`; no `heapless`, no `std` of its own.
+# Encodes the save state's payload. `alloc` for `to_allocvec`.
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-# `Bus`, so the save state tests can turn the cassette motor on through the
-# PIA the way a program would. The workspace's own crate, not a new one.
+# `Bus`, for the save state tests.
 m6809 = { path = "../m6809" }
 
 [lints]

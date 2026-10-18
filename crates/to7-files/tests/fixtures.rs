@@ -1,10 +1,9 @@
 //! Two programs as BASIC 1.0's `SAVE` really wrote them.
 //!
-//! Every other `.k7` in the tests is built from the format as it is
-//! understood; these two were written by the machine, recorded, and decoded
-//! — see `tests/fixtures/README.md`. So they are the check that the
-//! understanding is right: the parser has to accept them, and the layout the
-//! synthetic tapes follow has to be the one they have.
+//! Every other `.k7` in the tests is built by the crate; these two were
+//! written by the machine, recorded, and decoded — see
+//! `tests/fixtures/README.md`. The parser has to accept them, and the layout
+//! the synthetic tapes follow has to be the one they have.
 
 use std::path::{Path, PathBuf};
 

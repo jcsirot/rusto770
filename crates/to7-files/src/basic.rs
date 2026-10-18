@@ -14,9 +14,8 @@
 //! ```
 //!
 //! and a program ends where a link would be `$0000`. The link is the
-//! absolute address of the next line in memory. It is not followed here: the
-//! lines of a saved program are consecutive, so they are read one after
-//! another, and a listing does not depend on where the program was loaded.
+//! absolute address of the next line in memory. It is not followed: the lines
+//! are read one after another.
 //!
 //! # What the text is
 //!
@@ -34,9 +33,8 @@
 //! # What is refused
 //!
 //! Only a tokenised BASIC program is read. A protected program — header
-//! `$FE`, written by `SAVE"NAME",P` — is scrambled and refused, and so is a
-//! program saved as ASCII text, whose layout is not established. Both are
-//! [`BasicError`]s with the reason in them.
+//! `$FE`, written by `SAVE"NAME",P` — and a program saved as ASCII text are
+//! each a [`BasicError`] with the reason in it.
 //!
 //! # Storing a program from its text
 //!
@@ -46,16 +44,14 @@
 //! comes back replaces its line, and a number alone deletes it. The links
 //! are laid out for [`PROGRAM_START`], where `LOAD` puts a program.
 //!
-//! The tokeniser follows `$29A7` step by step, which includes one rule other
-//! BASICs do not have: **a letter that does not start a keyword starts a
-//! name**, and the letters and digits of a name are not searched for
-//! keywords. `AFOR` is a variable; `FORMAT` is `FOR` and `MAT`.
+//! The tokeniser follows `$29A7`. A letter that does not start a keyword
+//! starts a name, and the letters and digits of a name are not searched for
+//! keywords: `AFOR` is a variable, `FORMAT` is `FOR` and `MAT`.
 //!
 //! # Where BASIC's own `LIST` differs
 //!
 //! `LIST` decodes a line into a 255-character buffer and cuts what does not
-//! fit. The listing here keeps the whole line: a file is for keeping the
-//! program, not the screen's view of it.
+//! fit. The listing here keeps the whole line.
 
 use core::fmt;
 
@@ -106,9 +102,9 @@ pub const MAX_LINE_NUMBER: u16 = 63_999;
 /// Statements and operators, in the order of BASIC 1.0's first keyword
 /// table: the token of each is `$80` plus its index.
 ///
-/// Transcribed from the table at offset `$0092` of the cartridge — 86
-/// entries, as its descriptor at `$38A9` says — and checked against it by a
-/// test whenever `roms/basic.m7` is present.
+/// The table at offset `$0092` of the cartridge: 86 entries, as its
+/// descriptor at `$38A9` says. A test compares it with `roms/basic.m7` when
+/// that file is present.
 pub const STATEMENTS: [&str; 86] = [
     "END", "FOR", "NEXT", "DATA", "DIM", "READ", "LET", "GO", "RUN", "IF", "RESTORE", "RETURN",
     "REM", "'", "STOP", "ELSE", "TRON", "TROFF", "DEFSTR", "DEFINT", "DEFSNG", "DEFDBL", "ON",
@@ -123,8 +119,8 @@ pub const STATEMENTS: [&str; 86] = [
 /// Functions, in the order of BASIC 1.0's second keyword table: the token of
 /// each is `$FF` followed by `$80` plus its index.
 ///
-/// Transcribed from the table at offset `$01CF` of the cartridge — 39
-/// entries — and checked the same way.
+/// The table at offset `$01CF` of the cartridge: 39 entries. Compared with
+/// the cartridge by the same test.
 pub const FUNCTIONS: [&str; 39] = [
     "SGN", "INT", "ABS", "FRE", "SQR", "LOG", "EXP", "COS", "SIN", "TAN", "PEEK", "LEN", "STR$",
     "VAL", "ASC", "CHR$", "EOF", "CINT", "CSNG", "CDBL", "FIX", "HEX$", "OCT$", "STICK", "STRIG",
@@ -137,10 +133,9 @@ pub const FUNCTIONS: [&str; 39] = [
 pub enum BasicError {
     /// The start block does not describe a BASIC program.
     NotBasic { file_type: u8 },
-    /// A BASIC program, but not saved tokenised — `SAVE"NAME",A` writes
-    /// text, whose layout is not established here.
+    /// A BASIC program, but not saved tokenised: `SAVE"NAME",A` writes text.
     NotTokenised { mode: u8 },
-    /// `SAVE"NAME",P`: scrambled, and not unscrambled here.
+    /// `SAVE"NAME",P`: a protected program.
     Protected,
     /// A header byte that is neither [`HEADER`] nor [`PROTECTED_HEADER`].
     UnknownHeader { found: u8 },
@@ -186,8 +181,7 @@ pub struct Stored<'a> {
     /// Everything after the header: `LOAD` reads to the end of the file.
     pub program: &'a [u8],
     /// The length the header gives. `LOAD` uses it only to check that the
-    /// program fits in memory, and files are known where it is wrong; a
-    /// difference from `program.len()` is worth a warning, not a refusal.
+    /// program fits in memory.
     pub declared_length: usize,
 }
 

@@ -1,10 +1,8 @@
 //! The keyword tables in `to7_files::basic` against the cartridge they were
 //! transcribed from.
 //!
-//! The tables are written into the code so that listing a program needs no
-//! ROM. That makes them a copy, and a copy can drift or be mistyped; this is
-//! the check, whenever the cartridge is there to check against. It skips,
-//! saying so, when it is not — see `roms/README.md`.
+//! Compares the tables with the cartridge's own when `roms/basic.m7` is
+//! present, and skips, saying so, when it is not — see `roms/README.md`.
 
 use std::path::{Path, PathBuf};
 

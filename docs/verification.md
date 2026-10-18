@@ -457,6 +457,15 @@ out as their recordings, byte for byte. The tokeniser is checked against
 BASIC's own routine, called on the emulated machine: every keyword, fifty edge
 cases and three hundred random lines give the same bytes.
 
+The keyword tables in `to7_files::basic` are **transcribed from the
+cartridge** — statements and operators from offset `$0092` (86 entries, as the
+descriptor at `$38A9` says), functions from `$01CF` (39 entries) — and
+**checked by the ROM**: `crates/to7-files/tests/basic_tables.rs` compares them
+with `roms/basic.m7` whenever it is present and skips, saying so, when it is
+not. The binary file layout `binary::save` writes was read out of BASIC 1.0's
+`SAVEM` at `$2D68` and checked against `LOADM` at `$2F8A`; that is
+self-consistency of the ROM's two routines, not a comparison with a recording.
+
 ## Sound
 
 Two sources, mixed equally into one speaker: the buzzer, on the MC6846's

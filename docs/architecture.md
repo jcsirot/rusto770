@@ -9,9 +9,10 @@ each part was checked is in [verification.md](verification.md).
 1. [Layout](#layout)
 2. [The machine and its clock](#the-machine-and-its-clock)
 3. [The frontend](#the-frontend)
-4. [Decisions in the CPU](#decisions-in-the-cpu)
-5. [The assembler](#the-assembler)
-6. [Undocumented behaviour](#undocumented-behaviour)
+4. [Files](#files)
+5. [Decisions in the CPU](#decisions-in-the-cpu)
+6. [The assembler](#the-assembler)
+7. [Undocumented behaviour](#undocumented-behaviour)
 
 ## Layout
 
@@ -55,6 +56,12 @@ the machine, so the message cannot end up in the PNG, including the one saying
 the PNG was written. `to7-desktop`'s `osd.rs` is the drawing and its tests;
 the font is a private module of its own, so that it can be replaced as one
 file.
+
+## Files
+
+The file readers and writers — romset, cartridge, `.k7`, BASIC programs,
+screenshots, save states — and the decisions behind them are in
+[to7-files.md](to7-files.md).
 
 ## Decisions in the CPU
 

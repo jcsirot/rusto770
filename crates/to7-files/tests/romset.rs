@@ -1,10 +1,8 @@
-//! Reading a romset, against archives made here rather than MAME's own.
+//! Reading a romset, against archives made by the test.
 //!
-//! The real romset is not redistributable and is not in the repository, so
-//! nothing else in the suite opens one: the boot comparator does, and it is
-//! skipped without it. These archives hold made-up bytes under MAME's entry
-//! names, stored rather than deflated — what is under test is finding the
-//! entries and checking their sizes, not the inflate, which is `zip`'s.
+//! These archives hold made-up bytes under MAME's entry names, stored rather
+//! than deflated: what is under test is finding the entries and checking
+//! their sizes.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -42,8 +40,7 @@ fn both_roms_come_out_byte_for_byte() {
     assert_eq!(roms.mc6846.as_slice(), mc6846.as_slice());
 }
 
-/// The message names the missing entry and lists what the archive holds
-/// instead, which is what tells someone they have the wrong machine's set.
+/// The message names the missing entry and lists what the archive holds.
 #[test]
 fn a_missing_entry_is_named_along_with_what_is_there() {
     let path = archive(
