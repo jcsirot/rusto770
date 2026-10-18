@@ -40,22 +40,11 @@ rendered, is in [to7-core.md](to7-core.md): [the clock](to7-core.md#the-clock),
 
 ## The frontend
 
-`to7-desktop` is a window, a keyboard and the machine running at its own speed:
-19 968 cycles, present, wait for the frame's own deadline. Nothing in it decides
-anything about the machine — if timing or a peripheral needs fixing it goes in
-`to7-core`, where the instruments can reach it — so what is left is small
-enough to test: the best-fit integer scaling and its centring, the pacing
-arithmetic, and the key table.
-
-The confirmations it writes over the picture — a state saved or loaded, a
-screenshot taken — are drawn into the **window's** buffer, after the frame has
-been scaled into it, and never into the machine's `Frame`. A frame is what the
-machine produced, palette indices out of video RAM, and a frame with a message
-in it is one the machine never made. The screenshot reads the frame again from
-the machine, so the message cannot end up in the PNG, including the one saying
-the PNG was written. `to7-desktop`'s `osd.rs` is the drawing and its tests;
-the font is a private module of its own, so that it can be replaced as one
-file.
+`to7-desktop` is a window, a keyboard and the machine running at its own speed,
+and nothing in it decides anything about the machine. Its design notes (the
+pacing, the presentation, the on-screen display, the keyboard, the sound card,
+the platform gates and the open questions) are in
+[to7-desktop.md](to7-desktop.md).
 
 ## Files
 

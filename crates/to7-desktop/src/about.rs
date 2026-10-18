@@ -1,27 +1,13 @@
 //! What the program says about itself.
 //!
 //! One block of text, and three ways to reach it: the menu, the keyboard, and
-//! `--version`. It lives in the library rather than beside the dialog that
-//! shows it for the reason the crate docs give — a dialog cannot be tested and
-//! a string can, and this one has a rule about its shape that is worth
-//! pinning down. See [`TEXT`].
-//!
-//! It is written twice over, as [`BODY`] and as [`TEXT`], and the second is
-//! the first with a name in front of it. That is `clap`'s doing: it prints the
-//! program's own name before whatever `--version` is given, so a `long_version`
-//! carrying a name would put two of them on one line. [`TEXT`] is what the
-//! dialog shows, where nothing is printed in front.
-//!
-//! Everything in it is a compile-time constant, assembled with [`concat!`]
-//! rather than formatted at run time. That is not thrift: `clap`'s
-//! `long_version` wants a `&'static str`, so a `String` built on demand could
-//! not be the same text `--version` prints, and the whole point of one block
-//! of text is that all three routes show the same words.
+//! `--version`. It is [`BODY`] for `--version` and [`TEXT`], the same with the
+//! program's name in front, for the dialog. Everything in it is a compile-time
+//! constant assembled with [`concat!`]. Design notes are in
+//! `docs/to7-desktop.md`.
 
-/// The program's name, as the window and the menu say it.
-///
-/// Not `CARGO_PKG_NAME`, which is `to7-desktop` — the name of the binary crate
-/// inside the workspace, not the name of the thing somebody is running.
+/// The program's name, as the window and the menu say it. Not
+/// `CARGO_PKG_NAME`, which is `to7-desktop`.
 pub const NAME: &str = "rusto770";
 
 /// The version, from the workspace manifest.
@@ -33,19 +19,11 @@ pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// The licence, as SPDX writes it.
 pub const LICENSE: &str = env!("CARGO_PKG_LICENSE");
 
-/// The text itself, in the one place both constants can share.
-///
-/// A macro rather than a `const`, because [`concat!`] takes literals and not
-/// constants: a `const` here could not be pasted after a name.
+/// The text itself, shared by both constants.
 ///
 /// **One paragraph is one line**, however long, and the newlines here are
-/// paragraph breaks rather than line breaks. A dialog sizes itself to its text
-/// and wraps it; wrapping it here as well would fight that, and the box would
-/// be as narrow as whatever column the source happened to be written to.
-/// Where a paragraph is too long for the source, it is split across two
-/// literals **with no `\n` between them** — `concat!` joins them with nothing,
-/// so the line stays one line. Adding a `\n` there is how a hard wrap gets
-/// back in by accident.
+/// paragraph breaks. A paragraph too long for the source is split across two
+/// literals **with no `\n` between them**.
 macro_rules! body {
     () => {
         concat!(
@@ -69,28 +47,18 @@ macro_rules! body {
 
 /// The whole of what the program says about itself.
 ///
-/// No trailing newline: `println!` adds the one a terminal needs, and a
-/// dialog given a blank last line puts a blank last line in the box.
-///
-/// The line about the ROMs is not an apology, it is the answer to the question
-/// somebody opening this box is most likely to have — whose they are, and
-/// whether the licence below covers them. It does not. See `bundled/README.md`.
+/// No trailing newline. The line about the ROMs says that they are not under
+/// the licence below; see `bundled/README.md`.
 pub const TEXT: &str = concat!("rusto770 ", body!());
 
 /// The same text with the program's name taken off the front, for `clap`.
 ///
 /// `--version` prints the program's name and then this, so the two together
-/// are [`TEXT`] exactly. Carrying the name here as well would print two of
-/// them on one line. `clap` has to be *told* that name — it would otherwise
-/// use the package's — and `main.rs` tells it [`NAME`]. The dialog has no such
-/// prefix and uses [`TEXT`].
+/// are [`TEXT`] exactly.
 pub const BODY: &str = body!();
 
-/// What to call the box the text goes in.
-///
-/// A menu entry reads `About rusto770` and the window it opens says the same
-/// thing: a dialog titled differently from the thing that opened it reads as a
-/// different dialog.
+/// What to call the box the text goes in: `About rusto770`, as the menu entry
+/// reads.
 #[must_use]
 pub fn heading() -> String {
     format!("About {NAME}")
@@ -101,23 +69,19 @@ mod tests {
     use super::*;
 
     /// The text names the program and its version, first thing.
-    ///
-    /// The version is what somebody reporting a bug is being asked for, so it
-    /// is on the first line rather than at the bottom of a paragraph.
     #[test]
     fn the_first_line_is_the_name_and_the_version() {
         let first = TEXT.lines().next().expect("the text is not empty");
         assert_eq!(first, format!("{NAME} {VERSION}"));
     }
 
-    /// The two constants are one text. See the module docs for why there are
-    /// two of them; nothing but the name may differ between them.
+    /// Nothing but the name may differ between the two constants.
     #[test]
     fn the_body_is_the_text_without_the_name() {
         assert_eq!(TEXT, format!("{NAME} {BODY}"));
     }
 
-    /// Nobody can report a bug against a program they cannot find.
+    /// The text says where the source and the licence are.
     #[test]
     fn the_text_says_where_the_source_and_the_licence_are() {
         assert!(TEXT.contains(REPOSITORY), "{TEXT}");

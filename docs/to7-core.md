@@ -480,7 +480,7 @@ back to that margin past six frames, so the drift costs one cut every few tens o
 minutes rather than one per frame. Frames that `pace` drops are frames the
 machine never ran: they leave a short silence and nothing else. A one-pole
 high-pass filter at 20 Hz stands in for the board's coupling capacitor and keeps
-the buzzer's resting level off the speaker. See `to7-desktop/src/audio.rs`.
+the buzzer's resting level off the speaker. See `to7-desktop/src/audio.rs` and [to7-desktop.md](to7-desktop.md#sound).
 
 ## Save states
 

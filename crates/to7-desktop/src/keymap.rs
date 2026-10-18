@@ -1,96 +1,20 @@
 //! Host keys to matrix keys, as a table.
 //!
-//! # The argument this does not settle
-//!
-//! Two philosophies, and they disagree:
-//!
-//! - **positional** — the key in that place on the host is the key in that
-//!   place on the Thomson. What games want, because a game reads where your
-//!   fingers are.
-//! - **symbolic** — the key that produces `A` is the Thomson `A`. What typing
-//!   BASIC wants, because typing is about characters.
-//!
-//! Neither wins outright, so neither is baked into code. The mapping is
-//! [`MAPPINGS`], one line per host key, in the same shape as `m6809`'s opcode
-//! tables and `to7-core`'s keyboard matrix: **changing it is editing a list,
-//! not rewriting a function.** A positional table would be a second array
-//! beside this one and nothing else would move.
-//!
-//! **Symbolic is the default**, because the immediate use is typing at a BASIC
-//! prompt.
-//!
-//! # Why the letters appear twice
-//!
-//! A host reports the character a key produced — `a` on its own, `A` with
-//! shift — and both are here, mapping to the same [`Key`]. That is not
-//! redundancy: it is what makes *releases* work. A key pressed with shift and
-//! released without it arrives as two different characters, and only because
-//! both name the same matrix key does the release find what the press put
-//! down. A table keyed on one case would leave keys stuck.
-//!
-//! The host's shift is an ordinary entry ([`Named::Shift`]) and reaches
-//! [`Key::Shift`] like anything else, so shifted characters on the Thomson are
-//! obtained the way the real machine obtains them: by holding its shift.
-//!
-//! # The shift is the table's, not the host's
-//!
-//! A host reports the character a key produced, and on an AZERTY keyboard that
-//! character often needed shift to make: `1` is shift and `&`. Passing the
-//! host's shift through alongside would press the Thomson's shift too, and the
-//! TO7/70's digits are **unshifted** — so `1` would not be `1`.
-//!
-//! That is not a guess. It was measured, on our own machine running the real
-//! BASIC cartridge, because the milestone's own question — does BASIC accept a
-//! typed command — is the same question:
-//!
-//! | held from reset | what the monitor did |
-//! |---|---|
-//! | `1` | started BASIC |
-//! | `1` and shift | ignored it, stayed on the menu |
-//!
-//! and at the BASIC prompt:
-//!
-//! | typed | appeared |
-//! |---|---|
-//! | `P R I N T` | `PRINT` |
-//! | shift and `P R I N T` | `PRINT` — shift does nothing to a letter |
-//! | `* + - . , /` | `*+-.,/` |
-//! | shift and those six | `:;=><?` |
-//! | shift and `1` to `9` | `!"#$%&'()` |
-//! | shift and `0` | a blank |
-//!
-//! The punctuation row is worth more than it looks: those are exactly the
-//! shifted legends `to7_core::Key` documents, transcribed from MAME's
-//! `INPUT_PORTS`. Two independent sources — MAME's port names and BASIC's own
-//! output — agreeing about the same six keys.
-//!
-//! The digit row is where `"`, `(` and `)` live, and there was no way to guess
-//! it: the TO7/70 has no key of its own for any of the three, and BASIC cannot
-//! be used without them. Nothing but the machine could have said which digit
-//! carries which.
-//!
-//! `CONTROL` is a third possibility and is not one: held with a digit, a
-//! letter or a punctuation key it changes nothing about what appears.
-//!
-//! So every entry carries the shift state the *character* needs, and the
-//! host's own shift key is one entry among the rest. A key press asserts the
-//! shift state its character requires, which is what makes the mapping
-//! symbolic in the only sense that matters: what you type is what appears.
-//!
-//! # The keys a modern keyboard does not have
-//!
-//! `ACC`, `STOP`, `EFF` and `INS` have no host equivalent, so they go
-//! somewhere reachable and the crate's `README.md` lists the choices. They are
-//! choices, not findings.
+//! The mapping is [`MAPPINGS`], one line per host key, and symbolic: the key
+//! that produces `A` is the Thomson `A`. A host reports the character a key
+//! produced, so the letters appear in both cases, both naming the same
+//! [`Key`], and every entry carries the shift state its *character* needs on
+//! the Thomson ([`Modifier`]); the host's own shift is an ordinary entry
+//! ([`Named::Shift`]). `ACC`, `STOP`, `EFF` and `INS` have no host equivalent
+//! and the crate's `README.md` lists where they went. The reasoning, and the
+//! measurements behind the shifted legends, are in `docs/to7-desktop.md` and
+//! `docs/verification.md`.
 
 use to7_core::Key;
 
 /// A key with a name rather than a character.
 ///
-/// Deliberately a small enum of our own rather than `winit`'s: the table is
-/// then testable without a window system, and the windowing crate is a
-/// dependency of the event pump alone. The names match `winit`'s `NamedKey`
-/// so the adapter is a one-to-one match with nothing to get wrong.
+/// A small enum of this crate's own; the names match `winit`'s `NamedKey`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Named {
     Enter,
@@ -114,9 +38,7 @@ pub enum Named {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Host {
     /// A character, exactly as the host produced it: the keyboard layout and
-    /// the modifiers have already been applied by the time it gets here. That
-    /// is what makes the mapping symbolic — this crate never has to know what
-    /// layout the host is set to.
+    /// the modifiers have already been applied.
     Char(char),
     /// A key that produces no character.
     Named(Named),
@@ -139,8 +61,7 @@ pub struct Mapping {
     pub host: Host,
     pub key: Key,
     /// What the Thomson's shift must be for this to come out right. Asserted
-    /// on every press, so the host's own shift does not leak through — see the
-    /// module documentation.
+    /// on every press.
     pub shift: Modifier,
 }
 
@@ -181,23 +102,8 @@ use Named::{
 /// The host keys the frontend keeps for itself, and which therefore cannot be
 /// machine keys.
 ///
-/// Here rather than in the binary because the constraint is the table's: a
-/// command that also typed a character would be a nuisance at best, and a
-/// reset that also typed one would be worse. `no_reserved_key_is_in_the_table`
-/// is what enforces it, and it can only do so against a list it can read.
-///
-/// It is a short list because the frontend's other commands are on a modifier
-/// the machine has no use for, and take nothing away from it. Only the reset
-/// costs the machine a key.
-///
-/// `Escape` is the reset, and that one is **not** an arbitrary choice: the
-/// TO7/70's RESET is a large button at the top left of the machine, which is
-/// where `Escape` sits on a modern keyboard. The reset is the one thing here
-/// mapped by position rather than by meaning, and it is mapped to the position
-/// the real button is in.
-///
-/// It costs the Thomson's `STOP` its obvious host key, which moves to `F3` —
-/// that one *is* a choice, like the other keys the host does not have.
+/// `no_reserved_key_is_in_the_table` is what enforces it. `Escape` is the
+/// reset, where the TO7/70's RESET button is; `STOP` moves to `F3`.
 pub const RESERVED: [Named; 1] = [Named::Escape];
 
 /// The whole mapping, one line per host key.
@@ -208,12 +114,8 @@ pub const RESERVED: [Named; 1] = [Named::Escape];
 pub const MAPPINGS: [Mapping; 99] = [
     // ------------------------------------------------ letters, both cases
     //
-    // Both cases reach the same key with the shift *released*, because shift
-    // does nothing to a letter on this machine: `PRINT` and shift-`PRINT` both
-    // put `PRINT` on the screen. Having both is still what makes releases
-    // work — a key pressed with shift and released without it arrives as two
-    // different characters, and only because both name the same matrix key
-    // does the release find what the press put down.
+    // Both cases reach the same key with the shift *released*: shift does
+    // nothing to a letter on this machine.
     Mapping::plain('a', Key::A),
     Mapping::plain('A', Key::A),
     Mapping::plain('b', Key::B),
@@ -269,8 +171,6 @@ pub const MAPPINGS: [Mapping; 99] = [
     // ------------------------------------------------ the digit row
     //
     // Unshifted on the TO7/70, whatever the host needed to make the character.
-    // This is the line that was wrong: `1` with shift is not `1`, and the
-    // monitor would not start BASIC.
     Mapping::plain('0', Key::D0),
     Mapping::plain('1', Key::D1),
     Mapping::plain('2', Key::D2),
@@ -291,10 +191,8 @@ pub const MAPPINGS: [Mapping; 99] = [
     Mapping::plain('@', Key::At),
     // ------------------------------------------------ the digit row shifted
     //
-    // Where `"`, `(` and `)` come from, which is not a small matter: BASIC
-    // cannot be used without them and the TO7/70 has no key of their own.
-    // Measured at the prompt, key by key. `0` is the one gap — under shift it
-    // emits a blank, so there is nothing to map to it.
+    // Measured at the BASIC prompt, key by key. `0` is the one gap: under
+    // shift it emits a blank.
     Mapping::shifted('!', Key::D1),
     Mapping::shifted('"', Key::D2),
     Mapping::shifted('#', Key::D3),
@@ -306,7 +204,7 @@ pub const MAPPINGS: [Mapping; 99] = [
     Mapping::shifted(')', Key::D9),
     // ------------------------------------------------ and the punctuation's
     //
-    // Measured at the BASIC prompt, and the same six MAME's port names give.
+    // Measured at the BASIC prompt; the same six MAME's port names give.
     Mapping::shifted('>', Key::Period),
     Mapping::shifted('<', Key::Comma),
     Mapping::shifted('?', Key::Slash),
@@ -316,12 +214,9 @@ pub const MAPPINGS: [Mapping; 99] = [
     // ------------------------------------------------ named keys
     Mapping::named(Enter, Key::Enter, Released),
     Mapping::named(Space, Key::Space, Released),
-    // Some hosts report the space bar as a character and some as a name;
-    // taking both costs one line and saves a bug report.
+    // Some hosts report the space bar as a character and some as a name.
     Mapping::plain(' ', Key::Space),
-    // The host's own shift, so it can be held on its own — for a program that
-    // reads the key rather than a character. It does not leak into anything
-    // else: every other entry asserts its own shift state.
+    // The host's own shift, so it can be held on its own.
     Mapping::named(Shift, Key::Shift, Held),
     Mapping::named(Control, Key::Control, Released),
     Mapping::named(ArrowUp, Key::Up, Released),
@@ -331,10 +226,7 @@ pub const MAPPINGS: [Mapping; 99] = [
     Mapping::named(Home, Key::Home, Released),
     // ------------------------------------------------ the ones the host lacks
     //
-    // Choices, not findings. `EFF` erases, so it takes the host's erase key;
-    // the other four have no obvious counterpart and take whatever is free.
-    // `STOP` would have taken Escape, which interrupts, but Escape is the
-    // reset — see `RESERVED`.
+    // Choices, not findings. `STOP` is not on Escape: see `RESERVED`.
     Mapping::named(Backspace, Key::Delete, Released),
     Mapping::named(Tab, Key::Insert, Released),
     Mapping::named(F1, Key::Accent, Released),
@@ -344,9 +236,7 @@ pub const MAPPINGS: [Mapping; 99] = [
 
 /// The line of the table a host key matches, if it matches one.
 ///
-/// A linear walk of 99 entries, once per key event: a host cannot press keys
-/// fast enough for this to be worth a map, and a table that can be read top to
-/// bottom is worth more than the saved microsecond.
+/// A linear walk of the table, once per key event.
 #[must_use]
 pub fn lookup(host: Host) -> Option<Mapping> {
     MAPPINGS
@@ -377,8 +267,7 @@ mod tests {
         }
     }
 
-    /// No host key is claimed twice. Two lines for one host key would make the
-    /// second unreachable, and which one won would depend on the order.
+    /// No host key is claimed twice.
     #[test]
     fn no_host_key_is_claimed_twice() {
         let mut seen = HashSet::new();
@@ -392,9 +281,7 @@ mod tests {
         assert_eq!(seen.len(), MAPPINGS.len());
     }
 
-    /// Every key on the Thomson is reachable from the host. A key nobody can
-    /// press is a key the machine may as well not have, and the matrix is
-    /// small enough that there is no excuse for leaving one out.
+    /// Every key on the Thomson is reachable from the host.
     #[test]
     fn the_table_reaches_every_matrix_key() {
         let reachable: HashSet<Key> = MAPPINGS.iter().map(|mapping| mapping.key).collect();
@@ -410,9 +297,6 @@ mod tests {
     }
 
     /// The keys the frontend keeps for itself are not also machine keys.
-    ///
-    /// A screenshot key that also typed a character would be a nuisance; a
-    /// reset key that also typed one would be worse.
     #[test]
     fn no_reserved_key_is_in_the_table() {
         for reserved in RESERVED {
@@ -424,12 +308,8 @@ mod tests {
     }
 
     /// Both cases of a letter reach the same matrix key, with the shift
-    /// released either way.
-    ///
-    /// Released because shift does nothing to a letter on this machine —
-    /// measured, see the module documentation — and the same key because that
-    /// is what makes a key pressed with shift and released without it release
-    /// cleanly.
+    /// released either way. Shift does nothing to a letter on this machine
+    /// (measured; see `docs/verification.md`).
     #[test]
     fn both_cases_of_a_letter_are_the_same_key_and_neither_needs_shift() {
         for upper in 'A'..='Z' {
@@ -445,13 +325,8 @@ mod tests {
         }
     }
 
-    /// **The one this file exists for.** Every digit reaches the machine with
-    /// the shift released.
-    ///
-    /// On an AZERTY host a digit is made *with* shift, and on the TO7/70 the
-    /// digits are unshifted: passing the host's shift through meant `1` was
-    /// not `1`, and the monitor would not start BASIC. Measured, not guessed —
-    /// see the module documentation for the two runs.
+    /// Every digit reaches the machine with the shift released, whatever the
+    /// host needed to make it (measured; see `docs/verification.md`).
     #[test]
     fn no_digit_needs_the_shift() {
         for digit in '0'..='9' {
@@ -466,11 +341,7 @@ mod tests {
     }
 
     /// The six shifted legends are the shifted legends, and their unshifted
-    /// twins are not.
-    ///
-    /// The pairs are `to7_core::Key`'s own documentation, which came from
-    /// MAME's port names, and they were seen again on the BASIC prompt. Two
-    /// sources, one table.
+    /// twins are not. The pairs are `to7_core::Key`'s own documentation.
     #[test]
     fn the_shifted_legends_hold_the_shift_and_their_twins_do_not() {
         for (plain, shifted, key) in [
@@ -489,12 +360,9 @@ mod tests {
         }
     }
 
-    /// The characters BASIC cannot do without, and where they actually are.
-    ///
     /// `"`, `(` and `)` have no key of their own on this machine: they are the
-    /// shifted legends of `2`, `8` and `9`, which nothing but the machine
-    /// could have said. Measured at the prompt — see the module
-    /// documentation.
+    /// shifted legends of `2`, `8` and `9` (measured; see
+    /// `docs/verification.md`).
     #[test]
     fn the_shifted_digits_are_where_the_string_punctuation_lives() {
         for (character, key) in [
@@ -525,8 +393,7 @@ mod tests {
         );
     }
 
-    /// Spot checks, against what `to7-core` calls the key rather than against
-    /// this table's own opinion.
+    /// Spot checks against what `to7-core` calls the key.
     #[test]
     fn the_letters_and_the_digits_land_on_their_own_names() {
         let name = |host| lookup(host).map(|m| m.key).map(Key::name);

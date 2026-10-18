@@ -1,64 +1,20 @@
 //! Between the machine's samples and the sound card: a filter and a buffer.
 //!
-//! Neither touches a sound card. Opening one is the binary's job, through
-//! `cpal`; what is decided about the samples on their way there is here, where
-//! it can be tested without a device — the same split as [`crate::pace`] and
-//! [`crate::scale`].
-//!
-//! # Two clocks that never quite agree
-//!
-//! The machine is paced on the host's clock: [`crate::pace`] runs a frame
-//! every 19.968 ms, and the frame hands over its 958-odd samples at once. The
-//! sound card plays on a quartz of its own, a few hundred samples at a time,
-//! whenever it is ready for more. The two rates are the same on paper and
-//! differ by some tens of parts per million in fact — 50 ppm at 48 kHz is 2.4
-//! samples a second, and 60 ms after twenty minutes.
-//!
-//! [`Buffer`] is the reservoir between them. It absorbs the lumps — a frame's
-//! worth, then nothing for 20 ms — and the slow drift, and it decides what to
-//! do at the two edges:
-//!
-//! - **It runs dry** when the machine falls behind: a window dragged, a modal
-//!   dialog, frames `pace` gave up. The last sample fades to silence over a
-//!   few milliseconds — dropped to zero at once it would click, and held it
-//!   would leave a standing level on the speaker for as long as the stall
-//!   lasts — and nothing new plays until a margin of three frames has built
-//!   up again. Without that margin a buffer refilled
-//!   a frame at a time would run dry between every two frames.
-//! - **It overflows** when the drift goes the other way, over a long session.
-//!   Past six frames the oldest samples go, back down to the margin: one cut,
-//!   and then room for tens of minutes of drift, rather than a cut at every
-//!   frame.
-//!
-//! **Both grow with the card's requests.** A card asks for what it asks for —
-//! 512 samples on a Mac, several thousand on some others — and a margin smaller
-//! than one request would run dry at every request. So the margin is three
-//! frames or the largest request seen and a frame, whichever is more, and the
-//! ceiling twice that.
-//!
-//! Pacing the machine on the sound card instead is the other school, and a
-//! defensible one. It is not this one because everything in `pace` is built
-//! and tested on the host's clock, and because the sound is optional: a
-//! machine with no sound card has to run as well.
-//!
-//! # The level the speaker would never see
-//!
-//! The machine's samples run from 0.0 to 1.0, and at rest the buzzer is high:
-//! the monitor leaves `CP2` up, so a silent machine sits at 0.5. On the real
-//! one a coupling capacitor between the board and the amplifier passes the
-//! vibration and blocks the standing level. [`DcBlocker`] is that capacitor.
+//! Neither touches a sound card; opening one is the binary's job, through
+//! `cpal`. [`Buffer`] is the reservoir between the machine's frames and the
+//! card's requests: it plays only once a margin of three frames (or one
+//! request and a frame, if more) has built up, fades the last sample to silence
+//! when it runs dry, and cuts back to the margin past twice that. [`DcBlocker`]
+//! is the one-pole high-pass filter at 20 Hz that stands in for the board's
+//! coupling capacitor. Design notes are in `docs/to7-desktop.md`.
 
 use std::collections::VecDeque;
 
 /// How fast a held sample fades to silence once the buffer has run dry: the
 /// time it takes to fall to about a third, in seconds.
-///
-/// Five milliseconds: slow enough that the fade is not itself a click, and
-/// fast enough that a stall leaves no standing level on the speaker.
 const FADE_SECONDS: f64 = 0.005;
 
-/// Where the filter starts to let sound through. 20 Hz is the bottom of human
-/// hearing: anything slower than that is an offset, not a sound.
+/// Where the filter starts to let sound through.
 const CUTOFF_HZ: f32 = 20.0;
 
 /// A one-pole high-pass filter: the coupling capacitor between the machine and
@@ -91,11 +47,8 @@ impl DcBlocker {
 
     /// The next sample, filtered.
     ///
-    /// **The first sample is its own past.** The machine is already at 0.5
-    /// when sound starts — at start-up, and after a save state is loaded — and
-    /// a filter that assumed a past of 0.0 would see a step from silence and
-    /// pass it on: a click every time. Taken as its own past, a level held from
-    /// the start comes out as silence from the start.
+    /// **The first sample is its own past**, so a level held from the start
+    /// comes out as silence from the start.
     pub fn filter(&mut self, x: f32) -> f32 {
         let y = x - self.last_in.unwrap_or(x) + self.r * self.last_out;
         self.last_out = y;
@@ -125,10 +78,8 @@ pub struct Stats {
 /// The reservoir between the machine's frames and the sound card.
 ///
 /// The machine's side calls [`Buffer::push`] once a frame and the sound card's
-/// calls [`Buffer::pull`] whenever it wants more. Those are two threads, and
-/// this type knows nothing about it: sharing it between them is the caller's
-/// business, so everything here can be tested by calling the two in whatever
-/// order a test likes.
+/// calls [`Buffer::pull`] whenever it wants more. Sharing it between the two
+/// threads is the caller's business.
 #[derive(Debug)]
 pub struct Buffer {
     /// The samples waiting to be played, oldest first.
@@ -152,8 +103,8 @@ impl Buffer {
     /// An empty buffer for samples at `rate` per second.
     ///
     /// The margin and the ceiling are counted in frames, and a frame in
-    /// samples depends on the rate — 880 at 44.1 kHz, 1917 at 96 kHz — so it
-    /// is worked out here from [`crate::pace::FRAME`] rather than fixed.
+    /// samples depends on the rate: 880 at 44.1 kHz, 1917 at 96 kHz. It is
+    /// worked out here from [`crate::pace::FRAME`].
     #[must_use]
     pub fn new(rate: u32) -> Self {
         Self {
@@ -169,27 +120,20 @@ impl Buffer {
     /// The margin to build up before playing: three frames, or one request of
     /// the card's and a frame, whichever is more.
     ///
-    /// Three frames ride out a late frame. But a card asks for what it asks
-    /// for — 512 samples on a Mac, and up to several thousand elsewhere — and
-    /// a margin smaller than one request runs dry at every request however
-    /// well the machine keeps up. So the margin grows to the largest request
-    /// seen, plus a frame for the machine's own lumps.
+    /// The margin grows to the largest request seen, plus a frame.
     fn target(&self) -> usize {
         (3 * self.frame).max(self.stats.largest_request + self.frame)
     }
 
-    /// Past this, the oldest samples go: twice the margin. Between two
-    /// requests the buffer gains up to a request's worth on top of the
-    /// margin, and that must not count as overflow.
+    /// Past this, the oldest samples go: twice the margin.
     fn ceiling(&self) -> usize {
         2 * self.target()
     }
 
     /// Adds a frame's samples at the end.
     ///
-    /// Past the ceiling, the oldest go until the buffer is back at its margin
-    /// — at the margin rather than at the ceiling, so that one overflow is one
-    /// cut and not a cut at every frame that follows.
+    /// Past the ceiling, the oldest go until the buffer is back at its margin,
+    /// so that one overflow is one cut.
     pub fn push(&mut self, samples: impl IntoIterator<Item = f32>) {
         self.samples.extend(samples);
         if self.samples.len() > self.ceiling() {
@@ -206,12 +150,7 @@ impl Buffer {
     /// part-way, the rest of `out` fades the same way, and the margin has to be
     /// built up again before anything new plays.
     ///
-    /// **Faded, not held.** The samples are already filtered, so the last one
-    /// is near zero at rest — but in the middle of a note it can be a quarter
-    /// of full scale, and holding it would leave that standing on the speaker
-    /// for as long as the machine stalls, and click when it came back. Dropping
-    /// straight to zero would click at once. A five-millisecond fade does
-    /// neither.
+    /// The last sample is faded, not held and not dropped to zero.
     pub fn pull(&mut self, out: &mut [f32]) {
         self.stats.largest_request = self.stats.largest_request.max(out.len());
         // Not primed: wait for the margin, repeating the last sample meanwhile.
@@ -228,8 +167,7 @@ impl Buffer {
         }
 
         // Every slot gets `last`: a sample that is there becomes it first, and
-        // one that is not fades it a little further. One write, so the two
-        // cases cannot drift apart.
+        // one that is not fades it a little further.
         for slot in out.iter_mut() {
             if let Some(sample) = self.samples.pop_front() {
                 self.last = sample;
@@ -355,8 +293,8 @@ mod tests {
     // --- The buffer ---
 
     /// Three frames of margin and six of ceiling, at any rate the host may
-    /// ask for, as long as the card asks for less than two frames at a time: a frame is 19 968 µs, so `19 968 × rate / 1 000 000`
-    /// samples, rounded.
+    /// ask for, as long as the card asks for less than two frames at a time: a
+    /// frame is `19 968 × rate / 1 000 000` samples, rounded.
     #[test]
     fn the_margin_is_three_frames_and_the_ceiling_six_at_any_rate() {
         for rate in [44_100u32, 48_000, 96_000] {

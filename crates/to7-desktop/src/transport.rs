@@ -1,26 +1,13 @@
 //! The cassette deck, as the host sees it.
 //!
-//! Everything here is arithmetic or bookkeeping about *the frontend's* copy of
-//! a tape: which `.k7` is loaded, how far the head has got through it, what
-//! the window should be called, and which menu entries make sense. None of it
-//! is machine behaviour — the motor, the head and the demodulator are
+//! Bookkeeping about *the frontend's* copy of a tape: which `.k7` is loaded,
+//! how far the head has got through it, what the window should be called, and
+//! which menu entries make sense. The motor, the head and the demodulator are
 //! [`to7_core::cassette`]'s and are only ever *read* from here.
 //!
-//! It lives in the library rather than in `main.rs` for the reason the crate
-//! docs give: this is the part that can be tested without a window, and a file
-//! dialog and a native menu are the part that cannot.
-//!
-//! # What the progress actually measures
-//!
-//! [`percent`] is **how much of the tape has run past the head**, and that is
-//! not the same thing as how much of a program has loaded. The motor also
-//! turns over the synchronisation leaders between blocks, and over every other
-//! file on the tape that `LOAD` skips on its way to the one it was asked for.
-//! On a tape carrying three programs, finishing the first leaves the fraction
-//! around a third. Nothing in [`to7_core::cassette::Cassette`] says which
-//! program the head is under, and inventing a tracker there to make this
-//! prettier is a different milestone's decision — so the number is reported
-//! for what it is, and [`title`] labels it `tape` rather than `loading`.
+//! [`percent`] is **how much of the tape has run past the head**, not how much
+//! of a program has loaded, and [`title`] labels it `tape`. Design notes are in
+//! `docs/to7-desktop.md`.
 
 use std::fmt::Write as _;
 
@@ -33,11 +20,8 @@ pub const TITLE: &str = "rusto770 – TO7/70 Emulator";
 
 /// How much of the tape has run past the head, in whole percent.
 ///
-/// Integer arithmetic all the way, and deliberately: a tape is tens of
-/// millions of cycles long, which is past the 24 bits of an `f32`'s mantissa,
-/// so the obvious `position as f32 / duration as f32` would lose digits on
-/// exactly the tapes this is for. Rounded to the nearest percent rather than
-/// truncated, so a head one cycle short of the end reads 100 and not 99.
+/// Integer arithmetic, rounded to the nearest percent, so a head one cycle
+/// short of the end reads 100 and not 99.
 ///
 /// An empty tape is 0 rather than a division by zero, and a head at or past the
 /// end is 100: `position_cycles` and `duration_cycles` each round down
@@ -58,9 +42,7 @@ pub const fn percent(position_cycles: u64, duration_cycles: u64) -> u8 {
 /// What to call the window.
 ///
 /// `name` is what [`Deck::label`] found, and `progress` is [`percent`] only
-/// while the motor is turning — a stopped deck says what is in it and nothing
-/// more, because a percentage frozen at 37 % looks like a machine that has
-/// hung.
+/// while the motor is turning.
 #[must_use]
 pub fn title(name: Option<&str>, progress: Option<u8>) -> String {
     let mut title = String::from(TITLE);
@@ -74,9 +56,7 @@ pub fn title(name: Option<&str>, progress: Option<u8>) -> String {
         (None, Some(_)) => title.push_str(" — cassette"),
     }
     if let Some(percent) = progress {
-        // `tape`, not `loading`: see the module docs for the difference.
-        // Into the title itself rather than through a second `String`;
-        // writing to a `String` cannot fail.
+        // Writing to a `String` cannot fail.
         let _ = write!(title, " — tape {percent} %");
     }
     title
@@ -85,18 +65,11 @@ pub fn title(name: Option<&str>, progress: Option<u8>) -> String {
 /// Which entries of the `Cassette` menu are usable, and what the two check
 /// marks show.
 ///
-/// A plain value rather than anything `muda` knows about, so the rule can be
-/// checked without a menu — or a window, or a display.
+/// A plain value rather than anything `muda` knows about. Seven of the fields
+/// are menu entries and the last, `recording`, is state: the deck ticks
+/// `Record` or `Play`, never both.
 ///
-/// Six of the fields are menu entries and the seventh, `recording`, is state:
-/// the deck ticks `Record` or `Play`, never both. It travels with the rest so
-/// that the window system is only told when something has actually changed.
-///
-/// `clippy::struct_excessive_bools` dislikes this on principle and is wrong
-/// here: these are independent menu entries, not a configuration record, and
-/// folding them into an enum would mean inventing states the menu does not
-/// have. That five of them currently carry the same expression is a fact
-/// about a tape deck — nothing opens while it turns — and not a redundancy.
+/// The bools are independent menu entries, not a configuration record.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Items {
@@ -121,13 +94,8 @@ pub struct Items {
 /// What [`Items`] should be, given what is in the deck, what the motor is
 /// doing, and whether the head is down.
 ///
-/// **Nothing is touched while the motor turns.** Neither the machine nor
-/// `to7-core` would mind — [`Machine::insert_cassette`] says outright that it
-/// can be called at any time — but a tape pulled out mid-`LOAD` gives BASIC a
-/// reader that goes quiet in the middle of a block, and the error it then
-/// reports is about the tape rather than about the person who pulled it. The
-/// door of a running deck does not open; this is that. It covers `Record` too:
-/// lifting the head mid-`SAVE` would cut the file short.
+/// **Nothing is touched while the motor turns**, `Record` included, though
+/// [`Machine::insert_cassette`] can be called at any time.
 #[must_use]
 pub const fn items(loaded: bool, motor: bool, recording: bool) -> Items {
     let idle = !motor;
@@ -145,33 +113,15 @@ pub const fn items(loaded: bool, motor: bool, recording: bool) -> Items {
 
 /// The frontend's half of the cassette reader.
 ///
-/// It holds the tape for the same reason `main` used to hold it in a field: a
-/// reset here is a cold start, and a cold start builds a fresh [`Machine`]
-/// that has to be given the tape again. Keeping the two in step is the whole
-/// job — a deck that let the machine and the host disagree about what was
-/// loaded would revert to the start-up tape at the next reset, which is
-/// exactly the bug this type exists to make impossible.
-///
-/// It holds the **signal**, a [`Tape`], rather than the parsed `.k7`, because
-/// a tape can now arrive from a save state as well as from a file, and a save
-/// state carries the bits and no blocks. See [`Deck::adopt`].
-///
-/// And it holds **whether the recording head is down**, for the same reason
-/// again: REC is a button on the deck, and a reset of the computer does not
-/// pop it. A frontend that read the head off the machine instead would have
-/// nowhere to read it from between the old machine being dropped and the new
-/// one being built.
-///
-/// Recording gives the bug this type exists to prevent a second door, and
-/// [`Deck::take_back`] is what closes it: once a `SAVE` has run, the tape that
-/// grew is the machine's, and the host's copy is the older of the two.
+/// It holds the tape a reset builds the next [`Machine`] with, and keeps it in
+/// step with the machine's. It holds the **signal**, a [`Tape`], not the parsed
+/// `.k7`, and **whether the recording head is down**. [`Deck::take_back`] takes
+/// the machine's tape back after a `SAVE`.
 #[derive(Debug, Clone, Default)]
 pub struct Deck {
     tape: Option<Tape>,
     label: Option<String>,
-    /// Whether the recording head is down. Held here and not read off the
-    /// machine because a reset builds a new machine: REC is a button on the
-    /// deck, and a reset of the computer does not pop it.
+    /// Whether the recording head is down.
     recording: bool,
 }
 
@@ -183,8 +133,6 @@ impl Deck {
         Self {
             tape: tape.map(K7::tape),
             label,
-            // A tape put in at start-up is one to listen to: nothing is armed
-            // without the gesture that arms it.
             recording: false,
         }
     }
@@ -199,10 +147,7 @@ impl Deck {
     /// Takes on the tape a loaded save state put in the machine's reader, and
     /// the name it was saved under.
     ///
-    /// Without this, loading a save state taken with another tape would leave
-    /// the deck holding the old one, and the next reset would put *that* back:
-    /// the bug this type exists to prevent, arriving by a new door. The name
-    /// goes only with a tape — an empty reader has nothing to be called.
+    /// The name goes only with a tape.
     pub fn adopt(&mut self, tape: Option<Tape>, label: Option<String>) {
         self.label = tape.as_ref().and(label);
         self.tape = tape;
@@ -229,11 +174,8 @@ impl Deck {
 
     /// The name to show for a tape.
     ///
-    /// The first program's, and **only** for a tape carrying exactly one: a
-    /// tape with three programs on it has no single name, and nothing in
-    /// `to7-core` says which of the three the head is currently under. Showing
-    /// the first one's name for all three would be a guess dressed up as a
-    /// fact. So: one program, one name; more than one, no name at all.
+    /// The program's name, for a tape carrying exactly one; more than one, no
+    /// name at all.
     fn name_of(tape: &K7) -> Option<String> {
         let programs = tape.programs();
         match programs.as_slice() {
@@ -247,15 +189,13 @@ impl Deck {
             Some(tape) => machine.insert_cassette(tape.clone()),
             None => machine.eject_cassette(),
         }
-        // After the tape, never before: an empty reader has no head to put
-        // down.
+        // After the tape: an empty reader has no head to put down.
         machine.set_cassette_recording(self.recording);
     }
 
     /// Puts a fresh blank tape in, to record on.
     ///
-    /// The tape a `SAVE` needs when there is nothing to load first, and the
-    /// one thing a file dialog cannot offer. It has no name: nothing is on it.
+    /// It has no name: nothing is on it.
     pub fn blank(&mut self) {
         self.label = None;
         self.tape = Some(Tape::new());
@@ -275,13 +215,8 @@ impl Deck {
 
     /// Takes back the tape as the machine now has it.
     ///
-    /// The machine's tape is the one that grew: a `SAVE` writes on it, not on
-    /// this copy. Without this, the next reset would build a machine from the
-    /// host's stale tape and the recording would be gone — the very bug this
-    /// type exists to prevent, arriving through a door it did not have before.
-    ///
-    /// The name is left alone: what a recorded tape should be called is a
-    /// question for whoever can parse it, and this type cannot.
+    /// A `SAVE` writes on the machine's tape, not on this copy. The name is
+    /// left alone.
     pub fn take_back(&mut self, machine: &Machine) {
         if let Some(cassette) = machine.cassette() {
             self.tape = Some(cassette.tape().clone());
@@ -292,8 +227,7 @@ impl Deck {
 /// The `.k7` a tape holds, ready to be written to disk.
 ///
 /// `None` when there is no block on it at all: a tape nobody has recorded on,
-/// or one holding a leader and nothing else. Saving that would write a file
-/// BASIC could never load, and doing it silently is worse than refusing.
+/// or one holding a leader and nothing else.
 #[must_use]
 pub fn image_of(tape: &Tape) -> Option<Vec<u8>> {
     let recorded = to7_files::k7::tape_bytes(tape);
@@ -303,12 +237,8 @@ pub fn image_of(tape: &Tape) -> Option<Vec<u8>> {
 /// What to call the file a tape is written to, from the tape itself.
 ///
 /// The name of the one program on it — `HI` for a tape holding `HI.BAS` — and
-/// `None` for a tape holding several or none. The same rule and the same
-/// reason as [`Deck::label`]: a tape with three programs has no single name,
-/// and offering the first one's would be a guess dressed up as a fact.
-///
-/// The extension is not carried over. What is saved is a `.k7`, whatever the
-/// program inside calls itself.
+/// `None` for a tape holding several or none, as for [`Deck::label`]. The
+/// extension is not carried over.
 #[must_use]
 pub fn name_of_image(image: &[u8]) -> Option<String> {
     let k7 = to7_files::k7::parse(image).ok()?;
@@ -426,8 +356,7 @@ mod tests {
         assert!(state.save);
     }
 
-    /// The door of a running deck does not open, and that now covers `Record`:
-    /// lifting the head mid-`SAVE` would cut the file short.
+    /// The door of a running deck does not open, `Record` included.
     #[test]
     fn a_turning_deck_does_not_open() {
         for loaded in [false, true] {

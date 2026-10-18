@@ -375,7 +375,8 @@ of the evidence, and how to run it. It is not a development log. The detail
 lives in `docs/`: `verification.md` holds the evidence for each subsystem,
 `architecture.md` the workspace-level design decisions, one `<crate>.md` per
 crate for that crate's own design notes and open questions (`m6809.md`, `asm6809.md`,
-`to7-core.md`, `to7-files.md`, `to7-tools.md`, `to7-dev-tools.md`), `build.md` the release build, and
+`to7-core.md`, `to7-files.md`, `to7-tools.md`, `to7-dev-tools.md`,
+`to7-desktop.md`), `build.md` the release build, and
 `corpus-from-mame.md`, `cassette.md` and `savestate.md` their own subjects.
 
 Every claim says what backs it, and the words are not interchangeable:

@@ -18,16 +18,9 @@
 //! `XDG_PICTURES_DIR` — there is nowhere, and taking one says so and names the
 //! flag.
 //!
-//! **Not the working directory**, which is where they used to go, and that is
-//! the bug this replaces. It is only somewhere sensible when the program is
-//! started from a terminal. The macOS `.app` starts in `/`, which is
-//! read-only; the Windows Start menu shortcut starts in the install directory
-//! under Program Files, which a user cannot write to. Either way the
-//! screenshot failed, on exactly the builds people install. `states.rs` makes
-//! the same argument for save states.
-//!
-//! Nothing is created at start-up. The directory appears with the first
-//! screenshot.
+//! Never the working directory. Nothing is created at start-up: the directory
+//! appears with the first screenshot. Design notes are in
+//! `docs/to7-desktop.md`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -37,9 +30,7 @@ use crate::states::APP_DIR;
 /// Where screenshots go: `flag` if one was given, otherwise `rusto770` inside
 /// `picture_dir`, otherwise nowhere.
 ///
-/// `picture_dir` is taken as an argument rather than asked for here, so that
-/// the rule can be tested without the host's own directories: the binary
-/// passes `dirs::picture_dir()`.
+/// `picture_dir` is an argument; the binary passes `dirs::picture_dir()`.
 #[must_use]
 pub fn screenshot_dir(flag: Option<&Path>, picture_dir: Option<PathBuf>) -> Option<PathBuf> {
     flag.map(Path::to_path_buf)
@@ -65,14 +56,7 @@ impl std::error::Error for NoScreenshotDir {}
 /// A name in `dir` that nothing is using yet: `stem.ext`, then `stem-2.ext`,
 /// and so on until one is free.
 ///
-/// Every file this frontend writes by itself goes through here, because
-/// nothing it writes is worth overwriting something for. Where a save dialog
-/// exists this is only the name it opens on, and the host asks about
-/// overwriting itself. An empty `dir` is the working directory.
-///
-/// No upper bound. There used to be one, at `stem-99`, and the loop ended on
-/// that name without looking at it, so a hundredth file of the same stem
-/// replaced the ninety-ninth.
+/// An empty `dir` is the working directory. There is no upper bound.
 #[must_use]
 pub fn free_path(dir: &Path, stem: &str, extension: &str) -> PathBuf {
     let mut path = dir.join(format!("{stem}.{extension}"));
@@ -85,8 +69,7 @@ pub fn free_path(dir: &Path, stem: &str, extension: &str) -> PathBuf {
 }
 
 /// The stem for a file with nothing of its own to be called after:
-/// `to7-<seconds>`, from the time `since_epoch` gives, so that two of them a
-/// second apart are two files.
+/// `to7-<seconds>`, from the time `since_epoch` gives.
 #[must_use]
 pub fn stamped_stem(since_epoch: std::time::Duration) -> String {
     format!("to7-{}", since_epoch.as_secs())
@@ -116,8 +99,8 @@ mod tests {
         );
     }
 
-    /// No flag and no pictures directory is nowhere — never the working
-    /// directory, which is the bug this module replaces.
+    /// No flag and no pictures directory is nowhere, not the working
+    /// directory.
     #[test]
     fn with_neither_there_is_nowhere_and_the_message_names_the_flag() {
         assert_eq!(screenshot_dir(None, None), None);
@@ -145,8 +128,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The hundredth name is checked like the others. The bound this used to
-    /// have stopped on `stem-99` without looking, and wrote over it.
+    /// The hundredth name is checked like the others.
     #[test]
     fn a_free_name_is_found_past_the_ninety_ninth() {
         let dir = scratch("past_ninety_nine");
