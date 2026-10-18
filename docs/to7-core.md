@@ -42,9 +42,10 @@ is a value that derives `Serialize`; its format is `to7-files`'.
 
 ## The clock
 
-Five things move with time: the beam, the 50 Hz signal it puts on the system
-PIA's `CA1` (19 968 cycles a frame, so 50.08 Hz), the MC6846's timer, the tape
-(while its motor line says so) and the speaker (once someone listens). They
+Six things move with time: the beam, the 50 Hz signal it puts on the system
+PIA's `CA1` (19 968 cycles a frame, so 50.08 Hz), the MC6846's timer, the light
+pen's pulses (scheduled on the beam, and delivered on `CB1`), the tape (while
+its motor line says so) and the speaker (once someone listens). They
 advance by catch-up at instruction boundaries, driven by a single `step` on a
 `System` that owns the CPU as well as the machine.
 
@@ -351,8 +352,9 @@ written with it in mind.
 **Nothing tells the machine a cartridge is there.** There is no presence line
 and no register: MAME's `to7_update_cart_bank` changes what the window reads and
 nothing else. The monitor checks with a checksum that was read off a trace of it
-doing so. With `basic.m7` the sum is `$60` and `$001A` holds `$60`; with an empty
-slot the 26 bytes are all `$39`, the sum is `$1F` and `$001A` reads `$39`.
+doing so: a sum of the first 26 bytes of the window, seeded with `$55`, checked
+against the 27th. The observed values are in
+[verification.md](verification.md#cartridge).
 
 **Reading `$0000-$0003` switches banks**, and the byte comes from the bank
 showing before it (`to7_cartridge_r` reads `m_cart_rom` first and assigns
@@ -482,7 +484,8 @@ the buzzer's resting level off the speaker. See `to7-desktop/src/audio.rs`.
 
 ## Save states
 
-**Everything that changes is in; what the machine was built from is out.** The
+**Everything that changes is in, except the speaker; what the machine was built
+from is out.** The
 ROMs and the cartridge image arrive as bytes at construction, and a save state
 must not become a second place they are copied, which is the invariant that
 keeps this crate from opening a file. A snapshot names them by `Fingerprint`,
