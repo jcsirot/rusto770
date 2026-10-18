@@ -4,10 +4,8 @@ use std::fmt;
 
 /// Something the assembler refused, and where.
 ///
-/// Line and column are both 1-based, counted in characters. There is only ever
-/// one error: assembly stops at the first thing it cannot make sense of. This
-/// is a test tool, and a test that fails to assemble is going to be looked at
-/// by a human immediately.
+/// Line and column are both 1-based, counted in characters. Assembly stops at
+/// the first error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub line: usize,

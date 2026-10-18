@@ -99,9 +99,7 @@ fn an_alias_leaves_the_machine_exactly_as_its_documented_twin_does() {
     }
 }
 
-/// The undocumented opcodes that are *not* aliases stay refused, each for a
-/// reason of its own. This is the other half of the decision `ALIASES`
-/// records: implementing eleven encodings did not open the door to the rest.
+/// The undocumented opcodes that are not aliases trap.
 #[test]
 fn the_undocumented_opcodes_that_are_not_aliases_still_trap() {
     // $02 NEG-or-COM by the carry, $0B DEC with its own carry rule, $4E CLRA

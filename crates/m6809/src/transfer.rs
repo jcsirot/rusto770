@@ -1,9 +1,7 @@
 //! The register-pair postbyte of `TFR` and `EXG`.
 //!
-//! Like [`crate::indexed`] and [`crate::stack`], this module is **pure**: it
-//! turns a postbyte into a description and touches neither the CPU nor the
-//! bus. Execution, the assembler and — later — the disassembler all consume
-//! this one decoder, which is what keeps them from diverging.
+//! Pure: it turns a postbyte into a description and touches neither the CPU
+//! nor the bus.
 //!
 //! # The postbyte
 //!
@@ -24,23 +22,11 @@
 //! | `$5` | `PC` | | | |
 //!
 //! **Bit 3 of the code is the width**: `$0`–`$5` are 16-bit, `$8`–`$B` are
-//! 8-bit. `$6`, `$7` and `$C`–`$F` name nothing on an MC6809 — the 6309
-//! defines some of them, and this is not a 6309.
+//! 8-bit. `$6`, `$7` and `$C`–`$F` name nothing.
 //!
-//! # Two deliberate refusals
-//!
-//! [`decode`] rejects a postbyte whose two nibbles differ in width, and one
-//! that names an undefined code. Neither is an omission:
-//!
-//! * The datasheet says only same-width transfers are defined. Real silicon
-//!   *does* something for `TFR A,X` — the 6809Decoder notes describe it — but
-//!   it is undocumented, and this project's standing policy is that
-//!   undocumented behaviour traps rather than being approximated. Read those
-//!   notes before "completing" this.
-//! * An undefined code has no register to name at all.
-//!
-//! If a trace ever diverges on real software because of this, that is the
-//! moment to revisit it — the same rule as everywhere else.
+//! [`decode`] rejects a postbyte whose two nibbles differ in width
+//! ([`PairError::MixedWidth`]) and one that names an undefined code
+//! ([`PairError::UndefinedCode`]).
 
 /// One register a `TFR` / `EXG` postbyte nibble can name.
 ///
@@ -98,10 +84,6 @@ impl TransferReg {
     }
 
     /// True for the six 16-bit registers.
-    ///
-    /// Bit 3 of the code says so on its own, which is the encoding's one
-    /// piece of regularity — but reading it off the variant keeps the two
-    /// halves of the table from having to agree by accident.
     #[must_use]
     pub const fn is_wide(self) -> bool {
         matches!(
@@ -110,10 +92,7 @@ impl TransferReg {
         )
     }
 
-    /// How the assembler and the disassembler spell it.
-    ///
-    /// The single source of truth for these names, for the same reason
-    /// [`crate::Mnemonic::name`] is for mnemonics.
+    /// The register's assembler spelling.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -160,12 +139,9 @@ impl core::fmt::Display for TransferReg {
 pub enum PairError {
     /// A nibble holding one of the six codes that name no register.
     ///
-    /// Carries the offending code, not the whole postbyte: the caller already
-    /// has that.
+    /// Carries the offending nibble.
     UndefinedCode(u8),
     /// Both nibbles name a register, but of different widths — `TFR A,X`.
-    ///
-    /// Refused on purpose; see the module documentation.
     MixedWidth {
         source: TransferReg,
         destination: TransferReg,
@@ -174,9 +150,8 @@ pub enum PairError {
 
 /// Splits a `TFR` / `EXG` postbyte into source and destination.
 ///
-/// The high nibble is the source, the low nibble the destination — which is
-/// the order `TFR A,B` is written in, and the opposite of the order the two
-/// registers are stored in on some other CPUs.
+/// The high nibble is the source, the low nibble the destination, as in
+/// `TFR A,B`.
 pub const fn decode(postbyte: u8) -> Result<(TransferReg, TransferReg), PairError> {
     let source_code = postbyte >> 4;
     let destination_code = postbyte & 0x0F;

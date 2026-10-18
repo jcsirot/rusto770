@@ -4,22 +4,9 @@
 //! direction, so this module scans the three tables once and builds the
 //! reverse index.
 //!
-//! The consequence is deliberate: **the assembler can only emit instructions
-//! the emulator implements.** A mnemonic the dispatcher does not have is an
-//! unknown word here rather than a byte that traps at run time, and the day it
-//! reaches the dispatcher the assembler gains it for free — which is how the
-//! 16-bit block, the read-modify-write block and `MUL` all arrived here
-//! without a line of this file changing.
-//!
-//! The one thing that does not come across is an **alias**. `m6809` runs
-//! eleven undocumented encodings of instructions it already has — `$01` is
-//! `NEG` direct, the same as `$00`, and `m6809::opcodes::ALIASES` says why.
-//! Read backwards they would make the index ambiguous: two opcodes for one
-//! (mnemonic, mode), and whichever the loop met last would be what `NEG <$20`
-//! assembled to. They are skipped, so **the assembler emits the documented
-//! encoding and only that**. It is the right way round — an assembler exists
-//! to write ordinary programs, and a disassembler still reads `$01` back as
-//! `NEG` because that is the entry `m6809`'s table carries.
+//! Only instructions the emulator implements are in the index. The aliases in
+//! `m6809::opcodes::ALIASES` are skipped, so `NEG <$20` assembles to the
+//! documented encoding.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -59,8 +46,7 @@ impl Encoding {
 #[derive(Debug)]
 pub struct Table {
     by_name: HashMap<&'static str, Mnemonic>,
-    /// Keyed by spelling and mode, because neither [`Mnemonic`] nor
-    /// [`AddrMode`] implements `Hash` and `m6809` is not ours to change.
+    /// Keyed by spelling and mode.
     encodings: HashMap<(&'static str, u8), Encoding>,
     modes: HashMap<&'static str, Vec<AddrMode>>,
 }
@@ -189,8 +175,7 @@ mod tests {
                 if info.mnemonic.name().is_none() {
                     continue;
                 }
-                // An alias has no encoding of its own here, on purpose: see
-                // the module documentation. The assembler emits its twin.
+                // An alias has no encoding here; its twin is emitted.
                 if page == Page::One && ALIASES.iter().any(|&(a, _)| a == opcode as u8) {
                     continue;
                 }

@@ -1,16 +1,12 @@
 //! The two passes: place everything, then emit it.
 //!
-//! # Why there are exactly two
+//! Pass 1 sizes every statement and assigns addresses, before any symbol is
+//! known: an address operand takes the widest form the mnemonic offers, an
+//! indexed offset built from a symbol is 16 bits, and `<` makes either
+//! smaller.
 //!
-//! Pass 1 has to know the size of every statement before any symbol is known.
-//! It can, because **the assembler never guesses a size from a symbol**: an
-//! address operand takes the widest form the mnemonic offers, an indexed
-//! offset built from a symbol is 16 bits, and `<` is the only thing that makes
-//! either smaller. So there is no convergence loop and no way for a test to
-//! depend on the assembler's mood.
-//!
-//! Pass 2 resolves symbols, emits bytes, and range-checks everything that
-//! could not be checked earlier.
+//! Pass 2 resolves symbols, emits bytes, and range-checks what pass 1 could
+//! not.
 
 use std::collections::BTreeMap;
 
@@ -40,12 +36,8 @@ pub struct Program {
 
 /// Mnemonics whose immediate operand is a word rather than a byte.
 ///
-/// [`AddrMode::Immediate`] does not say how wide the operand is, and `m6809`
-/// implements no 16-bit immediate instruction yet — so today this list is
-/// unreachable, and it is here to be the one place that needs a line when
-/// `LDX`, `LDD`, `ADDD` and the 16-bit compares land in the dispatcher. It is
-/// keyed by spelling because those `Mnemonic` variants do not exist to be
-/// named.
+/// [`AddrMode::Immediate`] does not say how wide the operand is. The list is
+/// keyed by spelling.
 const WORD_IMMEDIATE: &[&str] = &[
     "LDD", "LDX", "LDY", "LDS", "LDU", "CMPD", "CMPX", "CMPY", "CMPS", "CMPU", "ADDD", "SUBD",
 ];
@@ -190,10 +182,9 @@ fn plan_instruction(
     operand: &Operand,
     statement: &Statement,
 ) -> Result<InstrPlan, Error> {
-    // From the operand's shape, the modes worth trying, in order. The first
-    // one the mnemonic actually has wins — which is how `bne loop` resolves:
-    // BNE has no extended form, so the bare address falls through to
-    // 8-bit relative.
+    // From the operand's shape, the modes to try, in order. The first one the
+    // mnemonic has wins: `bne loop` has no extended form, so the bare address
+    // becomes an 8-bit relative branch.
     let candidates: &[AddrMode] = match operand {
         Operand::Inherent => &[AddrMode::Inherent],
         Operand::Immediate(_) => &[AddrMode::Immediate],
@@ -282,8 +273,7 @@ fn plan_indexed(indexed: &IndexedOperand) -> IndexPlan {
         IndexedForm::Offset { reg, value, size } => {
             let bits = register_bits(*reg);
             match offset_width(value, *size, indexed.indirect) {
-                // A 5-bit offset carries no operand byte: it is in the
-                // postbyte, and it has no indirect encoding at all.
+                // A 5-bit offset is in the postbyte and has no indirect form.
                 Width::Bits5 => {
                     let Value::Number(n) = value else {
                         unreachable!("a 5-bit offset is only ever chosen for a literal")
@@ -305,9 +295,7 @@ fn plan_indexed(indexed: &IndexedOperand) -> IndexPlan {
         }
         IndexedForm::PcRel { value, size } => {
             // PC-relative is 16 bits unless `<` says otherwise, literal or
-            // not. It cannot be sized from the value: the offset depends on
-            // the address of the *next* instruction, which depends on the
-            // size. Fixing the size breaks the circle.
+            // not.
             match size {
                 OffsetSize::Bits8 => IndexPlan {
                     postbyte: 0x8C | indirect,
@@ -330,10 +318,9 @@ enum Width {
 
 /// The sizing rules, in one place.
 ///
-/// A symbol is always 16 bits unless forced smaller — never guessed at. A
-/// literal takes the smallest form it fits in, except that the 5-bit form is
-/// skipped when the operand is indirect, because that combination does not
-/// exist.
+/// A symbol is 16 bits unless forced smaller. A literal takes the smallest
+/// form it fits in, except that the 5-bit form is skipped when the operand is
+/// indirect.
 fn offset_width(value: &Value, size: OffsetSize, indirect: bool) -> Width {
     match size {
         OffsetSize::Bits8 => Width::Bits8,
@@ -496,9 +483,7 @@ fn emit_instruction(
             };
             bytes.push(set.0);
         }
-        // The pair was checked for mixed widths at parse time, so there is
-        // nothing left to refuse here — only the postbyte to build, and
-        // `m6809` owns that table.
+        // The pair was checked for mixed widths at parse time.
         AddrMode::RegisterPair => {
             let Operand::RegisterPair {
                 source,
@@ -604,9 +589,8 @@ fn fail(item: &Placed<'_>, message: String) -> Error {
 
 /// The signed distance from `next` to `target`.
 ///
-/// The subtraction wraps, because the CPU's does: a branch from `$0004` back
-/// to `$FFF0` is twenty bytes backwards, not sixty-five thousand forwards.
-/// That is also what makes the range check below mean what it says.
+/// The subtraction wraps, as the CPU's does: a branch from `$0004` back to
+/// `$FFF0` is twenty bytes backwards.
 const fn displacement(target: u16, next: u16) -> i16 {
     target.wrapping_sub(next) as i16
 }

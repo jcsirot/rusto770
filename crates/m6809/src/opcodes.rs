@@ -1,16 +1,13 @@
 //! The opcode table: what each opcode is, before anything executes it.
 //!
-//! This module is **data**. It describes instructions; it does not run them.
-//! Two consumers share it — the dispatcher in [`crate::exec`] and, later, the
-//! disassembler — which is what keeps them from drifting apart.
+//! This module is data: it describes instructions and does not run them. The
+//! dispatcher in [`crate::exec`] and the assembler both read it.
 //!
-//! The table only describes opcodes that are actually implemented. Everything
-//! else is [`Mnemonic::Illegal`], and a test asserts that the table and the
-//! dispatcher agree on exactly which those are. Adding an instruction means
-//! adding one line here and one arm there; forget either and the test fails.
+//! The table only describes opcodes that are implemented. Everything else is
+//! [`Mnemonic::Illegal`]. A test asserts that the table and the dispatcher
+//! agree on which those are.
 
-// The tables are long by nature: one line per opcode, and there are 256 of
-// them per page.
+// One line per opcode, 256 per page.
 #![allow(clippy::too_many_lines)]
 
 /// What an opcode does, independent of how it finds its operand.
@@ -158,12 +155,7 @@ impl Mnemonic {
     /// The assembler spelling of this mnemonic, or `None` for the two variants
     /// that are not instructions.
     ///
-    /// It is always the variant name uppercased. Written out by hand rather
-    /// than derived, for the same reason the dispatcher is: one line per
-    /// instruction, greppable, and impossible to get subtly wrong in bulk.
-    ///
-    /// This is the single source of truth for the spelling — the assembler
-    /// looks mnemonics up by it, and the disassembler will print from it.
+    /// It is always the variant name uppercased.
     #[must_use]
     pub const fn name(self) -> Option<&'static str> {
         match self {
@@ -306,9 +298,9 @@ impl Mnemonic {
 
 /// How an instruction finds its operand.
 ///
-/// This is the descriptive form, used by the table and the disassembler. The
-/// dispatcher uses [`Src8`] and [`MemMode`] instead, which cannot express the
-/// combinations that do not exist.
+/// This is the descriptive form, used by the table. The dispatcher uses
+/// [`Src8`] and [`MemMode`] instead, which cannot express the combinations
+/// that do not exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddrMode {
     /// No operand: the opcode is the whole instruction.
@@ -369,10 +361,8 @@ impl From<MemMode> for Src8 {
 
 /// Where a 16-bit source operand comes from.
 ///
-/// The same four modes as [`Src8`], and a distinct type rather than a shared
-/// one, because the immediate form is two bytes wide here and one byte wide
-/// there. Confusing the two would misplace PC by a byte, which is exactly the
-/// kind of mistake a type can prevent.
+/// The same four modes as [`Src8`]; the immediate form is two bytes wide here
+/// and one byte wide there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Src16 {
     Immediate,
@@ -485,33 +475,12 @@ pub const fn lookup(page: Page, opcode: u8) -> OpInfo {
 /// The undocumented opcodes this CPU runs, each paired with the documented
 /// opcode it is an exact alias of.
 ///
-/// # Why these eleven and not the rest
+/// The 6809Decoder notes state each one: "bit 0 of the opcode is ignored when
+/// decoding NEG", the same for `LSR`, and `$1B` "behaves the same as NOP
+/// (`$12`)". An alias runs exactly as its documented twin does. Every other
+/// undocumented opcode traps as [`crate::exec::Trap::IllegalOpcode`].
 ///
-/// Undocumented opcodes are not implemented here, and the reason is in
-/// [`crate::exec::Trap::IllegalOpcode`]: seeing one usually means the CPU
-/// went astray earlier, and a loud failure beats a plausible one. These
-/// eleven are the exception, because they are not behaviour anyone had to
-/// work out — they are the *same instruction*, reached by a second encoding.
-/// The 6809Decoder notes say so in as many words: "bit 0 of the opcode is
-/// ignored when decoding NEG", the same for `LSR`, and `$1B` "behaves the
-/// same as NOP (`$12`)". Nothing is guessed, nothing is new: an alias that
-/// did anything of its own would not be on this list.
-///
-/// Refusing them costs real programs. Commercial tapes sprinkle them through
-/// their loaders, which is cheap protection against an emulator that decodes
-/// only the datasheet: `les-passagers-1a_to7.k7` enters its loader on a `$01`
-/// and used to trap on the first instruction it ran.
-///
-/// The other undocumented opcodes stay illegal, and they are a separate
-/// question each: `$x2` is `NEG` or `COM` depending on the carry, `$xB` is
-/// `DEC` with a carry rule of its own, `$4E`/`$5E` clear an accumulator
-/// without touching carry, `$87`/`$8F`/`$C7`/`$CF` are half-working stores
-/// whose flags depend on *the previous instruction*, and `$14`/`$15`/`$CD`
-/// halt the processor until reset. None of those is an alias.
-///
-/// The table is data, like the rest of this module: the tests walk it rather
-/// than repeating it, so an alias added here without an arm in the
-/// dispatcher fails the same way a documented opcode would.
+/// The tests walk this table rather than repeating it. See `docs/m6809.md`.
 pub const ALIASES: [(u8, u8); 11] = [
     // NEG: bit 0 of the opcode is not decoded.
     (0x01, 0x00),
@@ -1071,9 +1040,7 @@ mod tests {
     }
 
     /// Every alias carries exactly the entry its twin carries: the same
-    /// mnemonic, the same addressing mode and the same cycle count. That is
-    /// what "exact alias" means, and it is why the disassembler needs no
-    /// second spelling for them.
+    /// mnemonic, the same addressing mode and the same cycle count.
     #[test]
     fn an_alias_has_the_entry_of_the_opcode_it_aliases() {
         for (alias, documented) in ALIASES {
@@ -1164,11 +1131,8 @@ mod tests {
 
     #[test]
     fn the_holes_in_the_read_modify_write_block_stay_illegal() {
-        // $x2 and $xB are undocumented instructions of their own — a NEG or a
-        // COM by the carry, and a DEC with a carry rule — and neither is
-        // implemented. $x1 and $x5 are the two that are, because they are
-        // aliases and not instructions; `ALIASES` says why. $xE is JMP, a
-        // real instruction but not part of this block.
+        // $x2 and $xB are undocumented and not implemented. $x1 and $x5 are
+        // aliases, see `ALIASES`. $xE is JMP, outside this block.
         for low in [0x2u8, 0xB] {
             for high in [0x00u8, 0x40, 0x50, 0x60, 0x70] {
                 let opcode = high | low;
@@ -1178,9 +1142,7 @@ mod tests {
                 );
             }
         }
-        // $4E and $5E clear an accumulator on real silicon while leaving C
-        // alone — a different instruction from CLRA/CLRB at $4F/$5F, and one
-        // we do not implement.
+        // $4E and $5E are undocumented and not implemented.
         assert!(!OPCODES[0x4E].is_implemented());
         assert!(!OPCODES[0x5E].is_implemented());
         assert_eq!(OPCODES[0x4F].mnemonic, Mnemonic::Clra);

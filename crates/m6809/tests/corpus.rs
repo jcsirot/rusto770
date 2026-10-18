@@ -27,7 +27,7 @@
 //! monitor ROM, `CWAI` and `SYNC` wait for a line nothing will ever assert, and
 //! `RTI` could only be forced in with a prologue that builds a frame -- while
 //! `stack.rs` already checks its mechanics byte by byte and `interrupts.rs`
-//! covers all six. It is a decision, not an oversight.
+//! covers all six.
 //!
 //! Everything else is here, branches and calls included. A control-flow case
 //! carries a `path`, `taken` or `not taken`, read from the trace by the
@@ -96,22 +96,12 @@ struct Failure {
 
 /// A behaviour where `m6809` knowingly differs from MAME.
 ///
-/// One entry per behaviour, not per case: the granularity of
-/// `corpus/DISAGREEMENTS.md`, and the granularity at which a decision was
-/// actually taken.
+/// One entry per behaviour, as in `corpus/DISAGREEMENTS.md`. An entry names
+/// the cases it covers, the single flag that may differ, and what our value
+/// must be. For a covered case that flag is checked against the entry's rule
+/// while every other field is still checked against MAME.
 ///
-/// # Why not `#[ignore]`
-///
-/// An exemption has to be narrow enough that a regression still fails. Listing
-/// the twenty affected cases by name would pass even if `DAA` broke
-/// completely; declaring "`DAA` may differ" would do the same. So an entry
-/// names **which cases it covers**, **the single flag that may differ**, and
-/// **what our value must be** — and for a case it covers, that flag is checked
-/// against the entry's rule while every other field is still checked against
-/// MAME.
-///
-/// A known divergence that changes shape becomes a failure again. That is the
-/// whole point, and
+/// A known divergence that changes shape becomes a failure again:
 /// [`an_exemption_does_not_excuse_anything_but_its_own_flag`] proves the
 /// assertion is really that strong.
 ///

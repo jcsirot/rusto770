@@ -97,108 +97,15 @@ file.
 
 ## Decisions in the CPU
 
-**The CPU talks to the world only through the `Bus` trait.** It is generic over
-it, hence monomorphized, hence the indirection costs nothing at runtime.
-`Bus::read` takes `&mut self`: reading a PIA register acknowledges an
-interrupt, reads have side effects and the type ought to say so.
-
-**Indexed decoding is pure and separate from evaluation.** `indexed::decode`
-turns a postbyte into an `Indexed` — an `IndexMode` and the indirection
-flag — without touching the CPU;
-`Cpu::eval_indexed` then applies the side effects. The disassembler will
-consume the same decoder as execution, which keeps the two from diverging.
-
-**The ALU is pure and tested against an independent reference.** `alu::add8`
-and `alu::sub8` take values and return values; their unit tests re-derive every
-flag from its definition (does the exact result fit in an `i8`? did the unsigned
-sum exceed 255?) and compare over all 131072 input combinations. The fast
-implementation is opaque; the reference is obviously correct; agreement over the
-whole space is the proof. The eleven read-modify-write operations get the same
-treatment for free, being functions of a single byte. The 16-bit pair cannot be
-swept exhaustively — 2³² pairs is too many — so it is swept structurally
-instead: every one of the 65536 operand values against the nine where the sign
-and carry boundaries live, both ways round, plus those nine against each other.
-Deterministic, no PRNG.
-
-**Some instructions are defined by an access, not by a result.** `CLR` on
-memory *reads* the location before overwriting it, and on a TO7/70 that read is
-what acknowledges a PIA interrupt — which is why `Bus::read` takes `&mut self`.
-An emulator that treats `CLR` as a pure write passes every value-based test
-there is and then hangs on real software. `tests/common`'s `TracingBus` records
-the sequence of accesses so the tests can assert it, and the same bus holds the
-three interrupt lines: an `IRQ` a handler forgets to acknowledge re-enters for
-ever, and only a bus that drops a line *because it was read* can show it.
-
-**Everything counts its cycles from the start.** `System::step` already
-spends them, advancing the peripherals by what each instruction cost, and the
-frontend paces frames by them. The sound needed them too, as was always the
-plan: the buzzer is a 1-bit DAC toggled by hand by the CPU, and its waveform is
-nothing but the cycles between its writes.
-
-**Branch conditions are tested against what a comparison means**, not against a
-second copy of the flag formula. Every signed branch is run over all 65536
-operand pairs and checked against Rust's own `i8` ordering; the unsigned ones
-against `u8` ordering. That catches both a wrong flag and a condition reading
-the right flag the wrong way round.
-
-**A round-trip test cannot check a stacking order.** `PSHS` and `PULS` share a
-register order, and so do the interrupt sequence and `RTI`: two mistakes that
-match cancel out and every round-trip still passes. So one test puts a
-distinguishable value in every register and reads the twelve raw bytes back off
-the stack. It is the only thing standing between us and a symmetric bug.
+The CPU's design notes, its approximations and its open questions are in
+[m6809.md](m6809.md).
 
 ## The assembler
 
-**The assembler is a test tool, and it lives outside the CPU.** A program
-written as `&[0xD6, 0x01, 0xDB, 0x03, ...]` and a comment saying what it means
-are two independent claims with nothing confronting them, so `asm6809` exists
-to let a CPU test be read:
-
-```text
-        org   $1000
-        lda   #$00
-        ldb   #$04
-loop:   adda  ,x+
-        subb  #$01
-        bne   loop
-done:
-```
-
-It is a separate crate because `m6809` keeps zero dependencies and stays
-`no_std`, while the assembler uses `logos` for its lexer. `m6809` dev-depends
-on it in turn — a cycle Cargo allows, because dev-dependencies are not part of
-the normal build graph.
-
-Opcode selection is a **reverse lookup of the same opcode table the dispatcher
-uses**, so the assembler can only emit instructions the emulator implements: a
-mnemonic the dispatcher lacks is an unknown word rather than bytes that trap at
-run time. The register pairs go further — `tfr a,x` mixes an 8-bit register
-with a 16-bit one, which the datasheet leaves undefined, so the assembler
-refuses it at the exact column rather than emitting a postbyte the CPU would
-trap on. And it never guesses a size from a symbol — the widest form is the
-default and `<` is the only thing that narrows it — which makes assembly a
-single deterministic pass over sizes, with no convergence loop for a test to
-depend on.
+The assembler's purpose, syntax rules and design decisions are in
+[asm6809.md](asm6809.md).
 
 ## Undocumented behaviour
 
-**Undocumented behaviour traps rather than being approximated.** `TFR A,X`
-does *something* on real silicon, and the 6809Decoder notes describe what; it
-is still undocumented, so `m6809` returns a trap of its own — distinct from an
-illegal opcode, because `$1F` is a perfectly legal opcode and it is the
-postbyte we refuse. Two flags go the other way, and for the same reason: the
-datasheet calls V undefined after `DAA` and cleared after `SEX`, and both are
-implemented as the silicon computes them, because there the notes say what the
-hardware does. Where nobody knows, we refuse; where somebody measured, we
-follow.
-
-**An alias is not a behaviour, and the eleven of them run.** `$01` is `NEG`
-direct because the decoder never looks at bit 0 of a `NEG` opcode, and there
-is nothing to approximate: it is the same instruction reached by a second
-encoding. `m6809::opcodes::ALIASES` lists them with the argument, and
-`crates/m6809/tests/aliases.rs` proves each one leaves the machine exactly as
-its documented twin does, over every operand byte and every condition code.
-Refusing them was not free — commercial cassettes sprinkle them through their
-loaders as cheap protection against an emulator that decodes only the
-datasheet, and *Les Passagers du Vent* trapped on the first instruction of
-its own.
+How the CPU treats behaviour the datasheet leaves undefined, and the aliases it
+runs, is in [m6809.md](m6809.md#undocumented-behaviour).

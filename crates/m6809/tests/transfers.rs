@@ -1,10 +1,8 @@
 //! Group D: the register transfers, the CC masks, and the odd ones.
 //!
-//! `TFR`, `EXG`, `ANDCC`, `ORCC`, `ABX`, `MUL`, `SEX` and `DAA`. Eight opcodes
-//! and, between them, four of the traps the 6809 is known for: `ABX` adds B
+//! `TFR`, `EXG`, `ANDCC`, `ORCC`, `ABX`, `MUL`, `SEX` and `DAA`. `ABX` adds B
 //! unsigned where `LEAX B,X` sign-extends it, `MUL`'s carry is bit 7 of the
-//! product's low byte, `SEX` leaves V alone against the datasheet, and `DAA`
-//! is the reason H exists at all.
+//! product's low byte, and `SEX` leaves V alone.
 
 mod common;
 

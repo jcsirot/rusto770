@@ -1,9 +1,8 @@
 //! Motorola MC6809 / MC6809E CPU emulation.
 //!
-//! This crate knows nothing about the TO7/70 or any other machine: it talks to
-//! the outside world only through the [`Bus`] trait. That is deliberate — it
-//! makes the CPU testable on its own, and it forces the memory interface to be
-//! explicit.
+//! The CPU talks to the outside world only through the [`Bus`] trait, and
+//! knows nothing about the machine around it. Design notes, approximations and
+//! open questions are in `docs/m6809.md`.
 //!
 //! # Layout
 //!
@@ -17,31 +16,18 @@
 //! * [`transfer`] — the `TFR` / `EXG` register-pair postbyte, pure.
 //! * [`exec`] — the dispatcher and the instructions themselves.
 //!
-//! # Status
+//! # Behaviour
 //!
-//! **The CPU is complete**: 268 opcodes across the three pages.
-//! Address decoding, `NOP`, `LDA`/`LDB`, `STA`/`STB`, and `ADD`, `ADC`,
-//! `SUB`, `SBC`, `CMP`, `AND`, `BIT`, `OR`, `EOR` on both accumulators in all
-//! four modes; every branch, short and long; the whole stack and subroutine
-//! group — `JMP`, `JSR`, `BSR`, `LBSR`, `RTS`, `PSHS`/`PULS`/`PSHU`/`PULU`,
-//! `RTI`, `SWI`/`SWI2`/`SWI3`, `CWAI` and `SYNC`; the whole 16-bit block —
-//! `LDD`/`LDX`/`LDY`/`LDU`/`LDS` and their stores, `ADDD`, `SUBD`, the five
-//! 16-bit compares, and `LEAX`/`LEAY`/`LEAS`/`LEAU`; the whole
-//! read-modify-write block — `NEG`, `COM`, `LSR`, `ROR`, `ASR`, `ASL`, `ROL`,
-//! `DEC`, `INC`, `TST` and `CLR`; and the transfers and odd ones — `TFR`,
-//! `EXG`, `ANDCC`, `ORCC`, `ABX`, `MUL`, `SEX` and `DAA`.
+//! [`Cpu::step`] executes one instruction, takes one interrupt, or burns one
+//! wait cycle of a stopped CPU, and returns a [`Step`]. Undocumented opcodes
+//! trap as [`Trap::IllegalOpcode`], except the aliases listed in
+//! [`opcodes::ALIASES`]. A `TFR` or `EXG` postbyte that mixes register widths or
+//! names an undefined code traps as [`Trap::IllegalRegisterPair`].
 //!
-//! Everything left is undocumented and traps as [`Trap::IllegalOpcode`]. A
-//! `TFR` or `EXG` whose postbyte mixes register widths, or names one of the
-//! six undefined codes, traps as [`Trap::IllegalRegisterPair`] — the opcode is
-//! legal there, only its operand is not.
-//!
-//! The three hardware lines are there too. A machine drives them through
-//! [`Bus::nmi`], [`Bus::firq`] and [`Bus::irq`], which [`Cpu::step`] samples
-//! between instructions: `NMI` edge-triggered and inhibited until the first
-//! `LDS`, `FIRQ` and `IRQ` level-triggered and masked by `F` and `I`. `CWAI`
-//! and `SYNC` wake from them, the first without stacking a second frame and
-//! the second without vectoring at all when the interrupt is masked.
+//! The three interrupt lines are read through [`Bus::nmi`], [`Bus::firq`] and
+//! [`Bus::irq`] between instructions. `NMI` is edge-triggered and ignored until
+//! the first `LDS`; `FIRQ` and `IRQ` are level-triggered and masked by `F` and
+//! `I`.
 //!
 //! # Example
 //!

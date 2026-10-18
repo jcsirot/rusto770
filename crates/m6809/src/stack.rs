@@ -1,20 +1,7 @@
 //! The push/pull register set, and the order the 6809 stacks things in.
 //!
-//! Like [`crate::indexed`], this module is **pure**: it describes what a
-//! postbyte names and in which order, without touching the CPU or the bus.
-//! Execution lives in [`crate::exec`], and the disassembler will print from the
-//! same description.
-//!
-//! # Why the order matters more than it looks
-//!
-//! `PSHS` and `PULS` walk the register list in opposite directions, so a push
-//! and a pull with the same mask round-trip even if *both* are wrong in the
-//! same way. The same trap waits one level up: an interrupt pushes and `RTI`
-//! pulls, and two matching mistakes cancel out perfectly.
-//!
-//! A round-trip test therefore proves nothing about the order. Only reading the
-//! bytes off the stack does — see `the_stack_layout_matches_the_datasheet` in
-//! the integration tests.
+//! Pure: it describes what a postbyte names and in which order, without
+//! touching the CPU or the bus. Execution lives in [`crate::exec`].
 
 /// Which stack pointer an instruction operates on.
 ///
@@ -201,8 +188,7 @@ mod tests {
 
     #[test]
     fn the_push_order_runs_from_the_high_bit_down() {
-        // PC first, CC last. Getting this backwards is the classic bug, and it
-        // is invisible to any round-trip test.
+        // PC first, CC last.
         assert_eq!(PUSH_ORDER[0], StackedReg::Pc);
         assert_eq!(PUSH_ORDER[7], StackedReg::Cc);
         for pair in PUSH_ORDER.windows(2) {

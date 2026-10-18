@@ -18,15 +18,13 @@ pub mod vectors {
 
 /// What the CPU is doing between instructions.
 ///
-/// `CWAI` and `SYNC` both stop fetching until an interrupt arrives. They are
-/// not the same stop: `CWAI` has already stacked the machine state and will
-/// vector when the interrupt comes, while `SYNC` has stacked nothing and may
-/// simply resume at the next instruction.
+/// `CWAI` and `SYNC` both stop fetching until an interrupt arrives. `CWAI` has
+/// already stacked the machine state and vectors when the interrupt comes;
+/// `SYNC` has stacked nothing and resumes at the next instruction if the
+/// interrupt is masked.
 ///
-/// A stopped CPU is still clocked: every [`Cpu::step`][crate::Cpu::step] that
-/// finds it stopped burns one cycle, including the one that finally sees the
-/// line. That is where the "≥" in the datasheet's `≥20` for `CWAI` and `≥4`
-/// for `SYNC` goes.
+/// Every [`Cpu::step`][crate::Cpu::step] that finds the CPU stopped burns one
+/// cycle, including the one that sees the line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CpuState {
@@ -36,29 +34,18 @@ pub enum CpuState {
     /// Stopped by `CWAI`. The machine state is already on the S stack, so the
     /// interrupt that wakes it must not stack it again.
     Waiting,
-    /// Stopped by `SYNC`, waiting for an interrupt line to go low. If the
-    /// interrupt turns out to be masked, execution resumes at the next
-    /// instruction instead of vectoring.
-    ///
-    /// Real silicon wants the line held low for three cycles before it takes
-    /// the interrupt, and one cycle to leave this state at all. We sample
-    /// between instructions and cannot see a three-cycle window, so a line
-    /// that is asserted when we look is taken as asserted long enough. It is
-    /// a limitation, not a decision: a program that pulses a line for one or
-    /// two cycles to break a `SYNC` without invoking the handler will be
-    /// emulated as if it had invoked it.
+    /// Stopped by `SYNC`, waiting for an interrupt line to be asserted. If the
+    /// interrupt is masked, execution resumes at the next instruction instead
+    /// of vectoring. A line asserted when the CPU samples it ends the wait.
     Synced,
 }
 
 /// The complete state of an MC6809.
 ///
-/// A and B are stored separately rather than as a 16-bit D: 8-bit accesses
-/// dominate by far in real code, and recomposing D in the rare instructions
-/// that need it costs one shift.
+/// A and B are stored separately; [`Cpu::d`] composes D from them.
 ///
 /// With the `serde` feature it serializes whole, the three `NMI` fields that
-/// are not `pub` included: a save state that dropped a latched edge or the
-/// inhibit RESET put up would resume a different CPU.
+/// are not `pub` included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Cpu {
@@ -81,29 +68,15 @@ pub struct Cpu {
     /// Condition code register.
     pub cc: Ccr,
     /// Cycle counter since power-on.
-    ///
-    /// At 64 bits, it will not overflow for several hundred thousand years at
-    /// 1 MHz. It is the reference clock for the whole machine: it is what
-    /// timestamps the writes to the audio DAC.
     pub cycles: u64,
     /// Whether the CPU is running or stopped by `CWAI` / `SYNC`.
     pub state: CpuState,
-    /// The `NMI` line as it was last sampled.
-    ///
-    /// `NMI` is edge-triggered, so the level alone never says whether an
-    /// interrupt is due: it takes the previous level to spot the transition.
+    /// The `NMI` line as it was last sampled, to spot the transition.
     pub(crate) nmi_line: bool,
-    /// An `NMI` edge that has been seen and not yet serviced.
-    ///
-    /// The latch is what makes the edge survive until the CPU is between
-    /// instructions and willing to look at it. It is cleared when the `NMI`
-    /// is taken, and nowhere else.
+    /// An `NMI` edge that has been seen and not yet serviced. Cleared when the
+    /// `NMI` is taken, and nowhere else.
     pub(crate) nmi_latched: bool,
-    /// Whether `NMI` is allowed at all.
-    ///
-    /// RESET blocks it until the program has loaded `S` once: an `NMI`
-    /// arriving before that would push twelve bytes into whatever `S` happens
-    /// to hold. [`Cpu::reset`] puts the inhibit up and `LDS` takes it down.
+    /// Whether `NMI` is recognized. [`Cpu::reset`] clears it and `LDS` sets it.
     pub(crate) nmi_armed: bool,
 }
 
@@ -116,8 +89,8 @@ impl Default for Cpu {
 impl Cpu {
     /// A CPU just after power-on, before RESET.
     ///
-    /// The real 6809 guarantees nothing about A, B, X, Y, U and DP at startup:
-    /// they are zeroed here so that tests are reproducible.
+    /// A, B, X, Y, U, S, PC and DP are zero and CC is [`Ccr::RESET`]. Nothing
+    /// is read from the bus: call [`Cpu::reset`] to load PC from the vector.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -141,9 +114,7 @@ impl Cpu {
     /// Applies a RESET: DP zeroed, IRQ and FIRQ masked, `NMI` inhibited until
     /// the first `LDS`, PC loaded from the `$FFFE` vector.
     ///
-    /// The sampled `NMI` level survives on purpose. It is a fact about the
-    /// wire, not about the CPU, and forgetting it would invent an edge out of
-    /// a line that never moved.
+    /// The sampled `NMI` level is kept.
     pub fn reset<B: Bus>(&mut self, bus: &mut B) {
         self.dp = 0;
         self.cc.set(Ccr::F | Ccr::I);
@@ -213,10 +184,7 @@ impl Cpu {
 
     /// Consumes an indexed postbyte and its operands, without evaluating them.
     ///
-    /// Separate from evaluation because the disassembler needs it without
-    /// wanting the side effects, and because it settles the ordering question
-    /// cleanly: on return, PC points at the next instruction, which is exactly
-    /// what the `,PCR` modes need.
+    /// On return, PC points at the next instruction.
     pub fn fetch_indexed<B: Bus>(&mut self, bus: &mut B) -> Indexed {
         let postbyte = self.fetch_u8(bus);
         let mut operands = [0u8; 2];
@@ -236,9 +204,8 @@ impl Cpu {
     ///
     /// # Panics
     ///
-    /// Never. An undefined postbyte returns address `$0000` rather than
-    /// panicking: it is up to the caller to test [`Indexed::is_undefined`] and
-    /// log it if it wants to.
+    /// Never. An undefined postbyte returns address `$0000`; the caller can test
+    /// [`Indexed::is_undefined`].
     pub fn eval_indexed<B: Bus>(&mut self, ix: Indexed, bus: &mut B) -> u16 {
         let base = match ix.mode {
             IndexMode::NoOffset(r) => self.index_reg(r),
@@ -272,7 +239,7 @@ impl Cpu {
                 self.set_index_reg(r, v);
                 v
             }
-            // PC already points at the next instruction: that is the reference.
+            // PC already points at the next instruction: the offset is relative to it.
             IndexMode::PcRel8(n) => self.pc.wrapping_add(n as i16 as u16),
             IndexMode::PcRel16(n) => self.pc.wrapping_add(n as u16),
             IndexMode::ExtendedIndirect(addr) => addr,

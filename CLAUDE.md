@@ -373,7 +373,9 @@ tests are the only safety net. Treat them accordingly.
 `README.md` is the entry page: what the project is, a status table, a summary
 of the evidence, and how to run it. It is not a development log. The detail
 lives in `docs/`: `verification.md` holds the evidence for each subsystem,
-`architecture.md` the design decisions, `build.md` the release build, and
+`architecture.md` the workspace-level design decisions, one `<crate>.md` per
+crate for that crate's own design notes and open questions (`m6809.md` is the
+first), `build.md` the release build, and
 `corpus-from-mame.md`, `cassette.md` and `savestate.md` their own subjects.
 
 Every claim says what backs it, and the words are not interchangeable:
@@ -383,6 +385,43 @@ that adds or strengthens evidence updates `docs/verification.md` and the
 README's two tables together. Never let a summary say more than the evidence
 under it — a transcription is not a comparison, and a declared divergence is
 not a bug.
+
+### Comments in code versus design documents
+
+**A comment in the code says what the code does, and nothing else.** That
+covers `//!` and `///` doc comments as much as `//` ones: a doc comment states
+what an item is, what it takes, what it returns, what it leaves untouched, and
+which panics or traps it can produce. It does not say why the project chose it
+over another way.
+
+**The reasoning goes in `docs/`.** Why a design was picked, which alternatives
+were weighed and rejected, where we depart from MAME or the datasheet and on
+what evidence, what an approximation costs, what is left open: that is design
+documentation, one file per crate (`docs/<crate>.md`, or per subject, like
+`cassette.md`), with `architecture.md` as the index. The crate's `lib.rs`
+module documentation names its file. When a decision is made, it is written there
+and nowhere in the source.
+
+What stays in the source, because it describes the code:
+
+- the behaviour itself, stated as a fact: "H is left unchanged", "CLR reads
+  before it writes", "the postbyte's bit 3 is the register width";
+- a one-line reference to the authority that fixes a behaviour (datasheet table,
+  6809Decoder notes), so the reader can check it;
+- the arithmetic or layout a non-obvious expression implements.
+
+What goes out of the source:
+
+- "deliberately", "on purpose", "we chose", "rather than", "was weighed and
+  rejected", "originally this did";
+- the history of a change, and notes addressed to a future maintainer
+  ("revisit if a trace diverges");
+- status that goes stale: lists of what is implemented, "not written yet", "once
+  the disassembler exists";
+- the same reasoning repeated at several call sites. Say it once in `docs/`.
+
+A source comment may point to the design document for the reasoning (by file
+name, not by a link that can dangle), and `cargo doc --no-deps` must stay clean.
 
 ## Conventions
 
@@ -423,45 +462,7 @@ not a bug.
 
 ## Known open questions
 
-- `$8F` (extended mode without indirection) is decoded as `Invalid` but still
-  consumes its two operand bytes. Some emulators treat it as a non-indirect
-  extended mode. Revisit if a trace diverges there.
-- An `NMI` edge arriving while RESET's inhibit is still up is **lost**, not
-  deferred to after the `LDS` that arms it: the arming test sits inside the
-  latch, following MAME. The datasheet says only that `NMI` is not recognized
-  "until the first program load of the hardware stack pointer" and does not say
-  what becomes of an edge seen meanwhile.
-
-- Only the `LDS` instruction arms `NMI`. Whether loading `S` by other means —
-  `TFR X,S`, `PULS S`, `LEAS` — also counts as "the first program load of the
-  hardware stack pointer" is not settled; MAME says no, and we follow it.
-
-- `CWAI`'s wake-up charges nothing beyond the wait cycle of the step that saw
-  the line, because the datasheet's `≥20` for `CWAI` already covers the vector
-  fetch and the table charges those 20 when the instruction runs. Atkinson's
-  reference gives 22 for the same instruction on a 6809, which suggests the
-  split between instruction and wake-up is worth revisiting against a trace.
-
-- Whether cycle accuracy needs to go finer than instruction-level is not
-  settled **for the CPU**. `step()` returning one `Step` per call keeps both
-  options open; do not add anything that closes one off.
-
-  **For the machine it now has an answer**: instruction-level catch-up.
-  `System::step` runs the instruction and then advances every peripheral by
-  what it cost — no event queue, nothing sub-instruction. See
-  `to7-core/src/clock.rs`, which also writes down what that approximates: a
-  peripheral moves in one lump at the boundary, so an instruction reading the
-  beam counter sees where the beam was when it started. Answering it this way
-  for the machine does not answer it for the CPU, and the two must not be
-  merged.
-
-  The other half of that question **is** settled. `step()` used to return a
-  bare cycle count, and whether it should also say *what* the step did was
-  deferred in group E "until the trace comparator exists and says what it
-  needs". The comparator needs it: MAME's traces carry one line per executed
-  instruction and none for an interrupt's vector fetch, so a comparator that
-  cannot tell the two apart slips by one line at the first interrupt and blames
-  the wrong instruction from then on. Hence `StepKind`. Inferring it from
-  outside — watching the first bus access, or matching `PC` against the vector
-  table — was weighed and rejected: both guess at what the CPU knows for
-  certain, and both have blind spots.
+Open questions live in the design document of the crate they concern, under a
+"Known open questions" heading: [`docs/m6809.md`](docs/m6809.md) for the CPU.
+When a question is settled, move the answer into the same document's design
+notes and delete the question. Do not leave one in source comments.

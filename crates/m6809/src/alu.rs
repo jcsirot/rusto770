@@ -1,18 +1,12 @@
 //! The 8-bit arithmetic and logic unit.
 //!
 //! Pure functions: values in, value and flags out. No CPU, no bus, no state.
-//! This is where the correctness of the whole emulator is decided — every
-//! conditional branch in every program that ever ran on a TO7/70 depends on
-//! these flags being right — so it is isolated and tested exhaustively.
 //!
-//! # The half-carry decision
+//! # Half carry
 //!
-//! The MC6809 datasheet declares H *undefined* after `SUB`, `SBC`, `CMP` and
-//! `NEG`. Logic-analyzer capture of real silicon shows it is in fact left
-//! **unchanged**. We follow the silicon: [`Alu8::h`] is `None` for those
+//! H is left unchanged by `SUB`, `SBC`, `CMP` and `NEG`, although the datasheet
+//! calls it undefined (6809Decoder notes). [`Alu8::h`] is `None` for those
 //! operations, meaning "do not touch H".
-//!
-//! Source: the 6809Decoder undocumented-behaviour notes (see CLAUDE.md).
 //!
 //! # The carry convention
 //!
@@ -22,14 +16,13 @@
 //! # The 16-bit pair
 //!
 //! [`add16`] and [`sub16`] serve `ADDD`, `SUBD` and the five 16-bit compares.
-//! They take no carry in, because no carry-in form exists: there is no `ADCD`
-//! and no `SBCD` on this CPU. They define no H either — see [`Alu16`].
+//! They take no carry in (there is no `ADCD` or `SBCD`) and define no H — see
+//! [`Alu16`].
 
 /// The outcome of an 8-bit ALU operation.
 ///
-/// `None` on a flag means the operation leaves it as it was. That is a real
-/// distinction on this CPU, not a convenience: the logic operations leave C
-/// alone, and subtraction leaves H alone.
+/// `None` on a flag means the operation leaves it as it was: the logic
+/// operations leave C alone, and subtraction leaves H alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Alu8 {
     /// The result. Discarded by `CMP` and `BIT`, which only want the flags.
@@ -58,8 +51,7 @@ pub const fn add8(a: u8, m: u8, carry_in: bool) -> Alu8 {
 
     Alu8 {
         value,
-        // Carry out of the low nibble into the high one. This is the flag DAA
-        // needs, and the only reason it exists.
+        // Carry out of the low nibble into the high one.
         h: Some((a & 0x0F) + (m & 0x0F) + carry_in as u8 > 0x0F),
         n: value & 0x80 != 0,
         z: value == 0,
@@ -73,7 +65,7 @@ pub const fn add8(a: u8, m: u8, carry_in: bool) -> Alu8 {
 /// `A − M − borrow` — the core of `SUBA`, `SUBB`, `SBCA`, `SBCB`, `CMPA`
 /// and `CMPB`.
 ///
-/// Leaves H alone: the datasheet says undefined, the silicon says unchanged.
+/// Leaves H alone.
 #[must_use]
 pub const fn sub8(a: u8, m: u8, borrow_in: bool) -> Alu8 {
     let borrow = borrow_in as u16;
@@ -125,21 +117,13 @@ const fn logic8(value: u8) -> Alu8 {
 }
 
 // The read-modify-write block: NEG, COM, LSR, ROR, ASR, ASL, ROL, DEC, INC,
-// TST and CLR. Each is a function of one byte -- plus the incoming carry for
-// the two rotates -- which is what makes the whole group testable over its
-// entire input space.
+// TST and CLR. Each is a function of one byte, plus the incoming carry for
+// the two rotates.
 //
-// What the datasheet says about V: LSR, ROR and ASR leave it **unaffected**.
-// Worth stating, because the 6800 computed it as `N XOR C` for these and
-// secondary sources still repeat that. The M6809 Programming Manual, Appendix
-// A, says "V - Not affected" for all three, and the 6809Decoder notes list no
-// divergence from the datasheet here. ASL and ROL do define it, as bit 7 XOR
-// bit 6 of the operand.
+// V: LSR, ROR and ASR leave it unaffected (M6809 Programming Manual,
+// Appendix A). ASL and ROL define it as bit 7 XOR bit 6 of the operand.
 //
-// And about H: nothing in this block touches it. The datasheet calls it
-// undefined after NEG, ASL and ASR, and unaffected everywhere else; the
-// silicon leaves it alone in every case, which is the same choice `sub8`
-// already makes.
+// H: nothing in this block touches it.
 
 /// `0 − M` — the core of `NEG`, `NEGA` and `NEGB`.
 ///
@@ -161,9 +145,7 @@ pub const fn neg8(m: u8) -> Alu8 {
 
 /// `!M` — the core of `COM`, `COMA` and `COMB`.
 ///
-/// C is **always set**, and nothing computes it. The 6800 defined `COM` as
-/// `$FF − M`, which always borrows; the 6809 kept the flag for compatibility
-/// even though it no longer subtracts.
+/// C is always set.
 #[must_use]
 pub const fn com8(m: u8) -> Alu8 {
     let value = !m;
@@ -227,8 +209,7 @@ pub const fn ror8(m: u8, carry_in: bool) -> Alu8 {
 
 /// `M << 1`, zero in at the bottom — the core of `ASL`, `ASLA` and `ASLB`.
 ///
-/// `LSL` is the same instruction under another name: a left shift does not
-/// care whether its operand is signed.
+/// `LSL` is the same instruction under another name.
 #[must_use]
 pub const fn asl8(m: u8) -> Alu8 {
     let value = m << 1;
@@ -238,8 +219,7 @@ pub const fn asl8(m: u8) -> Alu8 {
         h: None,
         n: value & 0x80 != 0,
         z: value == 0,
-        // Bit 7 XOR bit 6 of the operand: the sign is about to change exactly
-        // when those two differ, which is what doubling can overflow on.
+        // Bit 7 XOR bit 6 of the operand: the sign changes exactly when they differ.
         v: Some((m ^ (m << 1)) & 0x80 != 0),
         c: Some(m & 0x80 != 0),
     }
@@ -262,8 +242,7 @@ pub const fn rol8(m: u8, carry_in: bool) -> Alu8 {
 
 /// `M + 1` — the core of `INC`, `INCA` and `INCB`.
 ///
-/// C is left alone, which is the whole point: `INC` is usable inside a
-/// multi-byte addition without breaking the carry chain.
+/// C is left alone.
 #[must_use]
 pub const fn inc8(m: u8) -> Alu8 {
     let value = m.wrapping_add(1);
@@ -280,7 +259,7 @@ pub const fn inc8(m: u8) -> Alu8 {
 
 /// `M − 1` — the core of `DEC`, `DECA` and `DECB`.
 ///
-/// Leaves C alone, for the same reason [`inc8`] does.
+/// Leaves C alone.
 #[must_use]
 pub const fn dec8(m: u8) -> Alu8 {
     let value = m.wrapping_sub(1);
@@ -297,9 +276,7 @@ pub const fn dec8(m: u8) -> Alu8 {
 
 /// `M` — the core of `TST`, `TSTA` and `TSTB`: flags only, value untouched.
 ///
-/// The caller must not write the value back. In the memory forms that is not
-/// a detail: a write to an I/O register is not a no-op just because the value
-/// matches.
+/// The caller must not write the value back.
 #[must_use]
 pub const fn tst8(m: u8) -> Alu8 {
     Alu8 {
@@ -314,14 +291,8 @@ pub const fn tst8(m: u8) -> Alu8 {
 
 /// `0` — the core of `CLR`, `CLRA` and `CLRB`.
 ///
-/// Takes no operand and yet is not free of one: the memory form still *reads*
-/// the location before overwriting it. That read is the instruction's visible
-/// effect on an I/O register, and it belongs to the caller — see
-/// [`Cpu::rmw_mem`][crate::Cpu].
-///
-/// Clearing C is deliberate. The undocumented `$4E`/`$5E` clear the
-/// accumulator and leave C alone; the documented `CLRA`/`CLRB` at `$4F`/`$5F`
-/// do not, which is what makes the difference between them observable.
+/// Takes no operand; the memory form's read of the location before the write
+/// belongs to the caller. Clears C, N and V and sets Z.
 #[must_use]
 pub const fn clr8() -> Alu8 {
     Alu8 {
@@ -334,42 +305,16 @@ pub const fn clr8() -> Alu8 {
     }
 }
 
-/// The packed-BCD fixup of `DAA`, and the only reason H exists.
+/// The packed-BCD fixup of `DAA`.
 ///
-/// After `ADDA` or `ADCA` of two packed-BCD bytes, the binary sum is wrong
-/// wherever a nibble went past 9 without carrying at 10. `DAA` adds `$06`,
-/// `$60` or `$66` to put it right. It takes both H and C because a nibble may
-/// have carried into the one above without the byte itself carrying.
+/// After `ADDA` or `ADCA` of two packed-BCD bytes, adds `$06`, `$60` or `$66`
+/// to correct the sum. It takes both H and C because a nibble may have carried
+/// into the one above without the byte itself carrying.
 ///
-/// **C is set, never cleared**: an already-set carry survives, and that is
-/// exactly what makes a multi-byte BCD addition work — `ADCA`/`DAA` repeated
-/// along the operands.
+/// C is set, never cleared: an already-set carry survives.
 ///
-/// `DAA` is defined only after `ADDA` or `ADCA`. After a subtraction the
-/// result is meaningless; that is a property of the instruction, not a gap.
-///
-/// # V, and a deliberate divergence from MAME
-///
-/// The datasheet calls V undefined here and says it is cleared. The silicon
-/// computes it as the new C **XOR** bit 7 of the result, per the 6809Decoder
-/// undocumented-behaviour notes, and that is what this returns — the same
-/// choice `sub8` makes about H, and for the same reason.
-///
-/// **MAME disagrees, and we keep ours.** MAME clears V after every `DAA`,
-/// following the datasheet; the corpus harvested from it differs from us on 20
-/// of the 32 `DAA` cases, and those 20 are the only cases in the whole corpus
-/// that are exempted rather than fixed. `CLAUDE.md`'s source hierarchy puts
-/// hoglet67's logic-analyzer captures above MAME, and this is precisely the
-/// case that hierarchy exists for.
-///
-/// Worth recording alongside it: **MAME is not consistent with itself here.**
-/// It follows the measured silicon for `SEX` leaving V alone and for H
-/// surviving `SUB`, `CMP` and `NEG` — the corpus agrees with us on both, over
-/// cases that genuinely exercise them — and the datasheet only for this one.
-///
-/// If a real program ever misbehaves in a way that traces back to `DAA`'s V,
-/// **this is the first thing to reconsider.** The exemption is declared in
-/// `crates/m6809/tests/corpus.rs` and explained in `corpus/DISAGREEMENTS.md`.
+/// V is the new C XOR bit 7 of the result (6809Decoder notes). MAME clears it
+/// instead; see `docs/m6809.md`.
 #[must_use]
 pub const fn daa(a: u8, half_carry: bool, carry_in: bool) -> Alu8 {
     let lsn = a & 0x0F;
@@ -403,15 +348,9 @@ pub const fn daa(a: u8, half_carry: bool, carry_in: bool) -> Alu8 {
 
 /// The outcome of a 16-bit ALU operation.
 ///
-/// Two things differ from [`Alu8`]. There is no `h`: the half carry is a
-/// four-bit notion, it exists so `DAA` can fix up one packed-BCD byte, and
-/// 16-bit arithmetic simply does not define it — the flag is left untouched.
-/// And `c` is a plain `bool` rather than an `Option`: every operation that
-/// goes through here defines the carry, because the 16-bit block has no logic
-/// operations.
-// Four bools in a row is what a flag register is. Clippy's suggestion --
-// a state machine, or two-variant enums -- would describe N, Z, V and C as
-// something they are not.
+/// Two things differ from [`Alu8`]: there is no `h`, so H is left untouched,
+/// and `c` is a plain `bool`, since every operation here defines the carry.
+// Four bools in a row is a flag register.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Alu16 {
@@ -446,8 +385,7 @@ pub const fn add16(a: u16, m: u16) -> Alu16 {
 
 /// `A − M` — the core of `SUBD` and of every 16-bit compare.
 ///
-/// Leaves H alone, as [`sub8`] does, and for a stronger reason: here the flag
-/// has no meaning at all.
+/// Leaves H alone.
 #[must_use]
 pub const fn sub16(a: u16, m: u16) -> Alu16 {
     let value = a.wrapping_sub(m);

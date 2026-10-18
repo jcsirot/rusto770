@@ -1,16 +1,8 @@
 //! A small 6809 assembler, for writing `m6809` tests in assembly.
 //!
-//! This is a **test tool**, not a product. It exists because a program-shaped
-//! CPU test written as hex is two independent claims — the bytes, and the
-//! comment saying what they mean — with nothing confronting them:
-//!
-//! ```text
-//! &[0xD6, 0x01, 0xDB, 0x03, 0x96, 0x00, 0x99, 0x02]   // what does it do?
-//! ```
-//!
-//! So it optimises for readable tests and for error messages that point at a
-//! column, and it deliberately refuses everything a real assembler would
-//! offer: no expressions, no macros, no conditional assembly, no includes.
+//! It assembles one source string into bytes, labels and segments. It has no
+//! expressions, macros, conditional assembly or includes. Design notes are in
+//! `docs/asm6809.md`.
 //!
 //! # Example
 //!
@@ -53,13 +45,11 @@
 //!         rmb   16
 //! ```
 //!
-//! * **A label must end with a colon.** Classic 6809 assemblers use column 1
-//!   instead, but this source lives inside indented Rust string literals where
-//!   column 1 means nothing.
+//! * **A label must end with a colon.**
 //! * `;` starts a comment, to the end of the line.
 //! * Numbers are `$` hex, `%` binary, or bare decimal, with an optional
 //!   leading `-`.
-//! * **There are no expressions.** `label+2` is an error, not a feature.
+//! * **There are no expressions.** `label+2` is an error.
 //! * Mnemonics and register names are case-insensitive; labels are
 //!   case-sensitive.
 //! * The pseudo-ops are `ORG`, `FCB`, `FDB` and `RMB`. There are no others.
@@ -68,9 +58,8 @@
 //!
 //! # Sizing
 //!
-//! The assembler **never guesses a size from a symbol**. It takes the widest
-//! form and you make it smaller explicitly, which keeps assembly a single
-//! deterministic pass over sizes:
+//! The assembler never guesses a size from a symbol. It takes the widest form
+//! and `<` makes it smaller:
 //!
 //! | Written | Result |
 //! |---|---|
@@ -86,10 +75,8 @@
 //! # What it can assemble
 //!
 //! Opcode selection is a reverse lookup of [`m6809::OPCODES`] and its two
-//! prefixed pages, so **the assembler can only emit instructions the emulator
-//! implements**. `leax ,x` is an unknown mnemonic today rather than two bytes
-//! that trap at run time, and the day `LEAX` reaches the dispatcher the
-//! assembler gains it for free.
+//! prefixed pages, so the assembler only emits instructions the emulator
+//! implements, and never the aliases in [`m6809::opcodes::ALIASES`].
 
 mod encode;
 mod error;
@@ -114,9 +101,7 @@ pub fn assemble(source: &str) -> Result<Assembled, Error> {
 
 /// Parses without assembling.
 ///
-/// The [`Statement`] type is the crate's middle form: a disassembler will
-/// eventually produce it from bytes and print it back out, so parsing alone is
-/// worth exposing.
+/// Returns the [`Statement`] of each source line.
 pub fn parse(source: &str) -> Result<Vec<Statement>, Error> {
     parser::parse(source)
 }

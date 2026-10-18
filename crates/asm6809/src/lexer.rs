@@ -22,9 +22,7 @@ pub enum LexError {
 #[derive(Logos, Debug, Clone, PartialEq, Eq)]
 #[logos(error = LexError)]
 #[logos(skip r"[ \t\r]+")]
-// A comment runs to the end of its line, so it is greedy on purpose. `logos`
-// refuses that unless told: the cost it warns of is a match that reads the
-// rest of the input, and `[^\n]` stops at the next newline.
+// A comment runs to the end of its line; `[^\n]` stops at the newline.
 #[logos(skip(r";[^\n]*", allow_greedy = true))]
 pub enum Tok {
     #[token("\n")]
@@ -57,9 +55,7 @@ pub enum Tok {
     #[token(":")]
     Colon,
 
-    // The two-character forms come first in the enum only for readability;
-    // `logos` picks the longest match regardless, which is what makes `,--x`
-    // lex as one pre-decrement rather than two minus signs.
+    // `logos` picks the longest match, so `,--x` lexes as one pre-decrement.
     #[token("++")]
     PlusPlus,
     #[token("+")]
@@ -130,8 +126,7 @@ mod tests {
 
     #[test]
     fn a_minus_before_a_register_is_a_pre_decrement() {
-        // The pitfall the longest-match rule handles for us: `--x` must not
-        // lex as a negative number, and `-5` must not lex as a decrement.
+        // `--x` is not a negative number, and `-5` is not a decrement.
         assert_eq!(
             lex(",--x"),
             [Tok::Comma, Tok::MinusMinus, Tok::Ident("x".to_owned())]

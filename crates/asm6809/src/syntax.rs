@@ -1,9 +1,7 @@
 //! What one source line means, once parsed.
 //!
-//! This is the crate's middle type: `parse` produces it, `encode` consumes it,
-//! and a disassembler will eventually produce it from bytes and print it back
-//! out. Keeping it free of both text and bytes is what will let those four
-//! directions share one description of an instruction.
+//! `parse` produces it and `encode` consumes it. It holds neither text nor
+//! bytes.
 
 use m6809::{IndexReg, Mnemonic, RegisterSet, TransferReg};
 
@@ -104,10 +102,8 @@ pub enum Operand {
     Registers(RegisterSet),
     /// `a,b` after `TFR` or `EXG` — two registers, in the order written.
     ///
-    /// Kept as registers rather than reduced to a postbyte, unlike
-    /// [`Operand::Registers`]: the codes mean the same thing whichever of the
-    /// two instructions is running, so there is nothing to resolve yet, and a
-    /// disassembler wants this shape rather than a byte.
+    /// Kept as registers, unlike [`Operand::Registers`], which is already a
+    /// postbyte.
     RegisterPair {
         source: TransferReg,
         destination: TransferReg,

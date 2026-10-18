@@ -1,10 +1,7 @@
 //! Indexed addressing mode decoding.
 //!
-//! This is the trickiest part of the 6809, and it is isolated here on purpose:
-//! this module is **pure**. It touches neither the CPU nor the bus, it turns a
-//! postbyte (plus zero to two operand bytes) into a mode description. Execution
-//! and the disassembler both consume that description, which guarantees they
-//! cannot diverge.
+//! Pure: it touches neither the CPU nor the bus, and turns a postbyte (plus
+//! zero to two operand bytes) into a mode description.
 //!
 //! Postbyte encoding:
 //!
@@ -13,10 +10,10 @@
 //! 1RRimmmm                RR = register, i = indirection, mmmm = mode
 //! ```
 //!
-//! The pitfalls, all checked by this module's tests:
+//! Points the tests check:
 //!
-//! * `,R+` and `,-R` do not exist in indirect form (the silicon does not forbid
-//!   it, it just does something unspecified — see [`Indexed::is_undefined`]).
+//! * `,R+` and `,-R` do not exist in indirect form; see
+//!   [`Indexed::is_undefined`].
 //! * The PC-relative offset is computed from the PC **after** the offset has
 //!   been read, that is, from the byte following the complete instruction.
 //! * The 5-bit offset is signed over 5 bits: `$1F` is −1, not +31.
@@ -108,8 +105,8 @@ impl Indexed {
     /// Number of operand bytes following the postbyte, not counting the
     /// postbyte itself. Always 0, 1 or 2.
     ///
-    /// Computed from the postbyte alone, which makes it possible to fetch the
-    /// bytes from the bus before calling [`decode`].
+    /// Computed from the postbyte alone, so the bytes can be fetched before
+    /// calling [`decode`].
     #[must_use]
     pub const fn operand_len(postbyte: u8) -> u8 {
         if postbyte & 0x80 == 0 {
@@ -148,11 +145,7 @@ impl Indexed {
 
     /// True if this postbyte asks for something the 6809 does not specify.
     ///
-    /// Two cases: a nonexistent mode, or indirection on `,R+` / `,-R`. The
-    /// silicon then does *something*, but no legitimate software depends on it.
-    /// The emulator should log it rather than ignore it: if it happens while
-    /// running real code, it is almost always a sign that the CPU already went
-    /// astray a few instructions earlier.
+    /// Two cases: a nonexistent mode, or indirection on `,R+` / `,-R`.
     #[must_use]
     pub const fn is_undefined(&self) -> bool {
         matches!(self.mode, IndexMode::Invalid(_))
@@ -164,9 +157,7 @@ impl Indexed {
 /// Decodes a postbyte and its operands.
 ///
 /// `operands` holds the bytes following the postbyte, in program order. Only
-/// the first [`Indexed::operand_len`] are read; the rest are ignored, which
-/// makes it possible to always pass two bytes without thinking about it and
-/// without any risk of a panic.
+/// the first [`Indexed::operand_len`] are read; the rest are ignored.
 #[must_use]
 pub const fn decode(postbyte: u8, operands: [u8; 2]) -> Indexed {
     let reg = IndexReg::from_postbyte(postbyte);
@@ -198,9 +189,8 @@ pub const fn decode(postbyte: u8, operands: [u8; 2]) -> Indexed {
         0xB => IndexMode::AccD(reg),
         0xC => IndexMode::PcRel8(operands[0] as i8),
         0xD => IndexMode::PcRel16(word),
-        // The canonical encoding is $9F, but the register field is not decoded
-        // by the silicon for this mode: we ignore it just like the real CPU
-        // does. There is, however, no non-indirect variant.
+        // The canonical encoding is $9F; the register field is ignored. There
+        // is no non-indirect variant.
         0xF if indirect => IndexMode::ExtendedIndirect(word as u16),
         _ => IndexMode::Invalid(postbyte),
     };

@@ -72,7 +72,7 @@ and calls included, and is replayed on every run; only the six interrupt
 instructions are out. How it was built and what it found is
 [corpus-from-mame.md](corpus-from-mame.md). The unit-test strategy — exhaustive
 sweeps against independent references, access traces, raw stack bytes — is in
-[architecture.md](architecture.md#decisions-in-the-cpu).
+[m6809.md](m6809.md).
 
 ## Boot trace
 
