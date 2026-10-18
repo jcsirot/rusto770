@@ -189,8 +189,8 @@ into the window in turn, then loops for ever: returning to BASIC would print
 `OK` across the picture. It reads and writes the port rather than writing it,
 because the port drives more than the page (the border colour goes with it).
 
-**The loader is assembled from source at build time** with `asm6809`, rather
-than kept as bytes, so the instructions stay readable; the addresses come from
+**The loader is assembled from source when a picture is converted**, with
+`asm6809` called at run time, rather than kept as bytes, so the instructions stay readable; the addresses come from
 the constants, so moving `LOAD` moves the `org`, both sources and the tape's
 header together.
 
