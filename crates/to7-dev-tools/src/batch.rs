@@ -2,13 +2,12 @@
 //!
 //! A batch is a self-contained 6809 program: its own scratch initialisation,
 //! its own interrupt frames, its own trace file. It holds as many cases as fit
-//! in the code region, which is what decides how many batches the sweep takes.
+//! in the code region, which decides how many batches the sweep takes.
 //!
-//! Three things are checked against the assembler after it has run, because a
-//! layout computed and never confronted is a layout that quietly goes wrong:
-//! that each case encodes to the length [`Case::encoded_len`] predicted, that
-//! it begins with the opcode the catalog named, and that every byte the batch
-//! writes lands where it was meant to.
+//! Three things are checked against the assembler after it has run: that each
+//! case encodes to the length [`Case::encoded_len`] predicted, that it begins
+//! with the opcode the catalog named, and that every byte the batch writes
+//! lands where it was meant to.
 
 use std::fmt::Write as _;
 
@@ -29,11 +28,9 @@ pub(crate) const TRAMPOLINE_SIZE: u16 = 5;
 /// `orcc #$D0`.
 const GUARD_SIZE: u16 = 2;
 
-/// The trace action, verified by hand against a running `to770`.
-///
-/// Seventeen arguments is the whole budget and this uses all seventeen. The
-/// `@` forms suppress side effects, which matters: the `!` forms would let
-/// reading memory from a trace action acknowledge a PIA interrupt.
+/// The trace action. `tracelog` takes seventeen arguments and this uses all of
+/// them. The `@` forms suppress side effects; the `!` forms would let reading
+/// memory from a trace action acknowledge a PIA interrupt.
 const TRACE_ACTION: &str = concat!(
     r#"{tracelog "%d A=%02X B=%02X X=%04X Y=%04X U=%04X S=%04X DP=%02X CC=%02X "#,
     r#"S0=%04X S2=%04X S4=%04X S6=%04X S8=%04X SA=%04X SC=%04X SE=%04X | ","#,
@@ -41,12 +38,9 @@ const TRACE_ACTION: &str = concat!(
     "w@7000,w@7002,w@7004,w@7006,w@7008,w@700A,w@700C,w@700E}"
 );
 
-/// What the trace cannot tell the replay test: which bytes each case was, and
-/// which group it belongs to.
-///
-/// MAME's trace carries its own disassembly text but not the instruction
-/// bytes, so this is the one thing the generator knows that the harvester
-/// cannot rediscover.
+/// What the trace does not carry: which bytes each case was, and which group
+/// it belongs to. MAME's trace carries its own disassembly text but not the
+/// instruction bytes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub batch: String,
@@ -80,23 +74,15 @@ pub struct ManifestCase {
     /// with no trampoline of its own: an `RTS`, which returns to its call's.
     ///
     /// For a case that falls through, the harvester checks the second trace
-    /// line landed exactly here. That check is the only evidence an interrupt
-    /// was taken between the two lines: the vector fetch produces no trace line
-    /// at all.
-    ///
-    /// Serialised as the bare address when there is one and left out when there
-    /// is not, so that the manifests of the first sweep are what they always
-    /// were.
+    /// line landed exactly here. Serialised as the bare address when there is
+    /// one and left out when there is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trampoline: Option<u16>,
     /// Every address the case may legitimately land on, when that is more than
     /// the trampoline: a branch's target, a subroutine, a return address.
     /// Empty for a case that only ever falls through, and left out of the
-    /// manifest then.
-    ///
-    /// Landing anywhere else is still a discard, and a discard still fails the
-    /// run: that check is the only interrupt detector there is, and it now also
-    /// catches a branch MAME took somewhere nobody planned.
+    /// manifest then. Landing anywhere else is a discard, and a discard fails
+    /// the run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub landings: Vec<u16>,
 }
@@ -126,13 +112,7 @@ pub struct Batch {
 }
 
 /// Removes what an earlier run left behind for a sweep: `<prefix>-NN.asm`,
-/// `.dbg`, `.manifest.json` and `.trace`.
-///
-/// Generation writes only the batches of the sweep it was asked for, and
-/// `harvest` reads every manifest in the directory. Without this, a run that
-/// produces fewer batches than the last one (a lower `--cases-per-op`, a
-/// tighter packing) leaves the old ones in place, and the harvest silently
-/// mixes their cases into the corpus. Other sweeps' files are left alone.
+/// `.dbg`, `.manifest.json` and `.trace`. Other sweeps' files are left alone.
 ///
 /// # Errors
 ///
@@ -176,11 +156,6 @@ pub fn sweep(seed: u64, cases_per_op: u32, trace_dir: &str) -> Result<Vec<Batch>
         }
     }
 
-    // The opcode table is not a random order, and that matters: the
-    // read-modify-writes sit together at the bottom of page one, so every
-    // `CLR` runs before every `TST`. `CLR` zeroes its operand and nothing
-    // re-randomises the window inside a batch, which leaves a long tail of
-    // cases reading nothing but zeros.
     rng::shuffle(&mut rng, &mut cases);
 
     let mut batches = Vec::new();
@@ -297,11 +272,8 @@ pub(crate) fn check_segments(name: &str, assembled: &asm6809::Assembled) {
     }
 }
 
-/// Confronts the plan with what the assembler produced.
-///
-/// A wrong length would put every later case at the wrong address, and a wrong
-/// opcode would mean the sweep silently tested something other than what it
-/// set out to. Both are cheap to check and expensive to miss.
+/// Confronts the plan with what the assembler produced: each case's length and
+/// opcode.
 pub(crate) fn check(case: &Case, address: u16, bytes: &[u8]) {
     assert_eq!(
         bytes.len() as u16,
@@ -399,22 +371,8 @@ pub(crate) fn write_frame(out: &mut String, i: usize, frame: Frame, landing: &st
 
 /// The debugger script: the bytes, the entry point, the breakpoint, the trace.
 ///
-/// # Every literal carries its base, and that is not decoration
-///
-/// The MAME debugger's right-hand side is an **expression**, not a literal, and
-/// a bare hex byte is ambiguous in two ways that both fail silently:
-///
-/// * `CC` is the condition code register. `b@607C = CC` does not store `$CC`,
-///   it stores whatever `CC` held when the script ran — and the corrupted byte
-///   was the low half of an `LDS #` operand, so the run reloaded `S` from an
-///   address twelve-byte frames never land on, pulled a frame out of alignment
-///   and vanished into video RAM. Of the 256 byte values, `CC` is the only one
-///   that spells a debugger symbol.
-/// * `0B` starts with the `0b` binary prefix and has no binary digits after
-///   it, so it reads as zero.
-///
-/// `0x` in front of both sides settles both, and it settles them for the whole
-/// class rather than for the two members of it we happened to trip over.
+/// Every literal carries its `0x` base: the debugger's right-hand side is an
+/// expression, so a bare `CC` is the register and `0B` reads as zero.
 pub(crate) fn script(assembled: &asm6809::Assembled, scratch: &[u8], trace: &str) -> String {
     let mut s = String::new();
     s.push_str("# Generated by to7-dev-tools. Do not edit.\n");
@@ -438,14 +396,9 @@ pub(crate) fn script(assembled: &asm6809::Assembled, scratch: &[u8], trace: &str
     let _ = writeln!(s, "\ndo pc = 0x{:04X}", CODE.start());
     let _ = writeln!(s, "bp 0x{HALT:04X},1,{{traceflush; quit}}");
 
-    // Every access the batch makes is inside base RAM, bar MAME's dead-cycle
-    // address, so a read anywhere else is an opcode fetch by a PC that is no
-    // longer ours. Without this the run does not stop: it wanders through
-    // unmapped memory reading `$FF`, which disassembles as `STU $FFFF`, and
-    // walks forward for ever.
-    //
-    // The message carries `wpaddr` as well as `curpc`. Which address was
-    // touched is what tells a false positive from a real runaway.
+    // A read outside base RAM, bar MAME's dead-cycle address, is an opcode
+    // fetch by a `PC` that is no longer ours. The message carries `wpaddr` as
+    // well as `curpc`.
     s.push_str("\n# A PC that leaves base RAM stops the run where it left.\n");
     let below = (0x0000, *RAM.start());
     let above = (RAM.end() + 1, MAME_DEAD_CYCLE - RAM.end() - 1);
@@ -463,17 +416,9 @@ pub(crate) fn script(assembled: &asm6809::Assembled, scratch: &[u8], trace: &str
     s
 }
 
-/// The address MAME's MC6809E core reads during its internal cycles.
-///
-/// Every instruction with a dead cycle touches it, so it is the one address
-/// outside base RAM that a healthy run reads constantly. Established by
-/// experiment: a runaway watchpoint over `$A000-$FFFF` fired on the first
-/// four-cycle instruction of a batch, reporting `wpaddr = FFFF` from a `PC`
-/// that was exactly where it should have been.
-///
-/// It costs nothing here — the corpus compares registers, scratch and cycles,
-/// not bus accesses — but the watchpoint has to know about it. `$FFFE` is
-/// still watched, so a real vector fetch is still caught.
+/// The address MAME's MC6809E core reads during its internal cycles. Every
+/// instruction with a dead cycle touches it; the watchpoint excludes it.
+/// `$FFFE` is still watched, so a real vector fetch is caught.
 const MAME_DEAD_CYCLE: u16 = 0xFFFF;
 
 /// One byte written into the machine's memory.
@@ -524,8 +469,7 @@ pub fn coverage(batches: &[Batch]) -> Vec<(Group, usize)> {
 mod tests {
     use super::*;
 
-    /// Four cases per opcode rather than thirty-two: the tests here are about
-    /// the packing and the assembler agreeing, and both show up at any scale.
+    /// Four cases per opcode.
     fn batches() -> Vec<Batch> {
         sweep(0x0D15_EA5E, 4, "/tmp").expect("the generated source must assemble")
     }
@@ -597,8 +541,7 @@ mod tests {
         }
     }
 
-    /// Every batch plants the pointer, or every indirect case in it walks off
-    /// into whatever the scratch happened to hold.
+    /// Every batch plants the pointer.
     #[test]
     fn every_batch_plants_the_indirect_pointer() {
         for batch in batches() {

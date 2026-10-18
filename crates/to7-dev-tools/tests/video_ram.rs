@@ -1,26 +1,13 @@
-//! Video RAM against MAME's, as a regression test.
+//! Video RAM against MAME's, as a regression test: the sixteen kilobytes our
+//! machine computed against the sixteen kilobytes MAME computed, at the same
+//! cycle.
 //!
-//! **Do the sixteen kilobytes our machine computed equal the sixteen
-//! kilobytes MAME computed, at the same cycle?** Every byte in there is the
-//! product of the memory map, the page switching, the MC6846's port, both PIAs
-//! and every instruction that ran, so this is a dense check on all of it — and
-//! it reaches past the cycle the instruction-by-instruction comparison has
-//! ever covered.
+//! It needs the ROMs and MAME's dumps, neither of which is in the repository;
+//! absent either it says what is missing and where to put it, and skips.
 //!
-//! # Why this skips instead of failing
-//!
-//! Same reason as `boot_score.rs`: it needs the ROMs, which are not
-//! redistributable, and MAME's dumps, which are regenerated rather than
-//! committed. Absent either, it says what is missing and where to put it.
-//!
-//! # What it does *not* claim
-//!
-//! Matching here is not the same as the high-water mark
-//! [`boot::VERIFIED_THROUGH_CYCLE`] carries. That mark means every instruction
-//! was compared, one by one, against MAME's trace. This means the *end state*
-//! of video RAM agrees after a stretch nobody walked line by line — much
-//! cheaper, much wider, and weaker. The two are kept apart deliberately:
-//! `boot::VERIFIED_THROUGH_CYCLE` is not raised by anything in this file.
+//! A match is a statement about the end state of video RAM and does not raise
+//! `boot::VERIFIED_THROUGH_CYCLE`, which means every instruction was compared.
+//! The design notes are in `docs/to7-dev-tools.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -39,18 +26,15 @@ fn root() -> PathBuf {
         .expect("the workspace root is two levels up from this crate")
 }
 
-/// The empty slot: the screen milestone 3 measured.
+/// The empty slot.
 #[test]
 fn our_video_ram_matches_the_capture_byte_for_byte() {
-    // Its dumps are in `work` itself, where every capture taken before there
-    // was anything to put in the slot went.
+    // Its dumps are in `work` itself.
     matches_the_capture(&Configuration::empty());
 }
 
-/// BASIC 1.0 in the slot: a different screen, from a capture of its own.
-///
-/// The cartridge image is not redistributable, so this skips without it —
-/// like the ROMs, and for the same reason.
+/// BASIC 1.0 in the slot: a capture of its own. It skips without the cartridge
+/// image.
 #[test]
 fn our_video_ram_matches_the_basic_capture_byte_for_byte() {
     let image = root().join("roms/basic.m7");
@@ -66,17 +50,10 @@ fn our_video_ram_matches_the_basic_capture_byte_for_byte() {
     matches_the_capture(&configuration);
 }
 
-/// BASIC 1.0 in the slot and `1` held from the reset: the screen the keyboard
-/// milestone produced.
-///
-/// **This one is anchored, and that is the point.** The other two captures are
-/// taken at an absolute cycle, which two machines can share because nothing
-/// outside them decides anything. Here a human decided when the key went down
-/// on MAME's side, so the cycle counts cannot line up — MAME reached BASIC's
-/// cold start well over a million cycles after we did. What is compared is the
-/// screen a fixed distance past that shared event, and it agrees byte for
-/// byte, which is a weaker claim than the passive captures make and is stated
-/// as one in `README.md`.
+/// BASIC 1.0 in the slot and `1` held from the reset. The capture is anchored:
+/// what is compared is the screen a fixed distance past BASIC's cold start, an
+/// event both machines reach, and it is stated as a weaker claim in
+/// `README.md`.
 #[test]
 fn our_video_ram_matches_the_capture_with_a_key_held() {
     let image = root().join("roms/basic.m7");
@@ -95,8 +72,7 @@ fn our_video_ram_matches_the_capture_with_a_key_held() {
 /// Every byte of video RAM agrees with MAME's, at the cycle MAME recorded.
 fn matches_the_capture(configuration: &Configuration) {
     let romset_path = root().join("roms/to770.zip");
-    // A configuration's dumps live apart from another's, and the sidecar
-    // beside them is what refuses a mixed pair.
+    // A configuration's dumps live apart from another's.
     let dumps = video::dumps_dir(&root().join("work"), configuration);
 
     let mut missing: Vec<String> = Vec::new();
@@ -158,11 +134,10 @@ fn matches_the_capture(configuration: &Configuration) {
                 configuration.held(),
                 capture.cycle,
             );
-            // Landing on the cycle rather than past it is itself a check: an
-            // instruction is indivisible, so a machine that agreed all the way
-            // has an instruction boundary exactly where MAME's debugger
-            // stopped. An anchored run makes no such claim — its two sides are
-            // at different absolute cycles on purpose.
+            // Landing on the cycle is itself a check: an instruction is
+            // indivisible, so a machine that agreed all the way has an
+            // instruction boundary exactly where MAME's debugger stopped. An
+            // anchored run makes no such claim.
             assert_eq!(
                 ran.cycles, capture.cycle,
                 "we ran to cycle {} and MAME stopped at {}: no instruction boundary \
@@ -188,11 +163,8 @@ fn matches_the_capture(configuration: &Configuration) {
         comparison.report()
     );
 
-    // The MC6846's port drives both the video page and the border, so a
-    // disagreement here would explain a wrong screen that video RAM alone
-    // cannot account for. Not for an anchored capture: its timer counts from
-    // the reset and the two runs are at different absolute cycles by
-    // construction, so this register file is not comparable there.
+    // The MC6846's port drives both the video page and the border. Not for an
+    // anchored capture: the two runs are at different absolute cycles.
     if anchor.is_some() {
         return;
     }
@@ -204,12 +176,8 @@ fn matches_the_capture(configuration: &Configuration) {
     }
 }
 
-/// The picture is built from the same bytes the comparison just checked, and
-/// it is a picture: 320 × 200 of palette indices, encodable as a PNG.
-///
-/// The encoding itself is `to7-core`'s business and is tested there. What this
-/// pins is that the two halves meet — a machine that compared its video RAM
-/// and then rendered from somewhere else would pass every other test here.
+/// The picture is built from the same bytes the comparison just checked:
+/// 320 × 200 of palette indices, encodable as a PNG.
 #[test]
 fn the_frame_comes_out_of_the_machine_that_was_compared() {
     let romset_path = root().join("roms/to770.zip");
@@ -219,8 +187,7 @@ fn the_frame_comes_out_of_the_machine_that_was_compared() {
     }
 
     let roms = romset::load(&romset_path).expect("the romset is present");
-    // Far enough in that the monitor has drawn its startup screen: video RAM
-    // settles well before this, and the boot capture reaches it.
+    // Far enough in that the monitor has drawn its startup screen.
     let ran = video::run_to_cycle(&roms, None, &[], boot::BOOT_CAPTURE_END_CYCLE);
     let frame = ran.machine.frame();
 

@@ -2,9 +2,8 @@
 //! one does to memory.
 //!
 //! The list is derived from [`m6809::OPCODES`] and its two prefixed pages, so
-//! it covers exactly the opcodes the dispatcher implements and cannot drift
-//! from them. That decides *what* is tested; every expectation still comes
-//! from MAME's trace.
+//! it covers exactly the opcodes the dispatcher implements. Every expectation
+//! comes from MAME's trace.
 
 use m6809::opcodes::ALIASES;
 use m6809::{AddrMode, Mnemonic, OPCODES, OPCODES_PAGE2, OPCODES_PAGE3, OpInfo, Page};
@@ -37,12 +36,9 @@ impl Op {
     }
 }
 
-/// The corpus is split along the same lines as the hand-written suite: each
-/// group has a counterpart in `crates/m6809/tests/` covering the same
-/// instructions — `loads` and `load_store.rs`, `rmw` and
-/// `read_modify_write.rs`, and the four that share a name outright. So a
-/// failure points at a group someone already has a mental model of, and at the
-/// tests to read beside it.
+/// The corpus groups follow the hand-written suite: each group has a
+/// counterpart in `crates/m6809/tests/` — `loads` and `load_store.rs`, `rmw`
+/// and `read_modify_write.rs`, and the four that share a name outright.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     Loads,
@@ -109,8 +105,7 @@ pub enum Access {
     Read,
     Write,
     /// `CLR` on memory reads the location before overwriting it, and so do the
-    /// ten other read-modify-writes. On a TO7/70 that read is what
-    /// acknowledges a PIA interrupt, which is why it is not a detail.
+    /// ten other read-modify-writes.
     ReadWrite,
 }
 
@@ -123,18 +118,12 @@ pub struct Shape {
 
 /// What each mnemonic does to a memory operand.
 ///
-/// Written out one arm at a time rather than derived from spelling: `TST`
-/// reads and never writes while `INC` does both, and `LEAX` names an address
-/// without touching it at all. Those are three different answers that no
-/// pattern in the name distinguishes.
+/// `TST` reads and never writes, `INC` does both, and `LEAX` names an address
+/// without touching it.
 ///
 /// [`Access::None`] here means "no memory operand in direct, indexed or
 /// extended mode"; an indirect indexed postbyte still reads its pointer, and
 /// the indexed generator accounts for that separately.
-// One line per group of instructions that share an answer, rather than one
-// arm per distinct answer. The dispatcher in `m6809` is written the same way
-// and for the same reason: being able to grep for a mnemonic and land on the
-// line that decides its behaviour is worth more than the repetition costs.
 #[allow(clippy::match_same_arms)]
 #[must_use]
 pub fn shape(mnemonic: Mnemonic) -> Shape {
@@ -204,11 +193,7 @@ enum Class {
     Linear,
     /// A branch, jump, call or return: the control sweep.
     Control,
-    /// `RTI`, the three `SWI`s, `CWAI` and `SYNC`. Out of scope, deliberately:
-    /// the corpus tests nothing about interrupts, the harness guarantees none is
-    /// ever raised, and `SWI` would vector into the monitor ROM while `CWAI` and
-    /// `SYNC` wait for a line nothing will assert. `stack.rs` and
-    /// `interrupts.rs` cover them.
+    /// `RTI`, the three `SWI`s, `CWAI` and `SYNC`: not in either sweep.
     Interrupt,
 }
 
@@ -294,19 +279,11 @@ fn opcodes(wanted: Class) -> Vec<Op> {
                 mode,
                 cycles,
             } = *info;
-            // `Prefix` is not an instruction and `Illegal` is undocumented:
-            // undocumented opcodes trap in `m6809` by policy, so there is
-            // nothing to compare them against.
+            // `Prefix` is not an instruction and an undocumented opcode traps.
             if !info.is_implemented() || mnemonic == Mnemonic::Prefix {
                 continue;
             }
-            // An alias is out of scope, and not because it could not be
-            // harvested. A case is written as assembly, and `asm6809` emits
-            // the documented encoding for `NEG` — so a case for $01 would
-            // assemble to $00 and test $00 twice. Nor would a trace add
-            // anything: an alias is right exactly when it does what its twin
-            // does, the twin is in the sweep, and `m6809`'s `tests/aliases.rs`
-            // compares the two exhaustively rather than on sampled cases.
+            // An alias has no spelling, so no case can name it.
             if page == Page::One && ALIASES.iter().any(|&(a, _)| a == opcode as u8) {
                 continue;
             }
@@ -338,8 +315,6 @@ mod tests {
         assert_eq!(ops.len(), 221);
     }
 
-    /// Not one branch, call, return or wait: the trampoline that follows every
-    /// case only works when the instruction falls through to it.
     #[test]
     fn nothing_that_changes_pc_is_in_scope() {
         for op in linear_opcodes() {
@@ -378,8 +353,8 @@ mod tests {
         assert!(ops.iter().all(|op| op.group == Group::Control));
     }
 
-    /// 262 of the 268 implemented opcodes, and the six that are left out are
-    /// exactly the interrupt machinery -- none of them in either sweep.
+    /// 262 of the 268 implemented opcodes; the six left out are the interrupt
+    /// machinery.
     #[test]
     fn the_corpus_covers_262_opcodes_and_none_of_the_six_interrupt_instructions() {
         let ops = swept_opcodes();
@@ -415,8 +390,6 @@ mod tests {
         }
     }
 
-    /// `TST` reads and never writes, `INC` does both, and `LEAX` names an
-    /// address without touching it. Three answers no naming pattern gives.
     #[test]
     fn the_shapes_that_are_easy_to_get_wrong() {
         assert_eq!(shape(Mnemonic::Tst).access, Access::Read);
@@ -428,10 +401,7 @@ mod tests {
         assert_eq!(shape(Mnemonic::Lda).width, Width::Byte);
     }
 
-    /// A memory-addressing opcode with no shape would be generated with no
-    /// touched addresses, and a case that writes somewhere the corpus does not
-    /// record fails silently. So: every direct, indexed or extended opcode
-    /// must name an access.
+    /// Every direct, indexed or extended opcode names an access.
     #[test]
     fn every_memory_addressing_opcode_says_what_it_does_to_memory() {
         for op in linear_opcodes() {
@@ -441,8 +411,7 @@ mod tests {
             ) {
                 continue;
             }
-            // The four `LEA`s are the exception the type cannot express: they
-            // are indexed and they touch nothing.
+            // The four `LEA`s are indexed and touch nothing.
             if matches!(op.name, "LEAX" | "LEAY" | "LEAS" | "LEAU") {
                 continue;
             }

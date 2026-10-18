@@ -1,42 +1,15 @@
 //! Which machine a capture was taken from, and how a comparison refuses the
 //! wrong one.
 //!
-//! # Why a score needs a configuration
+//! A capture carries which machine produced it: MAME's trace has nowhere to put
+//! that, so the script generator writes it beside the capture as a **sidecar**,
+//! and the comparator refuses a pair whose two halves disagree. The sidecar
+//! records the cartridge's file name, length and bank count, and a 64-bit
+//! [`Fnv1a`] digest of the image, which is what decides. It also records the
+//! keys held from reset, which belong to the configuration as well.
 //!
-//! **A cartridge boot is a different program.** The monitor hands over to
-//! whatever is in the slot, so the instruction stream diverges from the
-//! cartridge-less boot almost immediately. Comparing a run with BASIC in the
-//! slot against a trace captured with an empty one produces a divergence that
-//! means nothing, and a score that means less — and overwriting a high-water
-//! mark with a number from a different configuration would quietly destroy the
-//! record.
-//!
-//! So a capture carries which machine produced it. MAME's trace has nowhere to
-//! put that, so the script generator writes it beside the capture as a
-//! **sidecar**, and the comparator refuses a pair whose two halves disagree.
-//!
-//! # What identifies a cartridge
-//!
-//! Its bytes. The sidecar records the file name and the image's length and
-//! bank count, all three useful in a message, and a 64-bit FNV-1a digest of
-//! the image, which is what actually decides. Two different cartridges of the
-//! same size are the case a name and a length would wave through.
-//!
-//! # A held key is part of the configuration too
-//!
-//! The same argument, one milestone on. A machine booted with `1` held is a
-//! different program from the same machine booted with nothing pressed — the
-//! monitor hands over to BASIC in one and goes on scanning in the other — so
-//! the key belongs in the name, in the sidecar, and in the refusal. What it is
-//! **not** allowed to do is quietly raise a boot score: see the milestone note
-//! in `README.md`. Nothing here scores anything; it only keeps two captures
-//! from being mistaken for each other.
-//!
-//! The digest is [`Fnv1a`], the function that already fingerprints the ROMs
-//! in a save state and checksums a save file, rather than a second copy of it
-//! here; its published-vector test lives beside it in `to7-core`. It is not a
-//! security property — nothing here defends against a forged image, only
-//! against a forgotten one.
+//! Nothing here scores anything. The design notes are in
+//! `docs/to7-dev-tools.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -57,7 +30,7 @@ pub struct Configuration {
 }
 
 impl Configuration {
-    /// The empty slot: the machine every earlier milestone measured.
+    /// The empty slot.
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -121,9 +94,7 @@ impl Configuration {
                     .map_or_else(|| image.file.clone(), |stem| stem.to_string_lossy().into())
             },
         );
-        // A run with nothing held keeps exactly the name it had before keys
-        // existed, so every capture taken by an earlier milestone stays where
-        // it is and keeps its sidecar.
+        // A run with nothing held keeps the name it had without keys.
         if self.held.is_empty() {
             return slot;
         }
@@ -132,9 +103,8 @@ impl Configuration {
     }
 
     /// `stem` for the empty slot, `stem-<name>` otherwise.
-    ///
-    /// Every artefact a configuration produces is named through this, so two
-    /// configurations cannot write over each other's captures.
+    /// `stem` for the empty slot, `stem-<name>` otherwise. Every artefact a
+    /// configuration produces is named through this.
     #[must_use]
     pub fn artefact(&self, stem: &str) -> String {
         if self.cartridge.is_some() || !self.held.is_empty() {
@@ -182,18 +152,14 @@ pub struct Fingerprint {
     pub configuration: String,
     pub cartridge: Option<CartridgeId>,
     /// The keys held from reset, by name and in the order they were given.
-    ///
-    /// Defaulted, because every sidecar written before there was a keyboard
-    /// has none and every one of those runs held nothing — the same reasoning
-    /// as [`Fingerprint::check`]'s missing sidecar.
+    /// Defaulted: a sidecar without the field held nothing.
     #[serde(default)]
     pub held: Vec<String>,
 }
 
 impl Fingerprint {
     /// Where the sidecar for a capture file lives: the same path with
-    /// `.config.json` on the end, so it sorts next to what it describes and
-    /// cannot be mistaken for a capture itself.
+    /// `.config.json` on the end.
     #[must_use]
     pub fn sidecar_of(capture: &Path) -> PathBuf {
         let mut name = capture.as_os_str().to_os_string();
@@ -238,12 +204,8 @@ impl Fingerprint {
     ///
     /// # A missing sidecar is an empty slot
     ///
-    /// Captures taken before this existed have none, and every one of them was
-    /// taken with an empty slot — there was no way to put anything in it. So
-    /// an absent sidecar reads as [`EMPTY_SLOT`], which keeps those captures
-    /// usable and still refuses the comparison that matters: running *with* a
-    /// cartridge against one of them fails, because a capture from the empty
-    /// machine cannot describe a cartridge boot.
+    /// An absent sidecar reads as [`EMPTY_SLOT`], with nothing held. Running
+    /// *with* a cartridge against such a capture fails.
     ///
     /// # Errors
     ///
@@ -298,11 +260,8 @@ impl Fingerprint {
 }
 
 /// What a runner script puts on MAME's command line for the slot.
-///
 /// `-cart <path>`, quoted, or nothing at all. The path is MAME's to resolve
-/// against its own working directory, so an absolute one is what makes a
-/// capture reproducible — the same rule every other path in these scripts
-/// follows.
+/// against its own working directory.
 #[must_use]
 pub fn mame_cart_argument(image: Option<&str>) -> String {
     image.map_or_else(String::new, |path| format!(" -cart \"{path}\""))

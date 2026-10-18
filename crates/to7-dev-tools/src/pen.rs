@@ -1,29 +1,15 @@
 //! Pointing the light pen at the monitor's menu, and seeing what it does.
 //!
-//! # Why this is a tool and not a test
+//! The pen's arithmetic is `to7-core`'s. This runs the machine to the menu, aims
+//! the pen at a chosen pixel, keeps running, and reports what changed, with the
+//! screen as a PNG. Nothing is compared against MAME: it is an observation of
+//! our own machine.
 //!
-//! The pen's arithmetic is `to7-core`'s and is tested there. What cannot be
-//! asserted in a unit test is what the **monitor's ROM** does when a pen is
-//! pointed at it: nobody here wrote that code, nothing documents it, and the
-//! only way to find out is to run it and look. So this runs the machine to the
-//! menu, aims the pen at a chosen pixel, keeps running, and reports what
-//! changed — with the screen as a PNG.
+//! The report begins with every write to `$E7E4` and every read of the four gate
+//! array registers, since `to770_video_device::gatearray_w` only sets
+//! `m_lightpen` when the program writes bit 0 of `$E7E4`.
 //!
-//! # No MAME, and the report says so
-//!
-//! Nothing here is compared against anything. It is an observation of our own
-//! machine, and the one thing it can honestly say is whether the monitor's
-//! routine reacted. Reading it as agreement with a real TO7/70 would be
-//! reading it as something nobody checked.
-//!
-//! # What is worth watching
-//!
-//! The first question is not "did the screen change" but **"did the monitor
-//! ever arm the pen"**: `to770_video_device::gatearray_w` only sets
-//! `m_lightpen` when the program writes bit 0 of `$E7E4`, and until something
-//! does, the pen cannot pulse and the counter answers from the beam. So the
-//! run records every write to `$E7E4` and every read of the four gate array
-//! registers, and reports them before anything else.
+//! The design notes are in `docs/to7-dev-tools.md`.
 
 use std::fmt::Write as _;
 
@@ -37,8 +23,7 @@ use crate::boot::MAME_RESET_CHARGE;
 /// Where the monitor keeps the pen's horizontal calibration.
 ///
 /// MAME's `TO7_LIGHTPEN_DECAL` is commented "horizontal lightpen shift, stored
-/// in $60D2". It is base RAM, so both the monitor's default and whatever its
-/// calibration routine works out can be read straight out of it.
+/// in $60D2".
 pub const DECAL_BYTE: u16 = 0x60D2;
 
 /// The gate array's four registers.
@@ -99,9 +84,8 @@ pub struct Pointed {
     /// Instructions executed after the pen was aimed.
     pub instructions: usize,
     /// Interrupts taken after the pen was aimed. The pen's arrive as `FIRQ`,
-    /// and so does the 50 Hz signal — this does not tell them apart, and the
-    /// arming record below is what says whether any of them could be the
-    /// pen's.
+    /// and so does the 50 Hz signal; the arming record below says whether any
+    /// could be the pen's.
     pub interrupts: usize,
     /// Every write to `$E7E4` of the whole run: the cycle, and the value.
     pub arms: Vec<(u64, u8)>,
@@ -111,15 +95,9 @@ pub struct Pointed {
     pub reads: usize,
     /// Bytes of video RAM that changed after the pen was aimed.
     pub changed: usize,
-    /// What `$60D2` holds at the end.
-    ///
-    /// `thomson.cpp` describes `TO7_LIGHTPEN_DECAL` — 17 — as the
-    /// "horizontal lightpen shift, **stored in $60D2**", so this is the same
-    /// constant seen from the ROM's side. The monitor puts its default there
-    /// during the boot and its calibration routine overwrites it with whatever
-    /// the pen it just measured says. Reading it back is therefore the only
-    /// check in this project that goes through the real routine: aim at the
-    /// target the routine draws, and see what number it comes to.
+    /// What `$60D2` holds at the end: the horizontal calibration, which the
+    /// monitor sets to a default during the boot and its calibration routine
+    /// overwrites with what the pen measured (`TO7_LIGHTPEN_DECAL` is 17).
     pub decal: u8,
     pub trap: Option<Trap>,
 }
@@ -136,15 +114,8 @@ pub struct Move {
 
 /// Runs to `boot`, then plays `moves` out one after another.
 ///
-/// A sequence rather than a single aim, because one aim cannot show what this
-/// is for: selecting the menu's second entry takes the pen on the entry's box,
-/// and seeing what the program behind it does with the pen takes the pen
-/// somewhere else afterwards. Nothing is timed against the machine — each move
-/// simply lasts its own cycles.
-///
-/// Everything after the boot is counted together: what matters is what
-/// happened once the pen was pointing, and the boot's own writes to video RAM
-/// would drown it.
+/// Each move lasts its own cycles. Everything after the boot is counted
+/// together.
 #[must_use]
 pub fn point(roms: &Roms, cartridge: Option<Cartridge>, boot: u64, moves: &[Move]) -> Pointed {
     let mut system = System::new(Watching {

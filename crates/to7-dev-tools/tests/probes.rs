@@ -1,26 +1,12 @@
 //! The probe programs, run on `to7-core` alone.
 //!
-//! **Is the instrument working before anything is blamed on the machine?** A
-//! probe that recorded nothing, or that recorded twelve copies of one sample,
-//! would produce a comparison against MAME that fails for a reason having
-//! nothing to do with the hardware. So the shape of what comes back is checked
-//! here, without MAME and — for the polling probe — without any ROM at all.
-//!
-//! # What needs a ROM and what does not
-//!
-//! `init-edges` asks the video device directly and never leaves its own
-//! program, so a monitor of zeroes will do: `PC` is set past it either way.
-//! `firq-edges` takes an interrupt, and the vector table is in the monitor, so
-//! it needs a monitor that carries the indirection. The test builds a
-//! synthetic one holding exactly `JMP [$6023]` at `$FB6B` — and a second test,
-//! gated on the romset being present, checks that the **real** monitor carries
-//! it too. Without that second half the first would be testing a fiction.
-//!
-//! # The comparison against MAME
-//!
-//! An integration test like `boot_score.rs`: it needs the ROMs and a capture,
-//! neither of which is in this repository, so it skips with a message saying
-//! what is missing and how to produce it.
+//! The shape of what each probe records is checked here, without MAME and — for
+//! the polling probe — without any ROM at all. `init-edges` asks the video
+//! device directly, so a monitor of zeroes will do; `firq-edges` takes an
+//! interrupt through a synthetic monitor holding `JMP [$6023]` at `$FB6B`, and a
+//! second test, gated on the romset, checks that the real monitor carries it
+//! too. The comparison against MAME is an integration test like
+//! `boot_score.rs` and skips when the ROMs or the capture are missing.
 
 use std::path::{Path, PathBuf};
 
@@ -121,10 +107,9 @@ fn the_polling_probe_records_twelve_alternating_transitions() {
     }
 }
 
-/// The whole point of running for several frames: an error of a whole frame
-/// cannot hide in a single period. Two samples of the same edge are one frame
-/// apart, and two of opposite edges are the distance between the two edges —
-/// both to within the eight-cycle poll loop.
+/// Two samples of the same edge are one frame apart, and two of opposite
+/// edges are the distance between the two edges, to within the eight-cycle poll
+/// loop.
 #[test]
 fn the_polled_edges_repeat_a_frame_apart() {
     let ran = run(&INIT_EDGES, &blank());
@@ -206,20 +191,16 @@ fn the_interrupt_edges_repeat_a_frame_apart() {
     }
 }
 
-/// The two probes see the same two instants from opposite sides — one polls
-/// the register bit, the other is woken by the wire — and that is what pins
-/// the inversion `to7_core::frame`'s module docs argue about. If the wire and
-/// the register ever stopped being complements, these two lists would drift
-/// apart.
+/// The two probes see the same two instants from opposite sides — one polls the
+/// register bit, the other is woken by the wire — which pins the inversion
+/// `to7_core::frame`'s module docs describe.
 #[test]
 fn the_wire_and_the_register_change_at_the_same_two_instants() {
     let polled = run(&INIT_EDGES, &blank());
     let woken = run(&FIRQ_EDGES, &with_indirection());
 
-    // Both lists are frame cycles, so a probe's latency is the only
-    // difference: the poll loop reacts within eight cycles, the interrupt
-    // sequence takes a fixed thirty-odd. Comparing them modulo the frame is
-    // what makes the two instants comparable at all.
+    // Both lists are frame cycles; the poll loop reacts within eight cycles
+    // and the interrupt sequence takes a fixed thirty-odd.
     let mut theirs: Vec<u32> = sampled_at(&woken);
     theirs.sort_unstable();
     for at in sampled_at(&polled) {
@@ -269,17 +250,12 @@ fn the_keyboard_probe_records_the_key_it_is_given() {
     }
 }
 
-/// And with no key held it records nothing at all. This is the property
-/// the whole comparison rests on: the idle scans stay out of the buffer,
-/// so both machines' buffers begin at the same place however long they
-/// waited.
+/// With no key held it records nothing at all.
 #[test]
 fn the_keyboard_probe_records_nothing_while_the_matrix_is_idle() {
     let idle = Probe {
         hold: None,
-        // Far more than a scan and far less than the program's own
-        // timeout: what is being asked is what the buffer holds while the
-        // wait is still going on.
+        // Far more than a scan and far less than the program's own timeout.
         max_cycles: 1_000_000,
         ..KEYBOARD_1
     };
@@ -292,9 +268,8 @@ fn the_keyboard_probe_records_nothing_while_the_matrix_is_idle() {
     );
 }
 
-/// A key that arrives late is recorded from the scan that catches it, and
-/// the buffer is the same as if it had been down all along — which is what
-/// makes MAME's human and our field comparable.
+/// A key that arrives late is recorded from the scan that catches it, and the
+/// buffer is the same as if it had been down all along.
 #[test]
 fn a_key_pressed_late_gives_the_same_buffer_as_one_held_from_the_start() {
     let held = run(&KEYBOARD_1, &blank());
@@ -309,9 +284,7 @@ fn a_key_pressed_late_gives_the_same_buffer_as_one_held_from_the_start() {
 
 // ============================================== the ROM's half of the story
 
-/// The real monitor carries the indirection the synthetic one above pretends
-/// to. Without this the interrupt probe would be testing a machine of its own
-/// invention.
+/// The real monitor carries the indirection the synthetic one above has.
 #[test]
 fn the_real_monitor_jumps_through_the_ram_vector() {
     let path = root().join("roms/to770.zip");
@@ -354,15 +327,9 @@ fn packed(levels: &[bool]) -> Vec<u8> {
         .collect()
 }
 
-/// The instrument, before anything is asked of MAME: the probe starts the
-/// motor, waits out the synchronisation run and comes back with the framing
-/// of the tape's first bytes.
-///
-/// What it must show is the shape of a byte on tape — a start bit low, then
-/// ten high, then the next start bit — sampled eight times a bit. So the
-/// long runs have to be multiples of eight, give or take the sample that
-/// lands on an edge. A probe that recorded a flat line, or noise, fails here
-/// rather than in a comparison.
+/// The probe starts the motor, waits out the synchronisation run and comes back
+/// with the framing of the tape's first bytes: a start bit low, then ten high,
+/// then the next start bit, sampled eight times a bit.
 #[test]
 fn the_cassette_probe_records_the_framing_of_the_tape() {
     let ran = run(&CASSETTE_BITS, &blank());
@@ -375,20 +342,11 @@ fn the_cassette_probe_records_the_framing_of_the_tape() {
     );
     // The wide runs are whole bits: a start bit is one bit low, and the eight
     // data bits and two stop bits of an $FF filler byte are eleven high in a
-    // row.
-    //
-    // Three samples of slack, not one, and the reason is worth knowing. The
-    // demodulation window looks *forward* over slightly more than a bit, so
-    // it goes high before the high bit it is reading begins and comes down
-    // before the low one does — the two edges do not move by the same amount,
-    // and the effect is that high runs come back a couple of samples long and
-    // low runs a couple short. MAME's trace shows the same lopsided widths,
-    // which is the point: what has to be a whole number of bits is the tape,
-    // not the demodulator's opinion of it.
-    // The samples around the edge the program was waiting for are the
-    // demodulator's own wobble at its threshold — the one place a sample is
-    // taken right where the decision is being made. The measurement starts at
-    // the first whole bit after it.
+    // row. Three samples of slack: the demodulation window looks forward over
+    // slightly more than a bit, so high runs come back a couple of samples long
+    // and low runs a couple short. The samples around the edge the program was
+    // waiting for are excluded; the measurement starts at the first whole bit
+    // after it.
     let first_whole = runs.iter().position(|(_, n)| *n >= 8).unwrap_or(runs.len());
     for (level, width) in runs.iter().skip(first_whole).filter(|(_, n)| *n > 4) {
         // In cycles, so that nothing here is a float: a sample is 138 cycles
@@ -405,12 +363,8 @@ fn the_cassette_probe_records_the_framing_of_the_tape() {
 }
 
 /// The verdict a cassette comparison reaches, on two traces made up for the
-/// purpose.
-///
-/// The tolerance is the point: an edge one sample out is two demodulators
-/// disagreeing about where it fell, and a level wrong in the middle of a run
-/// is a disagreement about the tape. The first must pass and the second must
-/// fail, or the comparison says nothing.
+/// purpose: an edge one sample out passes and a level wrong in the middle of a
+/// run fails.
 #[test]
 fn a_cassette_comparison_forgives_a_shifted_edge_and_not_a_wrong_level() {
     let mut ours = vec![false; 64];
@@ -423,10 +377,7 @@ fn a_cassette_comparison_forgives_a_shifted_edge_and_not_a_wrong_level() {
     assert!(c.agrees(), "an edge a sample out is not a disagreement");
     assert_eq!(c.edge_local, 2, "one sample at each of the two edges");
 
-    // And ours with one sample flipped in the middle of MAME's run. The flip
-    // makes two edges of its own, which is exactly why the guard is drawn
-    // around MAME's transitions and not around both: a guard that counted
-    // ours would excuse the very thing it is looking for.
+    // And ours with one sample flipped in the middle of MAME's run.
     let mut flipped = ours.clone();
     flipped[32] = false;
     let c = probe::compare(&CASSETTE_BITS, &packed(&flipped), &packed(&ours));
@@ -439,13 +390,8 @@ fn a_cassette_comparison_forgives_a_shifted_edge_and_not_a_wrong_level() {
 }
 
 /// Every byte our machine recorded equals every byte MAME's did, bar the
-/// differences that have been looked at and declared.
-///
-/// Both sides ran the same instructions, so this is exact: any difference at
-/// all is a real difference in the machine. `probe::KNOWN_DIVERGENCES` is
-/// where the ones that have been decided about live, and an entry there is
-/// not a pass — it names one byte of every sample and exactly what ours must
-/// be, so a divergence that spread, moved or went away fails here.
+/// differences declared in `probe::KNOWN_DIVERGENCES`, each of which names one
+/// byte of every sample and exactly what ours must be.
 #[test]
 fn the_probes_agree_with_mame_byte_for_byte() {
     let romset = root().join("roms/to770.zip");

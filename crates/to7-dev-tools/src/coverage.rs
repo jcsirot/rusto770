@@ -1,23 +1,9 @@
-//! Measuring how *rich* the corpus is, not whether it is correct.
-//!
-//! Every other assertion in this pipeline is about correctness — addresses
-//! inside the window, the assembler agreeing with the layout, the corpus
-//! round-tripping. None of them is about richness, and richness is where the
-//! `CLR` incident lived.
-//!
-//! The read-modify-writes sit together at the bottom of page one, so an
-//! unshuffled sweep ran every `CLR` before every `TST`. `CLR` zeroes its
-//! operand and nothing re-randomises the window inside a batch, so the tail of
-//! each batch read almost nothing but zeros. **Every one of those cases was
-//! correct. Every one would have passed.** They tested very little, and it
-//! took a human reading the last line of a trace to notice.
-//!
-//! The shuffle that fixed it was applied by reasoning and never verified by
-//! measurement. This module is the measurement, so that the next accident of
-//! that shape is caught by the harvest rather than by someone's eye.
+//! Measuring how rich the corpus is, as opposed to whether it is correct: the
+//! share of operand bytes that are zero, how many distinct byte values appear,
+//! and how far a batch drifts towards zeros between its start and its end.
 //!
 //! The counts here are byte counts in the low millions, so `usize as f64` is
-//! exact — nothing approaches the 2^53 where it would stop being.
+//! exact. The design notes are in `docs/to7-dev-tools.md`.
 #![allow(clippy::cast_precision_loss)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,30 +38,20 @@ impl Coverage {
         self.zeros as f64 / self.bytes as f64
     }
 
-    /// How much further towards zeros a batch has drifted by the time it ends.
-    ///
-    /// A batch starts from a freshly randomised window and is never refreshed,
-    /// so this is the figure that sees decay. It is stated as a difference of
-    /// shares rather than a ratio: near zero the ratio is unstable, and what
-    /// matters is how many more bytes went dead, not by what factor.
+    /// How much further towards zeros a batch has drifted by the time it ends,
+    /// as a difference of shares.
     #[must_use]
     pub fn zero_drift(&self) -> f64 {
         self.closing_zeros - self.opening_zeros
     }
 }
 
-/// A uniform draw would put one byte in 256 at zero.
-///
-/// Nothing here demands uniformity — the window is written by real
-/// instructions storing real register values, and `CLR` legitimately writes
-/// zeros. This is the yardstick the measured share is quoted against, not a
-/// target.
+/// A uniform draw would put one byte in 256 at zero. This is the yardstick the
+/// measured share is quoted against, not a target.
 pub const UNIFORM_ZERO_SHARE: f64 = 1.0 / 256.0;
 
-/// The bands, chosen so today's corpus passes comfortably.
-///
-/// These are guards against a future regression, not demands that the current
-/// corpus improve. Measured on the corpus this was written against:
+/// The bands, guards against a regression. Measured on the corpus they were
+/// written against:
 ///
 /// | figure | measured | band |
 /// |---|---|---|
@@ -83,16 +59,8 @@ pub const UNIFORM_ZERO_SHARE: f64 = 1.0 / 256.0;
 /// | distinct byte values | 253 of 256 | at least 240 |
 /// | zero drift across a batch | see below | under 10 points |
 ///
-/// The zero share is nine times what a uniform draw would give, and that is
-/// expected rather than alarming: `CLR` writes zeros for a living, and 96 of
-/// the corpus's cases are `CLR`. What the band catches is that figure moving
-/// by a factor of two, which is what an ordering accident does.
-///
-/// **The drift is the load-bearing one.** The distinct count is taken over the
-/// whole corpus, and every batch starts from a freshly randomised window — so
-/// it would stay near 253 even if every batch decayed completely. Only a
-/// comparison between the opening and the closing of a batch can see decay at
-/// all, which is exactly what went wrong before the shuffle.
+/// 96 of the corpus's cases are `CLR`, which accounts for a zero share nine
+/// times a uniform draw's.
 pub const MAX_ZERO_SHARE: f64 = 0.08;
 pub const MIN_DISTINCT: usize = 240;
 pub const MAX_ZERO_DRIFT: f64 = 0.10;
@@ -102,9 +70,8 @@ const FIFTH: usize = 5;
 
 /// Measures a corpus presented as one list of cases per batch.
 ///
-/// The batch grouping matters: retention is a within-batch figure, and the
-/// corpus files alone cannot supply it, because they are sorted by address and
-/// a mnemonic's cases come from every batch.
+/// Retention is a within-batch figure, so the corpus is presented as one list of
+/// cases per batch.
 #[must_use]
 pub fn measure(batches: &[Vec<Case>]) -> Coverage {
     let lo = (OPERANDS.start() - SCRATCH.start()) as usize;
@@ -144,9 +111,7 @@ fn zero_share(cases: &[Case], operands: &impl Fn(&Case) -> Vec<u8>) -> f64 {
     if bytes.is_empty() {
         return 0.0;
     }
-    // Summed rather than filtered-and-counted: clippy reads the latter as a
-    // job for the `bytecount` crate, and a dependency for one line of a test
-    // tool is not a trade this repository makes.
+    // Summed, not filtered and counted.
     let zeros: usize = bytes.iter().map(|b| usize::from(*b == 0)).sum();
     zeros as f64 / bytes.len() as f64
 }
@@ -162,9 +127,7 @@ fn mean(values: &[f64]) -> f64 {
 ///
 /// # Errors
 ///
-/// If any figure has left its band. The harvest fails rather than printing a
-/// warning nobody reads: the whole point is that the next `CLR`-shaped
-/// accident does not need a human to spot it.
+/// If any figure has left its band.
 pub fn check(coverage: &Coverage) -> Result<(), String> {
     let mut wrong = Vec::new();
     if coverage.zero_share() > MAX_ZERO_SHARE {
@@ -224,13 +187,10 @@ impl std::fmt::Display for Coverage {
     }
 }
 
-/// How many taken and not-taken cases each conditional branch needs.
-///
-/// This is the control-flow equivalent of the `CLR` story. The condition of a
-/// branch is *recorded*, not chosen: `CC` is drawn as it always is, and with `N`,
-/// `Z`, `V` and `C` random most conditions go about half and half, `BHI` and
-/// `BGT` about one in four, `BLS` and `BLE` about three in four. A sweep in which
-/// `BHI` was never taken would be green and would test half of what it claims.
+/// How many taken and not-taken cases each conditional branch needs. The
+/// condition of a branch is recorded from the trace: with `N`, `Z`, `V` and `C`
+/// random most conditions go about half and half, `BHI` and `BGT` about one in
+/// four, `BLS` and `BLE` about three in four.
 pub const MIN_PER_PATH: usize = 4;
 
 /// Which way the conditional branches went, and how far the branches reach.
@@ -247,8 +207,7 @@ pub struct Branches {
 /// Measures the control cases of a corpus.
 ///
 /// The offsets are read off the instruction's own bytes, so they cover every
-/// branch whether or not it was taken; `BRN`'s offset is never visible in a
-/// trace and is still varied.
+/// branch whether or not it was taken, `BRN` included.
 #[must_use]
 pub fn measure_branches(cases: &[Filed]) -> Branches {
     let mut out = Branches::default();
@@ -292,7 +251,7 @@ pub fn measure_branches(cases: &[Filed]) -> Branches {
 /// # Errors
 ///
 /// If any of the 28 has fewer than [`MIN_PER_PATH`] cases on a path, or none at
-/// all. The harvest fails rather than printing a warning nobody reads.
+/// all.
 pub fn check_branches(branches: &Branches) -> Result<(), String> {
     let mut wrong = Vec::new();
     for op in control_opcodes() {
@@ -360,8 +319,7 @@ mod tests {
         }
     }
 
-    /// A batch of varied bytes, then the same batch decaying to zeros --
-    /// exactly the shape the `CLR` incident had.
+    /// A batch of varied bytes, then the same batch decaying to zeros.
     fn batch(varied: usize, zeroed: usize) -> Vec<Case> {
         let mut cases = Vec::new();
         // A plain counter across the whole batch, so that enough cases cover
@@ -382,8 +340,7 @@ mod tests {
         assert!(check(&coverage).is_ok(), "{coverage}");
     }
 
-    /// The failure the bands exist for: a batch that starts varied and ends on
-    /// zeros. Every case in it is correct and every one would replay.
+    /// A batch that starts varied and ends on zeros fails the drift band.
     #[test]
     fn a_batch_that_decays_to_zeros_is_caught() {
         let coverage = measure(&[batch(100, 100)]);
@@ -394,9 +351,8 @@ mod tests {
         assert!(reasons.contains("decaying"), "{reasons}");
     }
 
-    /// Retention is the load-bearing figure precisely because the distinct
-    /// count cannot see decay: every batch starts from a fresh window, so the
-    /// whole-corpus count stays high however badly each batch ends.
+    /// The distinct count does not see decay: every batch starts from a fresh
+    /// window.
     #[test]
     fn the_distinct_count_alone_would_miss_a_decaying_batch() {
         let coverage = measure(&[batch(30, 200), batch(30, 200)]);
@@ -452,8 +408,7 @@ mod tests {
         assert!(check_branches(&branches).is_ok(), "{branches}");
     }
 
-    /// The failure the check exists for: a branch that is never taken, in a
-    /// sweep that is otherwise green.
+    /// A branch that is never taken fails the check.
     #[test]
     fn a_branch_that_is_never_taken_is_caught() {
         let mut cases = all_branches(MIN_PER_PATH);

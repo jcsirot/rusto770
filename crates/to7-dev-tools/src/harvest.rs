@@ -8,13 +8,10 @@
 //! the trampoline — is the state after it. The difference of the two
 //! `totalcycles` is what MAME charged.
 //!
-//! # What is checked, and why loudly
+//! # What is checked
 //!
-//! An interrupt taken between the two lines produces **no trace line at all**:
-//! the vector fetch is not an instruction. The only evidence left behind is a
-//! `PC` that went somewhere unexpected, so the trampoline check is the whole
-//! interrupt detector. A case that fails it is discarded and named, never
-//! skipped quietly.
+//! A case whose second line does not land on one of its planned landings is
+//! discarded and named, and a discard fails the run.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -55,8 +52,8 @@ fn state(line: &TraceLine) -> State {
     }
 }
 
-/// No 6809 instruction takes this many cycles, so anything at or above it
-/// means the two lines were not the two lines we thought.
+/// No 6809 instruction takes this many cycles; at or above it the two lines
+/// were not the two lines of one instruction.
 const CYCLE_CEILING: u64 = 25;
 
 /// What one batch's trace yielded, for the run's own report.
@@ -70,28 +67,21 @@ pub struct BatchReport {
 }
 
 /// What the whole sweep yielded.
-///
-/// The expected discard count is zero. The monitor never runs, so the MC6846
-/// timer is never armed and both PIA control registers stay at zero: nothing
-/// on the machine can raise `IRQ` or `FIRQ` during a run.
+/// The expected discard count is zero.
 #[derive(Debug, Clone, Default)]
 pub struct Harvest {
     pub batches: Vec<BatchReport>,
     pub cases: Vec<Filed>,
     /// How rich the corpus is, as opposed to whether it is correct.
-    ///
-    /// Measured per batch and kept here because the corpus files cannot supply
-    /// it afterwards: they are sorted by address, and a mnemonic's cases come
-    /// from every batch. See [`crate::coverage`].
+    /// Measured per batch, because the corpus files cannot supply it
+    /// afterwards. See [`crate::coverage`].
     pub coverage: Coverage,
 }
 
 /// Harvests every batch in `work_dir`.
 ///
 /// A batch is a `<name>.manifest.json` and the `<name>.trace` beside it. A
-/// manifest with no trace is an error rather than a batch to skip: it means
-/// MAME did not run, and a corpus quietly missing a batch is worse than one
-/// that fails to build.
+/// manifest with no trace is an error.
 ///
 /// # Errors
 ///
@@ -115,8 +105,7 @@ pub fn all(work_dir: &Path) -> Result<Harvest, Box<dyn std::error::Error>> {
         let trace = work_dir.join(format!("{}.trace", manifest.batch));
         let text =
             std::fs::read_to_string(&trace).map_err(|e| format!("{}: {e}", trace.display()))?;
-        // A corpus trace carries the eight scratch words, and a line missing
-        // one is an error rather than a shorter window nobody checked.
+        // A corpus trace carries the eight scratch words.
         let lines = crate::trace::parse(&text, SCRATCH_LEN / 2)?;
         let (cases, discards) = one(&lines, &manifest);
         harvest.batches.push(BatchReport {
@@ -136,8 +125,7 @@ pub fn all(work_dir: &Path) -> Result<Harvest, Box<dyn std::error::Error>> {
 /// The opcodes of the sweep that no harvested case stands for.
 ///
 /// Empty for a complete harvest. A `work/` directory that holds only one of the
-/// two sweeps is the usual reason it is not, and writing the corpus from it
-/// would delete the other sweep's files.
+/// two sweeps is the usual reason it is not.
 #[must_use]
 pub fn missing_opcodes(cases: &[Filed]) -> Vec<String> {
     let seen: std::collections::HashSet<&str> = cases.iter().map(|f| f.mnemonic.as_str()).collect();
@@ -153,10 +141,8 @@ pub fn missing_opcodes(cases: &[Filed]) -> Vec<String> {
 
 /// Pairs each trace line that starts a case with the line that follows it.
 ///
-/// Nothing here computes a 6809 result. Both states are transcribed from the
-/// trace; only the bytes, the name and the group come from the manifest,
-/// because the trace carries MAME's disassembly text and not the instruction
-/// bytes.
+/// Both states are transcribed from the trace; only the bytes, the name and
+/// the group come from the manifest.
 #[must_use]
 pub fn one(lines: &[TraceLine], manifest: &Manifest) -> (Vec<Filed>, Vec<Discard>) {
     let mut cases = Vec::new();
@@ -183,8 +169,7 @@ pub fn one(lines: &[TraceLine], manifest: &Manifest) -> (Vec<Filed>, Vec<Discard
         let allowed = case.allowed();
         if !allowed.contains(&after.pc) {
             // No trace line is emitted for a vector fetch, so a PC that went
-            // somewhere unexpected is the only trace an interrupt leaves. For a
-            // branch it also catches one that went somewhere nobody planned.
+            // somewhere unexpected is the only trace an interrupt leaves.
             let planned: Vec<String> = allowed.iter().map(|a| format!("${a:04X}")).collect();
             discards.push(discard(format!(
                 "landed on ${:04X}, not {} {} \
@@ -202,9 +187,7 @@ pub fn one(lines: &[TraceLine], manifest: &Manifest) -> (Vec<Filed>, Vec<Discard
             continue;
         }
 
-        // Which way it went is read off the trace: `PC` either went on to the
-        // next instruction or it did not. The layout guarantees no target is
-        // the fall-through, so the two cannot be confused.
+        // Which way it went is read off the trace.
         let fall_through = before.pc.wrapping_add(case.bytes.len() as u16);
         let route = control.then_some({
             if after.pc == fall_through {
@@ -215,7 +198,7 @@ pub fn one(lines: &[TraceLine], manifest: &Manifest) -> (Vec<Filed>, Vec<Discard
         });
 
         // The instruction's length is only meaningful on the way that falls
-        // through, which is every path of a linear case.
+        // through.
         let advance = after.pc.wrapping_sub(before.pc) as usize;
         if route != Some(Route::Taken) && advance != case.bytes.len() {
             discards.push(discard(format!(
@@ -335,8 +318,7 @@ mod tests {
         assert_eq!(cases[0].case.path, None);
     }
 
-    /// The one interrupt detector, and now also a branch that went somewhere
-    /// nobody planned: still a discard, and a discard still fails the run.
+    /// A branch that went somewhere nobody planned is a discard.
     #[test]
     fn a_landing_outside_the_set_is_a_discard() {
         let m = manifest(vec![case(
@@ -393,7 +375,7 @@ mod tests {
     }
 
     /// A harvest with every opcode is complete, and one missing a whole sweep
-    /// names what it lacks instead of letting the corpus be rewritten without it.
+    /// names what it lacks.
     #[test]
     fn a_harvest_missing_a_sweep_says_which_opcodes_it_lacks() {
         let all: Vec<Filed> = swept_opcodes().iter().map(|op| filed(op.name)).collect();

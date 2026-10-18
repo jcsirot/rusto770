@@ -88,6 +88,14 @@ captured, not the emulator — so captures are **windows**, each one starting
 from a save state where the last stopped, and the record is a high-water mark:
 **verified from reset through cycle 1 536 009**.
 
+The early scores stopped where the machine was missing something: 31 379 on the
+stand-in of flat RAM, where the monitor flipped the video page through the
+MC6846's port and read back a byte the other page held; 47 335 with both video
+pages, on a read of `$E7C8`, the system PIA, scanning the keyboard. The 312 287
+capture averages 4.10 cycles per instruction and ends inside a delay loop at
+`$F1C3` with 262 iterations still to run, which is as much as the evidence
+supports.
+
 Windowed captures are save-state anchored, their alignment is asserted, and
 gaps are refused.
 

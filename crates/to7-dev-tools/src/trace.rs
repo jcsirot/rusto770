@@ -1,9 +1,7 @@
 //! Reading MAME's trace lines.
 //!
-//! Two things in this crate consume MAME traces, and they must read them the
-//! same way. The corpus pipeline pairs each line with the next to recover one
-//! instruction's before-and-after state; the boot comparator walks a whole
-//! trace against one of ours. One parser serves both, because two would drift.
+//! The corpus pipeline and the boot comparator both read MAME traces through
+//! this parser.
 //!
 //! # What a trace line is
 //!
@@ -14,14 +12,12 @@
 //! 6 A=00 B=60 X=0000 Y=0000 U=0000 S=0000 DP=00 CC=50 S0=FFFF ... SE=FFFF | F98F: TFR    B,DP
 //! ```
 //!
-//! # The scratch words are per-trace, and required when they are expected
+//! # The scratch words
 //!
-//! The corpus logs eight words of a scratch window because a case that writes
-//! to memory has to be checked somewhere. The boot trace logs none: comparing
-//! a boot is about registers, and a memory error reaches a register quickly
-//! enough. So the count is an argument — and a *required* one, not a
-//! best-effort read. A corpus trace whose `S4` went missing must stop the run,
-//! not quietly produce cases with a shorter window.
+//! The corpus trace logs eight words of a scratch window (`S0`..`SE`); the boot
+//! trace logs none. The number of words is an argument, and every one of them
+//! must be present: a line missing one is an error. The design notes are in
+//! `docs/to7-dev-tools.md`.
 
 use std::fmt;
 
@@ -65,22 +61,20 @@ pub struct TraceLine {
     pub scratch: Vec<u8>,
     /// MAME's own disassembly, kept only so an error message can quote it.
     ///
-    /// Nothing is parsed out of it — the comparison is on numbers. A line
-    /// produced by a machine of ours leaves it empty.
+    /// Nothing is parsed out of it. A line produced by a machine of ours leaves
+    /// it empty.
     pub disassembly: String,
     /// The last address this line's instruction read, if any.
     ///
-    /// Only a machine of ours fills this in. "The last read" is a heuristic
-    /// and a good one: an instruction fetches its opcode and its operand
-    /// first and reads its datum last, so for everything that loads or
-    /// compares, this is where the value that differs came from.
+    /// Only a machine of ours fills this in. An instruction fetches its opcode
+    /// and operand first and reads its datum last, so the last read is the
+    /// datum's address for a load or a compare.
     pub read: Option<u16>,
     /// A peripheral address this line's instruction touched, if any.
     ///
     /// Only a machine of ours fills this in, from [`crate::run::Watched`]: a
-    /// MAME trace line records registers and says nothing about the bus. It
-    /// buys the divergence report one line — *the monitor read `$E7C3`* — and
-    /// nothing compares it.
+    /// MAME trace line records registers and says nothing about the bus. The
+    /// divergence report quotes it; nothing compares it.
     pub peripheral: Option<u16>,
 }
 
@@ -89,8 +83,7 @@ pub struct TraceLine {
 /// # Errors
 ///
 /// If the line looks like a trace line — it carries the ` | ` the action
-/// prints — and then does not parse. Skipping those quietly is how a corpus
-/// silently loses half its cases.
+/// prints — and then does not parse.
 pub fn parse_line(
     line_number: usize,
     line: &str,
@@ -205,8 +198,6 @@ mod tests {
         assert!(parse_line(1, "some MAME banner", 8).unwrap().is_none());
     }
 
-    /// A line that looks like a trace line and does not parse must stop the
-    /// run, not vanish from it.
     #[test]
     fn a_mangled_trace_line_is_an_error_not_a_skip() {
         let mangled = LINE.replace("CC=50", "CC=zz");
@@ -231,9 +222,7 @@ mod tests {
         assert!(line.scratch.is_empty());
     }
 
-    /// The other direction is what matters: a corpus trace that lost its
-    /// scratch window must stop the run rather than produce cases whose memory
-    /// nobody checked.
+    /// A trace that lost its scratch window is an error when one is expected.
     #[test]
     fn a_missing_scratch_word_is_an_error_when_one_is_expected() {
         let error = parse_line(1, BOOT_LINE, 8).unwrap_err();

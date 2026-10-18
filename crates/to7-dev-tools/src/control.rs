@@ -19,32 +19,22 @@
 //! returns to the call's `tramp_N`, so the return address it pops is the one the
 //! call just pushed, and the trace recorded both.
 //!
-//! # Offsets come from placement, not from filler
+//! # Offsets
 //!
-//! The offset has to vary, positive and negative, small and large. It does so by
-//! **interleaving the landings among the other cases' code**: a batch is a
-//! sequence of blocks, and each landing goes a random number of blocks before or
-//! after its case. No byte is ever there just to take up space, and every byte
-//! of the program is something a correct CPU might execute.
+//! A landing is placed a random number of blocks before or after its case, among
+//! the other cases' code, so that the offset varies in sign and size. After
+//! `BRA`, `LBRA` and `JMP` the trampoline is dead code for a correct CPU.
 //!
-//! The exception, stated rather than hidden: after `BRA`, `LBRA` and `JMP` the
-//! trampoline is dead code for a correct CPU. It is there on purpose. It keeps
-//! the fall-through address occupied, so that the target can never *be* the
-//! fall-through (a case where taken and not taken go to the same place cannot
-//! tell them apart), and a CPU that falls through anyway lands somewhere
-//! unplanned and the harvest says so.
+//! # Two passes
 //!
-//! # Two passes, and why the second is safe
+//! The batch is assembled twice: frames live in a separate `org`, so the first
+//! pass fills them with placeholders, the landings' symbols are read, the frames
+//! are filled in, and the second pass must come out with every symbol where it
+//! was and every code byte as it was. The one byte that differs is the operand
+//! of a direct `JMP` or `JSR`, which is the landing's low byte; it is masked in
+//! the comparison.
 //!
-//! Where a landing ends up is only known after assembly, and the frame has to
-//! name it: `DP` for a direct `JMP`, a register for an indexed one, a carrier
-//! for an indirect one. The assembler has no expressions, so the batch is
-//! assembled twice. **Frames live in a separate `org`, so changing their content
-//! moves no code**; the first pass fills them with placeholders, the symbols
-//! are read, the frames are filled in and the second pass must come out with
-//! every symbol where it was and every code byte as it was. The one byte that
-//! legitimately differs is the operand of a direct `JMP` or `JSR`, which *is* the
-//! landing's low byte; it is masked in the comparison and nothing else is.
+//! The design notes are in `docs/to7-dev-tools.md`.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -58,16 +48,12 @@ use crate::catalog::control_opcodes;
 use crate::layout::{CODE, FRAMES, HALT};
 use crate::rng::{self, SplitMix64};
 
-/// What keeps the control stream apart from the first sweep's: the generator
-/// is seeded with `seed ^ CONTROL_STREAM`, so the existing batches are drawn
-/// exactly as they always were and regenerate byte for byte.
-///
-/// Changing it changes which control cases exist, and nothing else.
+/// The generator is seeded with `seed ^ CONTROL_STREAM`, which keeps the control
+/// stream apart from the first sweep's.
 pub const CONTROL_STREAM: u64 = 0xC0DE_0004_C0DE_0004;
 
 /// How many blocks away a short branch's landing may be put at first. A block is
-/// ten or so bytes, so this is comfortably inside a signed byte most of the
-/// time; the repair loop deals with the rest.
+/// ten or so bytes; the repair loop deals with a landing out of reach.
 const SHORT_SPAN: u32 = 10;
 
 /// `lds #frame`, `rti`.
@@ -107,8 +93,7 @@ pub fn sweep(seed: u64, cases_per_op: u32, trace_dir: &str) -> Result<Vec<Batch>
             cases.push(build_control(&mut rng, op, index));
         }
     }
-    // Scatters the branches among the jumps and the calls, as the first sweep
-    // does for its stores and its loads.
+    // Scatters the branches among the jumps and the calls.
     rng::shuffle(&mut rng, &mut cases);
 
     let mut batches = Vec::new();
@@ -169,14 +154,9 @@ enum Side {
 /// The case blocks go in execution order, so the frames chain forwards. Each
 /// landing is then inserted among them: a few blocks away for something that
 /// must stay within a signed byte, anywhere in the batch for something that
-/// need not. What is asked of a short reach is checked afterwards from the
-/// sizes, and a landing that ended up out of reach is moved right next to its
-/// case.
-///
-/// That repair terminates. A landing next to its case is *settled*: only its own
-/// case's neighbours are ever inserted beside it, so nothing is ever put between
-/// the two and its offset never changes again. Every round settles at least one
-/// violator, and there are only so many landings.
+/// need not. A landing that ended up out of reach of a short reach is moved
+/// right next to its case; a landing next to its case is settled, so each round
+/// settles at least one violator.
 pub(crate) fn place(rng: &mut SplitMix64, cases: &[Case]) -> Vec<Block> {
     let mut order = vec![Block::Entry];
     order.extend((0..cases.len()).map(Block::Case));
@@ -234,11 +214,8 @@ fn position(order: &[Block], block: Block) -> usize {
         .expect("every block is in the order")
 }
 
-/// Where everything is, worked out from the sizes alone.
-///
-/// This is a prediction, and [`assemble`] confronts it with the assembler's
-/// symbols: a layout that is computed and never confronted is how a layout
-/// quietly goes wrong.
+/// Where everything is, worked out from the sizes alone; [`assemble`]
+/// confronts it with the assembler's symbols.
 pub(crate) struct Layout {
     /// Where the block of case `i` starts, prologue included.
     block: Vec<u16>,
@@ -403,10 +380,6 @@ fn target_label(case: &Case, i: usize) -> String {
 
 /// The two passes agree: every symbol where it was, every code byte as it was,
 /// bar the direct operands that are the landing's low byte.
-///
-/// This is what makes filling the frames in afterwards legitimate. If the second
-/// pass moved anything, the landings read off the first would be wrong, and the
-/// frames would send the cases somewhere nobody planned.
 fn same_layout(
     name: &str,
     cases: &[Case],
@@ -566,8 +539,7 @@ mod tests {
     use super::*;
     use m6809::AddrMode;
 
-    /// Four cases per opcode rather than thirty-two: the tests here are about
-    /// the layout and the assembler agreeing, and both show up at any scale.
+    /// Four cases per opcode.
     fn batches() -> Vec<Batch> {
         sweep(0x0D15_EA5E, 4, "/tmp").expect("the generated source must assemble")
     }
@@ -768,8 +740,7 @@ mod tests {
         }
     }
 
-    /// The control stream is its own: it does not share a draw with the first
-    /// sweep, so that sweep's batches are exactly what they were.
+    /// The control stream does not share a draw with the first sweep.
     #[test]
     fn the_control_stream_is_not_the_first_sweeps() {
         assert_ne!(CONTROL_STREAM, 0);
@@ -778,9 +749,8 @@ mod tests {
         assert!(sweep(7, 1, "/tmp").unwrap().iter().all(is_control_batch));
     }
 
-    /// The plan this module made, confronted with the assembler, is checked
-    /// inside `assemble`; this is the same figure from outside, for the largest
-    /// batch.
+    /// The plan, confronted with the assembler inside `assemble`, seen from
+    /// outside for the largest batch.
     #[test]
     fn a_batch_fills_the_code_region_without_leaving_it() {
         for batch in sweep(0x0D15_EA5E, 32, "/tmp").unwrap() {

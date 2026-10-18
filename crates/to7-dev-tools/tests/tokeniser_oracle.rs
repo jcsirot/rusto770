@@ -106,8 +106,7 @@ fn rom_tokenise(machine: Machine, text: &[u8]) -> (Machine, Vec<u8>) {
     cpu.pc = TOKENISE;
     cpu.s = STACK - 2;
     cpu.dp = BASIC_DP;
-    // Both interrupts masked: the monitor's 50 Hz handler has nothing to do
-    // with the routine, and would only move the cursor.
+    // Both interrupts masked.
     cpu.cc = Ccr(0x50);
     let mut system = System::with_cpu(cpu, machine);
     while system.cpu().pc != SPIN {
@@ -165,9 +164,8 @@ fn assert_agree(what: &str, lines: &[Vec<u8>]) {
 }
 
 /// The instrument, before it is trusted: the ROM, called this way, stores a
-/// line the way the recordings of `SAVE` show it stored — written out by
-/// hand here, not by the tokeniser under test. A harness that returned
-/// nothing, or returned its input, would agree with nobody and fail here.
+/// line the way the recordings of `SAVE` show it stored, written out by hand
+/// here.
 #[test]
 fn the_harness_really_runs_the_roms_tokeniser() {
     let Some(machine) = basic() else {
