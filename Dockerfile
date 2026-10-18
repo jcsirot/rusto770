@@ -190,6 +190,15 @@ RUN set -eux; \
       -DOUTFILE="/out/windows-x86_64/rusto770-$version-setup.exe" \
       installer/windows/rusto770.nsi
 
+# --- Windows only -----------------------------------------------------------
+#
+# The same `scratch` idea for the Windows stage alone, which is what the
+# `installers` workflow builds: `--target windows-artifacts` writes
+# `windows-x86_64/` and does not compile the two Linux targets. It sits above
+# `artifacts` on purpose: the last stage in the file is the default target.
+FROM scratch AS windows-artifacts
+COPY --from=windows-amd64 /out/ /
+
 # --- The artifacts ----------------------------------------------------------
 #
 # `scratch`, so `--output type=local,dest=dist` writes the binaries and only

@@ -1,0 +1,130 @@
+name: installers
+
+# The two installers a person downloads: the `.dmg` for a Mac and the
+# `-setup.exe` for Windows. It runs only when started by hand (Actions, then
+# "installers", then "Run workflow"), because a macOS runner is billed at ten
+# times a Linux one and an installer is not something every pull request needs.
+#
+# Each installer can be left out with the two checkboxes of the run form. The
+# files are kept as workflow artifacts; a release is `release.yml`'s business.
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Build the macOS disk images (macOS runner, billed 10x)
+        type: boolean
+        default: true
+      windows:
+        description: Build the Windows installer (Docker on Linux)
+        type: boolean
+        default: true
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows installer
+    if: inputs.windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # `windows-artifacts` is a `scratch` stage holding the two executables and
+      # the installer built from them, so this writes only those into
+      # `dist/windows-x86_64/`.
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: windows-artifacts
+          outputs: type=local,dest=dist
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check the installer
+        run: |
+          set -eux
+          ls -l dist/windows-x86_64
+          installer=$(ls dist/windows-x86_64/*-setup.exe)
+          {
+            echo "## Windows installer"
+            echo
+            echo "- $(basename "$installer"): $(stat -c %s "$installer") bytes"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-windows
+          path: dist/windows-x86_64/*-setup.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS disk images
+    if: inputs.macos
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: macos-dmg-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: macos-dmg-
+
+      # The same script a release runs, on a runner with no desk behind it. A
+      # run where Finder could not lay the window out says so in its summary
+      # rather than failing, because a plain image is still a working image.
+      - name: Build the disk images
+        id: build
+        run: |
+          set -o pipefail
+          ./scripts/dist-macos.sh 2>&1 | tee dist-macos.log
+          if grep -q "the image is plain" dist-macos.log; then
+            echo "layout=skipped" >> "$GITHUB_OUTPUT"
+          else
+            echo "layout=applied" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check what Finder wrote into each image
+        run: |
+          set -eux
+          {
+            echo "## Disk images"
+            echo
+            echo "Layout step: **${{ steps.build.outputs.layout }}**"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          for dmg in dist/macos-*/*.dmg; do
+            # The mount point is given rather than read back: the check does not
+            # need Finder, and an empty name here would make `detach` fail.
+            mnt=$(mktemp -d)
+            hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mnt" "$dmg"
+            ds=no
+            bg=no
+            [ -f "$mnt/.DS_Store" ] && ds=yes
+            [ -f "$mnt/.background/background.tiff" ] && bg=yes
+            hdiutil detach -quiet "$mnt"
+            echo "- $(basename "$dmg"): .DS_Store $ds, background $bg" >> "$GITHUB_STEP_SUMMARY"
+            echo "$(basename "$dmg"): .DS_Store $ds, background $bg"
+          done
+
+      - name: Keep the disk images
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-macos
+          path: |
+            dist/macos-*/*.dmg
+            dist-macos.log
+          if-no-files-found: error
