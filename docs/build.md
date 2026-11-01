@@ -227,6 +227,16 @@ A third job collects the five artifacts, makes one archive per platform —
 where the archives are named after the short SHA instead of a version and no
 release is created.
 
+`.github/workflows/installers.yml` builds the two installers on demand and
+nothing else. It has no trigger but `workflow_dispatch` (Actions, "installers",
+"Run workflow"), and two checkboxes choose which to build: the Windows
+`-setup.exe`, from the Dockerfile's `windows-artifacts` stage on Ubuntu, and the
+macOS `.dmg` files, from `scripts/dist-macos.sh` on `macos-14`. A macOS minute
+is billed at ten times a Linux one, which is why this is not part of
+`pr.yml`. The installers are kept as the `installer-windows` and
+`installer-macos` artifacts; the macOS job also writes into the run summary
+whether Finder laid the window out and whether the background is in each image.
+
 Two other workflows build and test rather than release.
 `.github/workflows/pr.yml` runs on every pull request and
 `.github/workflows/main.yml` on every push to `main`; both run
