@@ -467,6 +467,8 @@ Open questions live in the design document of the crate they concern, under a
 "Known open questions" heading: [`docs/m6809.md`](docs/m6809.md) for the CPU,
 [`docs/to7-core.md`](docs/to7-core.md) for the machine,
 [`docs/to7-files.md`](docs/to7-files.md) for the file handling,
-[`docs/to7-dev-tools.md`](docs/to7-dev-tools.md) for the developer tools.
+[`docs/to7-tools.md`](docs/to7-tools.md) for the converters,
+[`docs/to7-dev-tools.md`](docs/to7-dev-tools.md) for the developer tools,
+[`docs/to7-desktop.md`](docs/to7-desktop.md) for the frontend.
 When a question is settled, move the answer into the same document's design
 notes and delete the question. Do not leave one in source comments.
