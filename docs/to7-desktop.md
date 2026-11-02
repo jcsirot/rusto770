@@ -405,8 +405,9 @@ device or a refused real-time priority is no reason to throw a working stream
 away.
 
 **`RUSTO770_SOUND_STATS` says whose fault a run dry was.** It prints once a
-second what the buffer went through: underruns and waits mean it ran dry, cut
-samples mean it overflowed, the largest request is how much the card asks for at
+second what the buffer went through: underruns mean it ran dry, waits count the requests
+answered while the buffer was still building its margin (at start-up, and again
+after a run dry), cut samples mean it overflowed, the largest request is how much the card asks for at
 once. The machine's longest gap between two frames is measured on the event loop;
 the card's longest between two requests is measured on its own thread with
 atomics, so that measuring adds no lock to the thread that has to answer quickly.
@@ -516,10 +517,11 @@ leaves the old one there. A load rebuilds the machine from this session's ROMs a
 cartridge and never from the file; `System::restore` refuses a fingerprint
 mismatch and the running machine is left exactly as it was.
 
-**A free name never overwrites.** Every file the frontend writes by itself goes
-through `free_path` (`stem.ext`, then `stem-2.ext`), because nothing it writes is
-worth overwriting something for; where a save dialog exists the host asks about
-overwriting itself. There is no upper bound: there used to be one, at `stem-99`,
+**A free name never overwrites.** Every screenshot and every cassette the frontend
+names by itself goes through `free_path` (`stem.ext`, then `stem-2.ext`), because
+nothing it names is worth overwriting something for; where a save dialog exists
+the host asks about overwriting itself. A save-state slot is the exception: it is
+written straight to its slot path and replaces the state there. There is no upper bound: there used to be one, at `stem-99`,
 and the loop ended on that name without looking at it, so a hundredth file
 replaced the ninety-ninth. A file with nothing of its own to be called after is
 `to7-<seconds>`.
@@ -577,9 +579,9 @@ keyboard has to reach the same box on every platform, Linux having no menu at
 all.
 
 **Entries are named for what they do.** An ellipsis promises a dialog, so
-`Insert Cassette…` and `Insert Cartridge…` have one and `Save Cassette` and
-`Take Screenshot` do not: the first opens on a suggested name and the second
-writes a named file without asking. Slots are named by number and nothing else:
+`Insert Cassette…` and `Insert Cartridge…` have one and `Take Screenshot` does
+not: it writes a named file without asking. `Save Cassette` opens a save dialog
+on a suggested name on macOS and Windows and its label carries no ellipsis. Slots are named by number and nothing else:
 what is *in* a slot is not known without reading nine files.
 
 **The menu is read, not blocked on.** `muda` delivers on a channel of its own and

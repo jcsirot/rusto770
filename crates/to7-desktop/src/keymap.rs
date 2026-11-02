@@ -204,7 +204,7 @@ pub const MAPPINGS: [Mapping; 99] = [
     Mapping::shifted(')', Key::D9),
     // ------------------------------------------------ and the punctuation's
     //
-    // Measured at the BASIC prompt; the same six MAME's port names give.
+    // Measured at the BASIC prompt; MAME's port names agree on the same six.
     Mapping::shifted('>', Key::Period),
     Mapping::shifted('<', Key::Comma),
     Mapping::shifted('?', Key::Slash),
