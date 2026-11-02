@@ -6,23 +6,19 @@
 //! tape afterwards is decoded, parsed as a `.k7`, and then **put back into a
 //! second machine, which loads it**.
 //!
-//! Every link is the real one. The monitor's writer at `$F116` clocks the
+//! The monitor's writer at `$F116` clocks the
 //! MC6846's timer for each half-period; `to7-core`'s recording head measures
 //! the intervals between the edges that timer drives on `CTO` and decodes
-//! them into bits; `to7-files` undoes the framing and parses the blocks. A
-//! round trip through our own encoder alone would prove nothing — two
-//! matching mistakes cancel — so this checks the tape's own bytes against the
-//! memory they came from, halfway along, and the tape that goes back in is
-//! rebuilt from the parsed file rather than replayed from the recorded bits.
+//! them into bits; `to7-files` undoes the framing and parses the blocks. The
+//! tape's own bytes are checked against the memory they came from, and the
+//! tape that goes back in is rebuilt from the parsed file. Design notes are in
+//! `docs/to7-tools.md`.
 //!
-//! # What a program is, and what is beyond it
+//! # What a program is
 //!
-//! The comparison is over the program's own length, read from the linked
-//! list BASIC stores it as, and not over a fixed window. What lies past a
-//! program belongs to nobody: `$FF` on a machine that has just started, and
-//! a zero byte on one that has just loaded — `LOAD` terminates what it has
-//! copied, and the tape does not carry that byte. The data block's header
-//! says so: it records eight bytes for a program that occupies eight.
+//! The comparison is over the program's own length, read from the linked list
+//! BASIC stores it as, and not over a fixed window. The data block's header
+//! records eight bytes for a program that occupies eight.
 
 mod common;
 
@@ -44,10 +40,7 @@ fn a_program_basic_saved_comes_back_when_basic_loads_it() {
     session.type_text("SAVE\"HI\"\n");
     session.run(40_000_000);
 
-    // Lift the head before taking the tape out: that is what writes the
-    // burst in progress. It would otherwise fall to the silence rule, which
-    // only fires while the motor still turns — true here, and not something
-    // to lean on.
+    // Lifting the head writes the burst in progress.
     session.system.bus_mut().set_cassette_recording(false);
 
     // Take the tape out and read it as a file.
@@ -115,10 +108,6 @@ fn a_program_basic_saved_comes_back_when_basic_loads_it() {
 /// address of the one after it, and a link of zero ends the list. So the
 /// program runs from [`PROGRAM_START`] to that null link, two bytes included.
 ///
-/// Read rather than assumed, because what lies past a program is whatever was
-/// in the RAM before — `$FF` on a machine that has just started, and a byte
-/// `LOAD` happens to write on one that has just loaded. Comparing a fixed
-/// window would compare that, and it is nobody's.
 fn program_len(session: &Session) -> usize {
     let mut at = PROGRAM_START;
     loop {

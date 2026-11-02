@@ -8,8 +8,7 @@
 //! cargo run -p to7-tools -- img-to-k7 picture.png
 //! ```
 //!
-//! What the project's own tests are built on — the MAME corpus, the boot
-//! comparison, the probes — is `to7-dev-tools`'.
+//! Design notes are in `docs/to7-tools.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -154,8 +153,6 @@ fn img_to_k7_file(
     name: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let output = &output.map_or_else(|| input.with_extension("k7"), Path::to_path_buf);
-    // The name goes under the same rule as a BASIC program's, because it is
-    // the same field on the tape and the same thing to type at the prompt.
     let name = match name {
         Some(name) => bas_to_k7::checked_name(name)?,
         None => bas_to_k7::default_name(input),
@@ -176,8 +173,6 @@ fn img_to_k7_file(
         tape.len(),
         output.display()
     );
-    // A tape has no directory, so the name is the only way to ask for it, and
-    // the two commas are what a reader of this line will get wrong first.
     println!("draw it with: LOADM\"{name}\",,R");
     Ok(())
 }
@@ -246,9 +241,7 @@ fn k7_to_bas_files(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn st
 
 /// Decodes a recording into a `.k7`, writes it, and lists what is in it.
 ///
-/// The file is written before it is checked, on purpose: a recording that
-/// decodes into something the parser refuses is exactly the case where the
-/// bytes are worth looking at.
+/// The file is written before the parser checks it.
 fn wav_to_k7(input: &Path, output: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
     let output = &output.map_or_else(|| input.with_extension("k7"), Path::to_path_buf);
     let (samples, rate) = wav::read(input)?;

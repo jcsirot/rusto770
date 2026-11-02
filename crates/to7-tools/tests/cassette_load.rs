@@ -1,15 +1,13 @@
 //! The whole cassette chain, with BASIC 1.0 doing the reading.
 //!
-//! Every other cassette test stops short of the one thing that matters: that
-//! the **ROM's own routine** can read what we produce. This one does not. It
-//! boots the machine with the BASIC cartridge in the slot, puts a synthetic
+//! Boots the machine with the BASIC cartridge in the slot, puts a synthetic
 //! tape in the reader, types `LOAD` on the keyboard, and waits.
 //!
-//! Nothing is simulated on the way: the signal is built from the blocks, the
+//! The signal is built from the blocks, the
 //! monitor's cassette routine at `$F15C` demodulates it a bit at a time off
 //! bit 7 of the MC6846's port, BASIC's block reader at `$3AA7` finds the
 //! marker, reads the type and the size, checks the checksum and copies the
-//! data into its own buffer. If any one of those is wrong the test fails.
+//! data into its own buffer.
 //!
 //! # What this asserts
 //!
@@ -20,7 +18,8 @@
 //! the prompt back rather than stopping on an I/O error.
 //!
 //! The layout was read off a recording of `SAVE` on a real TO7/70 ROM set,
-//! decoded with `to7-tools wav-to-k7`: nothing in it is guessed.
+//! decoded with `to7-tools wav-to-k7`. Design notes are in
+//! `docs/to7-tools.md`.
 
 use to7_files::k7;
 
@@ -57,10 +56,8 @@ fn program() -> Vec<u8> {
 
 /// A file image of one named program, built the way `SAVE` builds one.
 ///
-/// **Ten filler bytes before each block**, which is what `SAVE` writes, and
-/// the number matters: BASIC's reader at `$3AAB` demands *five consecutive
-/// `$FF` bytes* before it will look for the `$01 $3C` marker, restarting its
-/// count at every byte that is not one. A tape with four never synchronises.
+/// Ten filler bytes before each block, which is what `SAVE` writes. BASIC's
+/// reader at `$3AAB` wants five consecutive `$FF` before the `$01 $3C` marker.
 fn image(program: &[u8]) -> Vec<u8> {
     let mut blocks = vec![(
         k7::Kind::Start,
@@ -130,8 +127,6 @@ fn basic_loads_a_program_from_a_tape_we_built() {
 /// A program BASIC itself saved — recorded, decoded, and committed as a
 /// fixture — loads on our machine into exactly the bytes it carries.
 ///
-/// The synthetic tapes above prove the reader against the format as it is
-/// understood; this one proves it against the machine's own writer.
 #[test]
 fn basic_loads_a_program_that_basic_saved() {
     let path = root().join("crates/to7-files/tests/fixtures/essai.k7");

@@ -11,6 +11,8 @@
 //! name is used as it is, and refused if it does not fit or holds a character
 //! the machine could not type. Otherwise it comes from the file's name: in
 //! upper case, with anything but letters and digits made `_`, cut to eight.
+//!
+//! Design notes are in `docs/to7-tools.md`.
 
 use std::path::Path;
 

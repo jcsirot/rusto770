@@ -466,6 +466,20 @@ not. The binary file layout `binary::save` writes was read out of BASIC 1.0's
 `SAVEM` at `$2D68` and checked against `LOADM` at `$2F8A`; that is
 self-consistency of the ROM's two routines, not a comparison with a recording.
 
+`to7-tools wav-to-k7` decodes synthetic recordings of the monitor's writer
+back into the bytes that were written. The sampling point of each byte,
+`START_OFFSET`, was **measured**: decoding every byte value and a whole program
+at 22.05, 44.1 and 48 kHz succeeds for every offset from 22 to 54 hundredths of
+a bit and fails outside it, and 38 is the middle, sixteen hundredths from either
+end. A test keeps a margin of twelve either side, so a change that narrows it
+fails rather than working by luck.
+
+`to7-tools img-to-k7` writes its loader at `$6800`, above `$65FB`, the highest
+byte BASIC and the ROM were **measured** to use for themselves while `LOADM`
+runs (RAM filled with a marker, a tape loaded over it). A picture drawn from
+the tape is checked on the emulated machine: video RAM after `LOADM` and
+`EXEC` equals the pages the encoder produced.
+
 ## Sound
 
 Two sources, mixed equally into one speaker: the buzzer, on the MC6846's
