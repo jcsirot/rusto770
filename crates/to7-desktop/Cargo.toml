@@ -9,136 +9,47 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# The machine. Everything this crate knows about a TO7/70 comes from here, and
-# nothing about a TO7/70 is decided here: a frontend is a window and an event
-# pump, and a quirk papered over in one is invisible to every instrument this
-# project has built.
+# The machine, and the ROMs, cartridge and PNG reader and writer shared with the
+# tools.
 to7-core = { path = "../to7-core" }
-# The ROMs and the cartridge, out of the same reader the tools use, and the
-# same PNG on the way back out. Not duplicated here and not moved into the
-# machine: see `to7-files`.
 to7-files = { path = "../to7-files" }
-# The window and its events. 0.30 rather than the 0.31 betas: a frontend is
-# the one place where a beta's churn buys nothing.
+# The window and its events.
 winit = "0.30"
-# Pixels onto the window. This started on `softbuffer`, which is the smaller
-# dependency and was the right first choice — a CPU-side buffer blitted across
-# is what this actually is. It was measured and it does not hold: its `present`
-# costs about 12.5 ns per pixel on macOS, linear in the window's area, so a
-# 2560 x 1600 Retina surface takes 52 ms and caps the default window at 20 Hz
-# against a 19.968 ms frame. `pixels` hands the buffer to the GPU instead.
-#
-# What it is *not* used for is scaling. The frame is drawn at the window's own
-# size by `scale.rs`, which is ours and has tests; `pixels` carries the result
-# across and nothing more.
+# Pixels onto the window; the scaling is `src/scale.rs`'s.
 pixels = "0.17"
-# The romset, the cartridge and a starting cassette come from the command
-# line. The cassette is also the one thing that can be changed afterwards,
-# through the menu below; everything else is settled before the window opens.
+# The command line.
 clap = { version = "4", features = ["derive"] }
-# Where save states are kept: the user's data directory as each platform
-# defines one — `$XDG_DATA_HOME` or `~/.local/share` on Linux, `Application
-# Support` on macOS, the roaming `AppData` known folder on Windows. Asking the
-# platform is not this project's subject, and doing it by hand gets the edges
-# wrong: a relative `XDG_DATA_HOME` the spec says to ignore, a missing `$HOME`,
-# a Windows folder that is a system call rather than an environment variable.
-# See `src/states.rs`. Version 7: its one break is `preference_dir` on
-# Windows, which nothing here calls; `data_dir` is unchanged.
+# Where save states and screenshots are kept: `src/states.rs`, `src/files.rs`.
 dirs = "7"
-# The sound card. A frontend's job, like the window: the machine hands over
-# samples, and this plays them. CoreAudio on macOS, WASAPI on Windows and ALSA
-# on Linux, which is why CI and the Linux build install `libasound2-dev`.
-# Version 0.18 builds on the pinned 1.90.
+# The sound card.
 cpal = "0.18"
 
-# The native menu bar and the native file dialog, on the two platforms where a
-# `winit` window can carry one.
-#
-# **Not on Linux, and that is `muda`'s own rule rather than a choice made
-# here**: its Linux backend attaches a menu to a *GTK* window, and a `winit`
-# window is not one — `winit` talks to X11 and Wayland directly. There is
-# nothing to attach to, so the dependency is gated rather than carried and
-# ignored. Gating it also keeps `gtk3` and `libxdo` out of the build entirely,
-# which matters twice over: CI builds this workspace on Ubuntu, and an
-# emulator that grew a GTK dependency for a menu it cannot show would have
-# acquired a second subject for nothing. The keyboard shortcuts are unchanged
-# and work everywhere; `--cassette` still puts a tape in at start-up on every
-# platform. See `src/main.rs`'s `menu` module.
+# The native menu bar and file dialog, on macOS and Windows only.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 muda = "0.21"
 rfd = "0.17"
 
-# A system notification when a screenshot is written, which says where it went
-# and opens it when clicked: `src/notify.rs`. One library per platform, each
-# the native one, and none on Linux, where it would be D-Bus through `zbus`,
-# some forty crates of async runtime for one toast.
-#
-# macOS: `UNUserNotificationCenter`. The older `NSUserNotificationCenter`
-# (`notify-rust`'s default there) was tried first and cannot do this job: its
-# delegate does not implement `shouldPresentNotification`, so a notification
-# from the application in front — and the emulator is in front when `Cmd`+`S`
-# is pressed — goes into Notification Center with no banner. Taken directly
-# rather than through `notify-rust`'s `preview-macos-un`, whose 4.18 keeps the
-# call that waits for a click commented out until its 5.0. It needs the
-# process to be a signed bundle (ad hoc is enough), and every version wants
-# Rust 1.90.
+# The screenshot notification: `src/notify.rs`. One library per platform, none
+# on Linux.
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-usernotifications = "0.3.1"
 
-# Windows: WinRT toasts, filed under the `AppUserModelID` the installer puts on
-# the Start menu shortcut (`installer/windows/aumid.nsh`); without one a toast
-# would say "Windows PowerShell". Without default features, which are the
-# Linux backend and nothing else.
 [target.'cfg(target_os = "windows")'.dependencies]
 notify-rust = { version = "4.18", default-features = false }
 
-# The Windows executable's icon, compiled into the `.exe` as a resource by
-# `build.rs`. A build dependency: it runs at compile time and none of it is in
-# the program. Without its default `toml` feature it takes one crate,
-# `version_check`, against the five of `embed-resource` (`cc` and `toml` among
-# them). Not gated by target, because a build script's dependencies follow the
-# machine *running* the build, and the Windows release is cross-compiled from
-# Linux: `build.rs` checks the target itself.
+# The Windows executable's icon, compiled in by `build.rs`.
 [build-dependencies]
 winresource = { version = "0.1.31", default-features = false }
 
-# The binary is `rusto770`, not `to7-desktop`, and on macOS that is not
-# cosmetic. A release ships it inside `rusto770.app`, whose `Info.plist`
-# (`macos/Info.plist`) gives the application menu its title through
-# `CFBundleName` — but `cargo run` starts the bare executable, with no bundle
-# around it, and then AppKit takes that title from the process name, which is
-# the executable's own file name. `muda` puts `rusto770` in that first submenu
-# and macOS overwrites it; the only way to be heard is to be called that. The
-# bundle's `CFBundleExecutable` names the same file, so the two agree.
-#
-# What it does not settle is `clap`, which names itself from `CARGO_PKG_NAME`
-# — the package — and had to be told otherwise: see `main.rs`'s `command`
-# attribute, which is what makes `--version` and the About box agree word for
-# word.
-#
-# The *package* is still `to7-desktop` — `cargo run -p to7-desktop` is
-# unchanged, and so is every path in the tree. Only the file that comes out of
-# `target/` is renamed. `Dockerfile`, `scripts/dist-macos.sh` and
-# `macos/Info.plist` name it too, and have to agree.
+# The binary is `rusto770` and the package is `to7-desktop`. `Dockerfile`,
+# `scripts/dist-macos.sh` and `macos/Info.plist` name the binary too.
 [[bin]]
 name = "rusto770"
 path = "src/main.rs"
 
-# The workspace's lints, copied rather than inherited, with one change:
-# `unsafe_code` is `deny` here instead of `forbid`. Cargo cannot inherit a lint
-# table and override one entry of it, and `forbid` cannot be lifted from inside
-# the code at all, which is its point.
-#
-# The reason is one call. Attaching the menu bar to a window on Windows is
-# `muda::Menu::init_for_hwnd`, which is `unsafe` in every version of `muda`:
-# a window handle is a number, and `muda` cannot check that it names a window
-# that still exists. `main.rs` makes that call inside a single
-# `#[allow(unsafe_code)]` with a `SAFETY` comment. The library, `src/lib.rs`,
-# still forbids `unsafe` outright, and so does every other crate — a 6809
-# emulator has no reason to need it, and this crate's own logic does not either.
-#
-# **Keep this in step with `[workspace.lints]`** in the root `Cargo.toml`: a
-# lint added there does not reach this crate unless it is added here too.
+# The workspace's lints, copied with one change: `unsafe_code` is `deny` here
+# instead of `forbid`, for the calls described in `CLAUDE.md`. Keep this in
+# step with `[workspace.lints]` in the root `Cargo.toml`.
 [lints.rust]
 missing_debug_implementations = "warn"
 unsafe_code = "deny"

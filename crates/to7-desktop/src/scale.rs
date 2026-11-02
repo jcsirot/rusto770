@@ -1,56 +1,15 @@
 //! Fitting a 320 x 200 picture into whatever size the window happens to be.
 //!
-//! # Why the window drives this and not a constant
-//!
-//! 320 x 200 is tiny on a modern display, so a fixed factor is the wrong
-//! shape: the window is resizable and the picture fits itself to it.
-//!
 //! [`fit`] takes the largest **integer** factor that fits and centres the
-//! result. Integer factors and nearest-neighbour keep the pixels crisp;
-//! anything else turns a sharp 8 x 1 attribute cell — which is what the
-//! TO7/70's colour encoding actually is — into mush.
+//! result, nearest-neighbour. Everything here is in **physical** pixels; the
+//! caller asks `winit` for the physical size. [`present`] fills the bands
+//! around the picture with the machine's border colour. Pixels are square.
 //!
-//! # The surface is measured in physical pixels
-//!
-//! On a Retina display a window sized in logical pixels has twice as many
-//! physical ones, and a factor computed against the logical size is half what
-//! it should be. Everything here is in **physical** pixels; the caller is
-//! responsible for asking `winit` for the physical size rather than the
-//! logical one, or the picture is soft on exactly the screens where sharpness
-//! is the point.
-//!
-//! # The letterbox is the machine's border
-//!
-//! Best-fit integer scaling leaves bands around the picture, and the TO7/70
-//! has a real border colour sitting in the MC6846's port that `to7-core`
-//! already exposes. [`present`] fills the bands with it, so a program that
-//! changes the border changes the surround — which is what the real machine
-//! does.
-//!
-//! # The light pen comes back through here
-//!
-//! [`fit`] takes a picture to a window; the light pen needs the journey the
-//! other way — a cursor somewhere in the window, back to the pixel of the
-//! picture it is over. [`Placement::frame_pixel`] undoes exactly what [`fit`]
-//! did: subtract the letterbox offsets, divide by the factor.
-//!
-//! **Only that.** The pen's behaviour is `to7-core`'s and none of it is here:
-//! this crate does not know what a pulse is, when one fires, or what the
-//! counter reads. It knows about window pixels, which is the one thing
-//! `to7-core` must never learn about.
-//!
-//! A cursor over the letterbox is over the *border*, and a cursor outside the
-//! window is nowhere at all. Neither is a pixel of the picture, so both come
-//! back `None` — not a clamped coordinate at the edge, which is what MAME
-//! does and what would make a pen aimed at nothing pulse as though it were
-//! aimed at the corner.
-//!
-//! # What is *not* corrected
-//!
-//! The real machine's pixels are not square: 320 across a 4:3 screen makes
-//! them about 1.2 times taller than wide. Correcting it would mean
-//! independent horizontal and vertical factors, and it is a nicety rather
-//! than a need. The default is square, and the crate's `README.md` says so.
+//! [`Placement::frame_pixel`] undoes exactly what [`fit`] did, for the light
+//! pen: subtract the letterbox offsets, divide by the factor. A cursor over
+//! the letterbox or outside the window is not a pixel of the picture and comes
+//! back `None`, not a clamped coordinate. Design notes are in
+//! `docs/to7-desktop.md`.
 
 use to7_core::Point;
 use to7_core::video::{Frame, HEIGHT, WIDTH};
@@ -75,10 +34,8 @@ impl Placement {
     /// bands, outside the surface, or past the picture's right or bottom edge
     /// — all three being places a light pen sees no picture.
     ///
-    /// Integer division is the whole of the mapping. At factor 4 a four-pixel
-    /// square of the window is one pixel of the machine, and every point in it
-    /// gives the same answer, which is what "this is where the pen is
-    /// pointing" means at that magnification.
+    /// Integer division is the whole of the mapping: at factor 4 a four-pixel
+    /// square of the window is one pixel of the machine.
     #[must_use]
     pub const fn frame_pixel(&self, x: i32, y: i32) -> Option<Point> {
         let (dx, dy) = (x - self.x as i32, y - self.y as i32);
@@ -109,12 +66,10 @@ impl Placement {
 /// The largest integer factor that fits, and the offsets that centre it.
 ///
 /// Never returns a factor below 1: a window smaller than 320 x 200 shows the
-/// picture at one pixel per pixel and clips it, which is better than showing
-/// nothing and far better than a fractional factor.
+/// picture at one pixel per pixel and clips it.
 ///
-/// The offsets are computed from the *scaled* size, so a picture that is wider
-/// than the surface — only possible at factor 1, in a window too small — gets
-/// offset zero rather than an offset that wrapped round.
+/// The offsets are computed from the *scaled* size, so a picture wider than the
+/// surface gets offset zero.
 #[must_use]
 pub const fn fit(surface_width: u32, surface_height: u32) -> Placement {
     let horizontal = surface_width / WIDTH as u32;
@@ -124,8 +79,7 @@ pub const fn fit(surface_width: u32, surface_height: u32) -> Placement {
     } else {
         vertical
     };
-    // `max(1)` is not `const` on a `u32` at this edition's MSRV, hence the
-    // branch. The clamp itself is the point: never zero, never fractional.
+    // `max(1)` is not `const` on a `u32` at this edition's MSRV.
     let factor = if factor == 0 { 1 } else { factor };
 
     let placement = Placement { factor, x: 0, y: 0 };
@@ -141,18 +95,11 @@ pub const BYTES_PER_PIXEL: usize = 4;
 
 /// The sixteen colours as the RGBA bytes a texture wants.
 ///
-/// The colours themselves are `to7-core`'s, taken from MAME's `thomson_m.cpp`
-/// and cited there. Nothing about them is decided here — this is a change of
-/// units and nothing else. Alpha is opaque throughout: the TO7/70 has no
-/// notion of one.
+/// The colours are `to7-core`'s; this is a change of units. Alpha is opaque.
 ///
-/// **Call it once and keep the result.** `to7_core::video::palette()`
-/// *computes* the sixteen colours, a `powf` per component, rather than reading
-/// a table. That is right there — keeping the arithmetic is what keeps the
-/// twelve-bit entries the thing that was transcribed from MAME — and it makes
-/// the function far too expensive to call per pixel. Calling it per pixel is
-/// exactly what this module did at first: 24 million `powf` calls a frame, and
-/// 850 ms to draw one. Hence a table built once and indexed.
+/// **Call it once and keep the result.** `to7_core::video::palette()` computes
+/// the sixteen colours, a `powf` per component, and is far too expensive to
+/// call per pixel.
 #[must_use]
 pub fn palette() -> [[u8; BYTES_PER_PIXEL]; 16] {
     let mut out = [[0u8; BYTES_PER_PIXEL]; 16];
@@ -164,8 +111,8 @@ pub fn palette() -> [[u8; BYTES_PER_PIXEL]; 16] {
 
 /// One palette index as a framebuffer pixel.
 ///
-/// A convenience for a caller that wants a single colour. Anything drawing a
-/// picture wants [`palette`] instead — see the warning there.
+/// For a caller that wants a single colour. Anything drawing a picture wants
+/// [`palette`] instead.
 #[must_use]
 pub fn colour(index: u8) -> [u8; BYTES_PER_PIXEL] {
     palette()[index as usize & 0x0F]
@@ -181,9 +128,7 @@ pub fn colour(index: u8) -> [u8; BYTES_PER_PIXEL] {
 ///
 /// # Panics
 ///
-/// If `out` is not exactly `surface_width * surface_height * 4` long. That is
-/// a mistake in the caller — the surface's own size is what says how big the
-/// buffer is.
+/// If `out` is not exactly `surface_width * surface_height * 4` long.
 pub fn present(frame: &Frame, surface_width: u32, surface_height: u32, out: &mut [u8]) {
     let expected = surface_width as usize * surface_height as usize * BYTES_PER_PIXEL;
     assert_eq!(out.len(), expected, "the buffer is the surface's own size");
@@ -207,9 +152,7 @@ pub fn present(frame: &Frame, surface_width: u32, surface_height: u32, out: &mut
     }
 
     // One source row scaled across, built once and then copied down `factor`
-    // times: nearest-neighbour vertically is repetition, and repetition of a
-    // contiguous run is a memcpy. Doing it a pixel at a time instead is the
-    // same picture several times slower.
+    // times.
     let mut row = vec![0u8; WIDTH * factor * BYTES_PER_PIXEL];
     for y in 0..HEIGHT {
         for x in 0..WIDTH {

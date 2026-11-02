@@ -1,16 +1,9 @@
 //! The ROMs this executable carries inside itself.
 //!
-//! The monitor and the MC6846's internal ROM are 6 KB between them, and a
-//! first launch that begins with "where is your zip" is a first launch that
-//! ends there. They are committed under `bundled/` — which says whose they are
-//! and on what footing, see its `README.md` — and compiled in with
-//! `include_bytes!`, so the sizes are checked by the compiler: it yields a
-//! reference to an array of exactly the file's length, and a file of any other
-//! length does not fit the field.
-//!
-//! `to7-core` is not involved and does not change. It takes bytes, and this is
-//! one more place they can come from, beside `to7_files::romset::load`, which
-//! `--romset` still goes through and which wins when given.
+//! The monitor and the MC6846's internal ROM, committed under `bundled/` (see
+//! its `README.md` for whose they are) and compiled in with `include_bytes!`,
+//! so the compiler checks their sizes. `--romset` goes through
+//! `to7_files::romset::load` instead and wins when given.
 
 use to7_files::Roms;
 

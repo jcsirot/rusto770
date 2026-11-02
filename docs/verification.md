@@ -295,8 +295,12 @@ reset, `1` starts BASIC and `1` with shift does not; at the prompt, `PRINT` and
 shift-`PRINT` both give `PRINT`, and `* + - . , /` under shift give `:;=><?`.
 That last row is a **cross-check**, not just a measurement: those are exactly
 the shifted legends MAME's `INPUT_PORTS` give for the same six keys, so two
-independent sources agree. The shift is the key table's business and not the
-host's, and no digit carries one.
+independent sources agree. The digit row was measured the same way: shift and
+`1` to `9` give `!"#$%&'()` at the BASIC prompt, which is where `"`, `(` and
+`)` come from since the TO7/70 has no key of its own for them, and shift and `0`
+gives a blank, so nothing is mapped to it. `CONTROL` held with a digit, a letter
+or a punctuation key changes nothing about what appears. The shift is the key
+table's business and not the host's, and no digit carries one.
 
 Presentation had to be measured too. It started on `softbuffer`, the smaller
 dependency and the right first choice, and that does not hold: its `present`
@@ -304,6 +308,14 @@ costs about 12.5 ns a pixel on macOS, so a Retina 4x window is 52 ms against a
 19.968 ms frame — half the frames were being dropped. `pixels` carries the
 buffer to the GPU instead; the scaling stays ours, and tested. Drops went from
 699 in 1430 to 110 in 1020, all of them in the first two seconds.
+
+Two more measurements came out of the same window. Drawing the picture called
+`to7_core::video::palette()` once per pixel, which computes the colours rather
+than reading a table: 24 million `powf` calls and 850 ms a frame, which is why the
+table is built once. And a stutter in a pair of USB earphones was diagnosed with
+`RUSTO770_SOUND_STATS`, which times the machine's side of the sound buffer and the
+card's side separately: it was one 100 ms stall of the event loop, and the rest of
+it the machine's own key click.
 
 ## Light pen
 

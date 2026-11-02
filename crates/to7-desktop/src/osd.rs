@@ -1,37 +1,12 @@
 //! Short messages written over the picture for a moment, to say that something
 //! the user asked for has happened.
 //!
-//! # Why
-//!
-//! Saving a state, loading one and taking a screenshot used to answer with a
-//! line on stderr and nothing else. From a terminal that is enough; from the
-//! `.app` or the Windows installer there is no terminal, and a key press with
-//! no visible effect looks like a key press that did nothing. Failures already
-//! have a dialog of their own — see `Emulator::complain` in the binary — so
-//! what is said here is that things went **right**, and it goes away by
-//! itself after a couple of seconds.
-//!
-//! # Drawn over the window, never into the machine's frame
-//!
-//! A message is drawn into the window's buffer **after** `scale::present` has
-//! put the picture there, and the machine's `Frame` is never touched. That is
-//! not a detail. `to7-core` renders palette indices and stops there; a frame
-//! with a message in it would be a frame the machine never produced. And a
-//! screenshot reads the frame again from the machine, so a message on screen
-//! can never end up in the PNG — including the message that says the
-//! screenshot was taken.
-//!
-//! The letters are scaled by the same integer factor as the picture, so they
-//! are made of the same size of pixel as what they sit on, and the text has
-//! the machine's own grain rather than a host font's.
-//!
-//! # The font
-//!
-//! A bitmap font of its own, in the private `font` module, which is the only
-//! code that knows how a glyph is stored. No font dependency, no host font,
-//! nothing read from the ROMs: the ROM's character set is the machine's, and
-//! where it lives is a fact about the machine that a frontend has no business
-//! knowing.
+//! A message goes away by itself after [`DURATION`]. It is drawn into the
+//! window's buffer **after** `scale::present` has put the picture there, and
+//! the machine's `Frame` is never touched, so a message never ends up in a
+//! screenshot. The letters are scaled by the same integer factor as the
+//! picture. The font is the private `font` module. Design notes are in
+//! `docs/to7-desktop.md`.
 
 mod font;
 
@@ -46,10 +21,8 @@ pub const DURATION: Duration = Duration::from_secs(2);
 /// The message on screen, and since when.
 ///
 /// One at a time: a new one replaces the old and starts its own
-/// [`DURATION`], so saving twice in a row shows the second for as long as the
-/// first. `Osd::default()` holds nothing. The time is always handed in rather
-/// than read here, which is what lets the tests cross the end of a message
-/// without waiting for it.
+/// [`DURATION`]. `Osd::default()` holds nothing. The time is handed in, not
+/// read here.
 #[derive(Debug, Default)]
 pub struct Osd {
     shown: Option<(String, Instant)>,
@@ -69,15 +42,14 @@ pub fn loaded(slot: Slot) -> String {
 
 /// What is shown when `slot` is asked for and holds nothing.
 ///
-/// Not a failure, so it has no dialog; this is the only sign of it outside
-/// the terminal.
+/// Not a failure, so it has no dialog.
 #[must_use]
 pub fn empty(slot: Slot) -> String {
     format!("SLOT {} IS EMPTY", slot.number())
 }
 
 /// What is shown once a screenshot has been written. It does not name the
-/// file — the font has no lower case — and stderr still does.
+/// file; stderr does.
 #[must_use]
 pub fn screenshot() -> String {
     String::from("SCREENSHOT SAVED")
@@ -183,9 +155,7 @@ mod tests {
     use super::*;
 
     /// Every message the emulator can show, for every slot, is made of
-    /// characters the font has. The font is a small subset on purpose, and a
-    /// message with a character outside it would show a gap on screen and say
-    /// nothing anywhere else: the binary that shows it has no tests.
+    /// characters the font has.
     #[test]
     fn every_message_can_be_drawn() {
         let messages = Slot::all()

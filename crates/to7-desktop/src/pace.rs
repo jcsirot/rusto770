@@ -1,47 +1,10 @@
 //! When the next frame is due, and what to do when the host has fallen behind.
 //!
-//! # Pace on the machine's clock, not the display's
-//!
-//! The TO7/70 runs at 1 MHz and a frame is 19 968 cycles, so 50.08 Hz. The
-//! host's display is 60 Hz, or 120, or something else entirely, and none of
-//! them divides. Presenting once per host refresh would run the machine at the
-//! wrong speed; presenting once per *machine* frame and waiting for the
-//! machine's own deadline runs it at the right one.
-//!
-//! # Every deadline is measured from one origin
-//!
-//! Frame *n* is due at `n * FRAME` after the loop started, and that is a
-//! multiplication rather than a running sum. Adding a frame's worth to "now"
-//! each time would accumulate every overshoot — and `thread::sleep` overshoots
-//! by up to a millisecond, which is 5 % of a frame. After a few thousand
-//! frames a sum has drifted visibly; a product cannot drift at all.
-//!
-//! # When the host stalls, drop rather than catch up
-//!
-//! A stall — a window drag, a compositor hiccup, the machine being paused by
-//! the debugger — leaves several deadlines already past. Two answers exist:
-//! run the missed frames back to back until emulated time catches up with wall
-//! time, or abandon them and carry on from now.
-//!
-//! **This drops them**, and the sound did not change that — though it was the
-//! first thing that might have. Catching up makes the machine visibly lurch,
-//! and a sound card consuming samples at a fixed rate does not need the
-//! machine to make up for lost time: it needs a supply that does not run dry
-//! in the ordinary course of things, and a decision about what to play when it
-//! does. Both are [`crate::audio`]'s.
-//!
-//! Dropped frames are frames the machine never ran, so they leave no samples
-//! behind. The buffer runs dry, holds its last sample — already filtered, so
-//! close to silence — and plays again once it has three frames in hand: a gap
-//! of a few tens of milliseconds, where the stall was. Catching up instead
-//! would hand the buffer a burst of frames at once, which overflows it and is
-//! cut down to the same margin anyway: the same gap, plus a lurch on the
-//! screen.
-//!
-//! What the sound card *does* need is for the two clocks to stay in step over
-//! a long session, and pacing is not where that happens either. The host's
-//! clock and the card's quartz differ by some tens of parts per million, and
-//! the buffer takes up the difference, between its margin and its ceiling.
+//! The TO7/70 runs at 1 MHz and a frame is 19 968 cycles, so 50.08 Hz. Frame
+//! *n* is due at `n * FRAME` after the loop started, measured from one origin.
+//! A frame more than one `FRAME` late is abandoned along with the ones in
+//! between, and the loop resumes at the next frame still ahead. Design notes
+//! are in `docs/to7-desktop.md`.
 
 use std::time::Duration;
 
@@ -50,14 +13,13 @@ pub const CYCLES_PER_FRAME: u32 = to7_core::frame::CYCLES_PER_FRAME;
 
 /// How long one frame lasts on the wall clock.
 ///
-/// The 6809 in a TO7/70 is clocked at 1 MHz, so one cycle is one microsecond
-/// and 19 968 cycles are 19.968 ms — 50.08 Hz, which is the machine's real
-/// refresh rate and not a rounded 50.
+/// One cycle is one microsecond at 1 MHz, so 19 968 cycles are 19.968 ms:
+/// 50.08 Hz, not a rounded 50.
 pub const FRAME: Duration = Duration::from_nanos(CYCLES_PER_FRAME as u64 * 1_000);
 
 /// When frame `number` is due, measured from the moment the loop started.
 ///
-/// A product, not a sum: see the module documentation.
+/// A product of the frame number, not a running sum.
 #[must_use]
 pub fn due(number: u64) -> Duration {
     Duration::from_nanos(number.saturating_mul(FRAME.as_nanos() as u64))
@@ -71,20 +33,14 @@ pub enum Pace {
     /// Due, or a little past due. Run it now.
     Run,
     /// So far past due that the frames in between are abandoned. The loop
-    /// carries on at frame `resume`, and `dropped` is how many it gave up —
-    /// worth counting, because a frontend that silently drops frames is one
-    /// nobody can tell is running slowly.
+    /// carries on at frame `resume`, and `dropped` is how many it gave up.
     Behind { resume: u64, dropped: u64 },
 }
 
 /// What to do about frame `number`, given how long the loop has been running.
 ///
-/// The threshold for giving up is one whole frame: being a little late is
-/// normal — a sleep that overshot, a present that took longer than usual — and
-/// the answer to it is simply to run at once, which lets the next deadline pull
-/// the loop back into step. Being more than a frame late means the deadlines in
-/// between can no longer be met at all, and pretending otherwise just moves the
-/// backlog forward.
+/// The threshold for giving up is one whole frame; less late than that runs
+/// at once.
 #[must_use]
 pub fn pace(elapsed: Duration, number: u64) -> Pace {
     let due = due(number);
@@ -94,8 +50,7 @@ pub fn pace(elapsed: Duration, number: u64) -> Pace {
     if late < FRAME {
         return Pace::Run;
     }
-    // Where the loop *should* be by now, plus one: the frame that is next due
-    // rather than the one that is already late.
+    // Where the loop should be by now, plus one: the frame that is next due.
     let resume = (elapsed.as_nanos() / FRAME.as_nanos()) as u64 + 1;
     Pace::Behind {
         resume,
@@ -105,37 +60,23 @@ pub fn pace(elapsed: Duration, number: u64) -> Pace {
 
 /// How much of a wait to hand to `thread::sleep`, and how much to spin out.
 ///
-/// `thread::sleep` lands within a millisecond or so at best, which is 5 % of a
-/// frame: sleeping the whole remaining time overshoots the deadline about as
-/// often as it meets it. Sleeping a margin short of it and spinning the rest
-/// costs a sliver of one core and lands where the arithmetic says.
-///
-/// A wait shorter than the margin is all spin, and a spin is never longer than
-/// the margin.
+/// The sleep is `remaining` less [`SPIN_MARGIN`]. A wait shorter than the
+/// margin is all spin, and a spin is never longer than the margin.
 #[must_use]
 pub fn split(remaining: Duration) -> (Duration, Duration) {
     let sleep = remaining.saturating_sub(SPIN_MARGIN);
     (sleep, remaining - sleep)
 }
 
-/// How much of a frame is spun rather than slept.
-///
-/// Two milliseconds is comfortably more than the millisecond a sleep is
-/// typically late by, and a tenth of a frame — so the spin is short enough not
-/// to matter and long enough to absorb the overshoot.
+/// How much of a wait is spun rather than slept: two milliseconds.
 pub const SPIN_MARGIN: Duration = Duration::from_millis(2);
 
 /// Runs one frame's worth of cycles, `step` by `step`, and says how far the
 /// last instruction ran past the frame's end.
 ///
 /// `carry` is what the previous frame overran by, and it counts towards this
-/// one. An instruction cannot be stopped part-way, so every frame overruns by
-/// up to one instruction; started from zero each time, the overruns would
-/// add up — a loop of two- and three-cycle instructions runs 19 970 cycles a
-/// frame, a tenth of a millisecond ahead every second. The picture cannot show
-/// that; the sound card can, as samples it was not expecting, and that is why
-/// the carry exists. Over any number of frames the machine now runs as many
-/// cycles as the frames hold, to within one instruction.
+/// one. Over any number of frames the machine runs as many cycles as the
+/// frames hold, to within one instruction.
 ///
 /// `step` runs one instruction and returns what it cost. Its error stops the
 /// frame where it is and is handed back: whatever stopped the CPU is the
@@ -180,8 +121,7 @@ mod tests {
         );
     }
 
-    /// Without the carry the same loop gains on the frames: this is the
-    /// arithmetic the carry exists to stop, written out.
+    /// Without the carry the same loop gains on the frames.
     #[test]
     fn starting_every_frame_from_zero_would_gain_on_the_clock() {
         let mut total = 0u64;
@@ -236,9 +176,7 @@ mod tests {
         }
     }
 
-    /// Eighteen hours of frames: the product still holds where a `u32` of
-    /// frames would not, and where a running sum would have drifted by
-    /// minutes.
+    /// The product still holds far past a `u32` of frames.
     #[test]
     fn the_deadline_holds_far_past_a_thirty_two_bit_frame_count() {
         for number in [1_000_000u64, 3_000_000, 5_000_000_000] {

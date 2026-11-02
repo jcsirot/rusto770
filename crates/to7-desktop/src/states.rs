@@ -4,7 +4,7 @@
 //! What a snapshot holds is `to7-core`'s, and what its file looks like —
 //! header, checksum, how a slot's name is made — is `to7_files::savestate`'s.
 //! The one thing decided here is the directory, and it is the platform that
-//! decides it.
+//! decides it. Design notes are in `docs/to7-desktop.md`.
 //!
 //! # Where they are kept
 //!
@@ -18,19 +18,14 @@
 //! | Windows | the roaming `AppData` known folder, normally `C:\Users\<name>\AppData\Roaming\rusto770\saves` |
 //!
 //! The platform is asked through `dirs`, whose `data_dir` is exactly that
-//! table. **Data, not state**: the XDG spec's state directory is for what can
-//! be lost without much harm — histories, logs — and a save state is something
-//! a person made on purpose and would copy to another machine.
+//! table.
 //!
 //! `--save-dir` replaces the whole path. With neither — no flag, and a
 //! platform that reports no data directory, which on Unix means no home
 //! directory at all — there is nowhere, and saving says so and names the flag.
-//! It does **not** fall back on the working directory: a save written
-//! wherever the program happened to be started from is a save nobody finds
-//! again.
+//! It does not fall back on the working directory.
 //!
-//! Nothing is created at start-up. The directory appears with the first save,
-//! so running the emulator once leaves nothing behind.
+//! Nothing is created at start-up. The directory appears with the first save.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -50,9 +45,7 @@ pub const SLOTS: usize = (Slot::LAST - Slot::FIRST + 1) as usize;
 /// Where save states go: `flag` if one was given, otherwise `rusto770/saves`
 /// inside `data_dir`, otherwise nowhere.
 ///
-/// `data_dir` is taken as an argument rather than asked for here, so that the
-/// rule can be tested without the host's own directories: the binary passes
-/// `dirs::data_dir()`.
+/// `data_dir` is an argument; the binary passes `dirs::data_dir()`.
 #[must_use]
 pub fn save_dir(flag: Option<&Path>, data_dir: Option<PathBuf>) -> Option<PathBuf> {
     flag.map(Path::to_path_buf)
@@ -133,7 +126,7 @@ impl Shelf {
     /// Which of this configuration's slots hold a file, indexed by [`index`].
     ///
     /// Only this configuration's: another ROM or cartridge's slots in the same
-    /// directory are not offered, because they could not be loaded.
+    /// directory are not counted.
     #[must_use]
     pub fn occupied(&self) -> [bool; SLOTS] {
         let mut occupied = [false; SLOTS];
@@ -171,7 +164,7 @@ mod tests {
         );
     }
 
-    /// No flag and no data directory is nowhere — not the working directory.
+    /// No flag and no data directory is nowhere.
     #[test]
     fn with_neither_there_is_nowhere_and_saying_so_names_the_flag() {
         assert_eq!(save_dir(None, None), None);

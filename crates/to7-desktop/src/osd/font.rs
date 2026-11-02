@@ -6,36 +6,25 @@
 //! The bitmaps are copied from `font8x8_basic.h` in
 //! [dhepper/font8x8](https://github.com/dhepper/font8x8), which its README
 //! puts in the **public domain**. That README traces them to an assembler
-//! file by Marcel Sondaar holding IBM's public-domain VGA fonts: this is the
-//! PC's text-mode lettering. Public domain asks for nothing in return, so
-//! nothing here conflicts with the project's Apache-2.0; the source is named
-//! anyway, because a table of bytes with no provenance is one nobody can check
-//! or replace.
+//! file by Marcel Sondaar holding IBM's public-domain VGA fonts.
 //!
 //! Only the characters the messages use are here — capitals, digits, the
 //! space and `-`, `.` and `:` — copied byte for byte, so that any of them can
-//! be compared with the original line it came from. Copied rather than taken
-//! as a dependency: the `font8x8` crate exists and carries the same table, and
-//! forty lines of data do not justify one.
+//! be compared with the original line it came from.
 //!
 //! # How a glyph is stored
 //!
 //! Eight bytes, one per row, top row first. Within a row **bit 0 is the
 //! leftmost pixel**, as in the source — the opposite of the order binary is
 //! written in, so `0b0000_1100` is `..##....` on screen. The bytes are kept in
-//! the source's order rather than reversed by hand: a transformation applied
-//! to forty glyphs is forty chances to get one wrong, and a copy that no
-//! longer matches its original cannot be checked against it.
+//! the source's order.
 //!
 //! Every glyph leaves its last row and its last column dark, so characters
 //! set side by side every [`WIDTH`] pixels are already spaced.
 //!
-//! # Changing it
-//!
-//! Nothing outside this file sees a byte. The drawing code asks [`Glyph::lit`]
-//! whether a pixel is on, and sizes things by [`WIDTH`] and [`HEIGHT`], so
-//! another font — another bit order, another height — means replacing this
-//! file and its test, and nothing else.
+//! Nothing outside this file sees a byte: the drawing code asks [`Glyph::lit`]
+//! whether a pixel is on, and sizes things by [`WIDTH`] and [`HEIGHT`].
+//! Design notes are in `docs/to7-desktop.md`.
 
 /// One character of the font, as the drawing code sees it: a grid of pixels
 /// that are on or off, and nothing about how they are stored.

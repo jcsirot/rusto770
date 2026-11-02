@@ -375,7 +375,8 @@ of the evidence, and how to run it. It is not a development log. The detail
 lives in `docs/`: `verification.md` holds the evidence for each subsystem,
 `architecture.md` the workspace-level design decisions, one `<crate>.md` per
 crate for that crate's own design notes and open questions (`m6809.md`, `asm6809.md`,
-`to7-core.md`, `to7-files.md`, `to7-tools.md`, `to7-dev-tools.md`), `build.md` the release build, and
+`to7-core.md`, `to7-files.md`, `to7-tools.md`, `to7-dev-tools.md`,
+`to7-desktop.md`), `build.md` the release build, and
 `corpus-from-mame.md`, `cassette.md` and `savestate.md` their own subjects.
 
 Every claim says what backs it, and the words are not interchangeable:
@@ -466,6 +467,8 @@ Open questions live in the design document of the crate they concern, under a
 "Known open questions" heading: [`docs/m6809.md`](docs/m6809.md) for the CPU,
 [`docs/to7-core.md`](docs/to7-core.md) for the machine,
 [`docs/to7-files.md`](docs/to7-files.md) for the file handling,
-[`docs/to7-dev-tools.md`](docs/to7-dev-tools.md) for the developer tools.
+[`docs/to7-tools.md`](docs/to7-tools.md) for the converters,
+[`docs/to7-dev-tools.md`](docs/to7-dev-tools.md) for the developer tools,
+[`docs/to7-desktop.md`](docs/to7-desktop.md) for the frontend.
 When a question is settled, move the answer into the same document's design
 notes and delete the question. Do not leave one in source comments.
