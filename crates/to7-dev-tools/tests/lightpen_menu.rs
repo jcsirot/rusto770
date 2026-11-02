@@ -1,35 +1,11 @@
-//! The monitor's own light pen routine, run against our pen.
+//! The monitor's own light pen routine, run against our pen: boot with BASIC in
+//! the slot, point the pen at the menu's second entry, let the routine draw its
+//! target, point at the target, and read `$60D2`. The monitor writes 17 there —
+//! `TO7_LIGHTPEN_DECAL` in `thomson.cpp`, "horizontal lightpen shift, stored in
+//! $60D2".
 //!
-//! # Why this test is worth its three seconds
-//!
-//! Everything else about the pen is checked against arithmetic we wrote from
-//! MAME's sources. This is the only check that goes through **code nobody
-//! here wrote**: the TO7/70 monitor's light pen calibration, in the ROM,
-//! reading our gate array and coming to its own conclusion.
-//!
-//! The conclusion is a number, and it is one MAME happens to name.
-//! `thomson.cpp` defines `TO7_LIGHTPEN_DECAL` as 17 and comments it
-//! "horizontal lightpen shift, **stored in $60D2**". So: boot with BASIC in
-//! the slot, point the pen at the menu's second entry, let the routine draw
-//! its target, point at the target, and read `$60D2`. If the geometry is right
-//! the monitor writes 17 there — the same 17, arrived at from the other side.
-//!
-//! An off-by-one anywhere in the pen's arithmetic moves that number by one,
-//! and the sweep in `to7_core::lightpen`'s own tests cannot see it: they check
-//! our formula against itself, and this checks it against the machine it was
-//! written for.
-//!
-//! # Why it skips instead of failing
-//!
-//! Same reason as `boot_score.rs`: it needs the ROMs and the BASIC cartridge
-//! image, neither of which is redistributable and neither of which is in this
-//! repository. Failing would punish anyone cloning it.
-//!
-//! # Nothing here is compared against MAME
-//!
-//! MAME never ran. The 17 is a constant read out of its source and confirmed
-//! by a ROM, which is a different and weaker thing than a byte-for-byte
-//! comparison of two running machines — and the milestone's summary says so.
+//! It needs the ROMs and the BASIC cartridge image; absent either it skips. The
+//! design notes are in `docs/to7-dev-tools.md`.
 
 use std::path::{Path, PathBuf};
 
@@ -52,8 +28,8 @@ const ENTRY_TWO: (u16, u16) = (4, 107);
 /// middle of the screen, and the pen goes on its left-hand pixel.
 const TARGET: (u16, u16) = (158, 100);
 
-/// What the monitor writes at [`DECAL_BYTE`] when it is satisfied, and what
-/// `TO7_LIGHTPEN_DECAL` is.
+/// What the monitor writes at [`DECAL_BYTE`] when it is satisfied:
+/// `TO7_LIGHTPEN_DECAL`.
 const EXPECTED_DECAL: u8 = 17;
 
 /// How far to boot before the menu is up, on MAME's counter. The same cycle
@@ -87,7 +63,7 @@ fn the_monitors_calibration_routine_measures_our_pen_at_seventeen() {
         Configuration::from_cartridge(Some(&cartridge)).expect("the image is present and legal");
 
     let moves = [
-        // On the entry's box, which is what chooses it.
+        // On the entry's box.
         Move {
             at: Point::new(ENTRY_TWO.0, ENTRY_TWO.1),
             contact: true,

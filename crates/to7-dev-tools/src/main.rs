@@ -86,8 +86,7 @@ enum Command {
         #[arg(long, default_value_t = 32)]
         cases_per_op: u32,
         /// Which sweep to generate. `control` writes only the `control-NN`
-        /// batches and leaves the others' files alone, which is how the
-        /// control corpus is added without running MAME on the rest again.
+        /// batches and leaves the others' files alone.
         #[arg(long, value_enum, default_value_t = Sweep::All)]
         sweep: Sweep,
     },
@@ -105,21 +104,17 @@ enum Command {
         #[arg(long, default_value = "work")]
         out_dir: PathBuf,
         /// How long to let the machine run, as MAME's `gtime` counts it.
-        ///
-        /// Named after the command and not after a unit: `gtime 500` produces
-        /// a capture ending at 1 280 008 cycles, which is not the 500 000 that
-        /// 500 milliseconds at 1 MHz would be, and this project does not
-        /// interpret the difference. **A capture is identified by the cycle
-        /// count it ends at**, which its last line carries.
+        /// Named after the command and not after a unit: `gtime 500` produces a
+        /// capture ending at 1 280 008 cycles. **A capture is identified by the
+        /// cycle count it ends at**, which its last line carries.
         ///
         /// The default reproduces the committed boot score: 312 287
-        /// instructions, 24 MB. Raise it when there is something past that
-        /// worth comparing.
+        /// instructions, 24 MB.
         #[arg(long, default_value_t = boot::DEFAULT_GTIME)]
         gtime: boot::Gtime,
-        /// The cartridge image to put in the slot, an `.m7` file. An empty
-        /// slot — no `--cartridge` — is the machine every milestone before
-        /// the fourth measured, and its artefacts keep their old names.
+        /// The cartridge image to put in the slot, an `.m7` file. Without it
+        /// the slot is empty, and the artefacts keep the names they have for
+        /// an empty slot.
         #[arg(long)]
         cartridge: Option<PathBuf>,
     },
@@ -137,9 +132,9 @@ enum Command {
         /// How much to trace from there. 100 is about 40 000 instructions.
         #[arg(long, default_value_t = 100)]
         length: boot::Gtime,
-        /// The cartridge image to put in the slot, an `.m7` file. An empty
-        /// slot — no `--cartridge` — is the machine every milestone before
-        /// the fourth measured, and its artefacts keep their old names.
+        /// The cartridge image to put in the slot, an `.m7` file. Without it
+        /// the slot is empty, and the artefacts keep the names they have for
+        /// an empty slot.
         #[arg(long)]
         cartridge: Option<PathBuf>,
     },
@@ -156,9 +151,9 @@ enum Command {
         /// refused, because it would leave a stretch nobody checked.
         #[arg(long, default_value_t = boot::VERIFIED_THROUGH_CYCLE)]
         verified_through: u64,
-        /// The cartridge image to put in the slot, an `.m7` file. An empty
-        /// slot — no `--cartridge` — is the machine every milestone before
-        /// the fourth measured, and its artefacts keep their old names.
+        /// The cartridge image to put in the slot, an `.m7` file. Without it
+        /// the slot is empty, and the artefacts keep the names they have for
+        /// an empty slot.
         #[arg(long)]
         cartridge: Option<PathBuf>,
     },
@@ -173,9 +168,9 @@ enum Command {
         /// stops changing; the default is the one that was picked that way.
         #[arg(long, default_value_t = video::DEFAULT_GTIME)]
         gtime: boot::Gtime,
-        /// The cartridge image to put in the slot, an `.m7` file. An empty
-        /// slot — no `--cartridge` — is the machine every milestone before
-        /// the fourth measured, and its artefacts keep their old names.
+        /// The cartridge image to put in the slot, an `.m7` file. Without it
+        /// the slot is empty, and the artefacts keep the names they have for
+        /// an empty slot.
         #[arg(long)]
         cartridge: Option<PathBuf>,
         /// A key to hold down from reset, by name — `1`, `e`, `shift`. May be
@@ -196,7 +191,7 @@ enum Command {
     /// Runs our machine alone and reports when video RAM stops changing.
     ///
     /// No MAME and no trace: this is what chooses the cycle a capture is taken
-    /// at, instead of guessing one and finding out after a MAME run.
+    /// at.
     VideoSettle {
         #[arg(long, default_value = "roms/to770.zip")]
         romset: PathBuf,
@@ -206,9 +201,9 @@ enum Command {
         /// How often to look at video RAM.
         #[arg(long, default_value_t = 100_000)]
         every: u64,
-        /// The cartridge image to put in the slot, an `.m7` file. An empty
-        /// slot — no `--cartridge` — is the machine every milestone before
-        /// the fourth measured, and its artefacts keep their old names.
+        /// The cartridge image to put in the slot, an `.m7` file. Without it
+        /// the slot is empty, and the artefacts keep the names they have for
+        /// an empty slot.
         #[arg(long)]
         cartridge: Option<PathBuf>,
         /// A key to hold down from reset, by name — `1`, `e`, `shift`. May be
@@ -233,9 +228,9 @@ enum Command {
         /// Where the rendered screen goes.
         #[arg(long, default_value = "work/screen.png")]
         png: PathBuf,
-        /// The cartridge image to put in the slot, an `.m7` file. An empty
-        /// slot — no `--cartridge` — is the machine every milestone before
-        /// the fourth measured, and its artefacts keep their old names.
+        /// The cartridge image to put in the slot, an `.m7` file. Without it
+        /// the slot is empty, and the artefacts keep the names they have for
+        /// an empty slot.
         #[arg(long)]
         cartridge: Option<PathBuf>,
         /// A key to hold down from reset, by name — `1`, `e`, `shift`. May be
@@ -272,12 +267,10 @@ enum Command {
     /// Points the light pen at the running machine and reports what the
     /// monitor did about it.
     ///
-    /// No MAME and no comparison: an observation of our own machine, which is
-    /// the only way to find out what a ROM nobody here wrote does when a pen
-    /// is pointed at it.
+    /// No MAME and no comparison: an observation of our own machine.
     Pen(PenOptions),
-    /// Runs the stand-in machine against MAME's boot trace and reports how
-    /// many instructions agree.
+    /// Runs our machine against MAME's boot trace and reports how many
+    /// instructions agree.
     Boot {
         /// MAME's trace, as `run-boot.sh` leaves it. Defaults to the one this
         /// configuration's scripts write.
@@ -286,9 +279,9 @@ enum Command {
         /// The MAME romset zip holding the monitor and the MC6846's ROM.
         #[arg(long, default_value = "roms/to770.zip")]
         romset: PathBuf,
-        /// The cartridge image to put in the slot, an `.m7` file. An empty
-        /// slot — no `--cartridge` — is the machine every milestone before
-        /// the fourth measured, and its artefacts keep their old names.
+        /// The cartridge image to put in the slot, an `.m7` file. Without it
+        /// the slot is empty, and the artefacts keep the names they have for
+        /// an empty slot.
         #[arg(long)]
         cartridge: Option<PathBuf>,
     },
@@ -304,9 +297,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// One arm per subcommand, each a call. It passed a hundred lines when
-/// `img-to-k7` was added, and cutting it in two would only mean choosing
-/// which half of an alphabetical list to look in.
+/// One arm per subcommand, each a call.
 #[allow(clippy::too_many_lines)]
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     match Cli::parse().command {
@@ -422,15 +413,12 @@ fn generate(
     which: Sweep,
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out_dir)?;
-    // MAME resolves the trace path against its own working directory, which is
-    // not ours: an absolute path is what makes a run reproducible from
-    // anywhere.
+    // MAME resolves the trace path against its own working directory: an
+    // absolute path makes a run reproducible from anywhere.
     let absolute = std::path::absolute(out_dir)?;
     let trace_dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
 
-    // Only the selected sweeps are regenerated, and only theirs are cleared:
-    // what an earlier run left under the same prefix would otherwise be
-    // harvested along with the new batches.
+    // Only the selected sweeps are regenerated, and only theirs are cleared.
     let mut batches = Vec::new();
     if which != Sweep::Control {
         batch::remove_stale(out_dir, "batch")?;
@@ -463,10 +451,8 @@ fn generate(
     Ok(())
 }
 
-/// The shell script that runs MAME once per batch.
-///
-/// It stops at the first batch that produces no trace rather than carrying on
-/// and leaving the harvester to discover the gap later.
+/// The shell script that runs MAME once per batch. It stops at the first batch
+/// that produces no trace.
 fn runner_script(batches: &[batch::Batch], trace_dir: &str) -> String {
     let mut s = String::from(
         "#!/bin/sh\n\
@@ -511,8 +497,7 @@ fn run_harvest(work_dir: &Path, corpus_dir: &Path) -> Result<(), Box<dyn std::er
     }
 
     // `write_tree` rebuilds every group directory from what was harvested, so a
-    // `work/` holding only one sweep would delete the other's corpus. Refuse
-    // before anything is touched.
+    // `work/` holding only one sweep is refused before anything is touched.
     let missing = harvest::missing_opcodes(&harvested.cases);
     if !missing.is_empty() {
         return Err(format!(
@@ -527,16 +512,13 @@ fn run_harvest(work_dir: &Path, corpus_dir: &Path) -> Result<(), Box<dyn std::er
     let written = corpus::write_tree(corpus_dir, &harvested.cases)?;
     println!("\n{} cases in {} files", harvested.cases.len(), written);
 
-    // Correctness is checked everywhere else in this pipeline. This is the one
-    // measure of *richness* -- the `CLR` incident produced a corpus in which
-    // every case was correct and a long tail of them tested almost nothing.
+    // The measure of richness: see `coverage`.
     println!("\ncoverage:\n{}", harvested.coverage);
     if let Err(reasons) = coverage::check(&harvested.coverage) {
         return Err(format!("the corpus is thinner than it should be:\n  {reasons}").into());
     }
 
-    // The same for the control sweep: a branch that is never taken is a green
-    // sweep that tests half of what it claims.
+    // The same for the control sweep.
     let branches = coverage::measure_branches(&harvested.cases);
     if !branches.paths.is_empty() {
         println!("\nbranches:\n{branches}");
@@ -545,8 +527,7 @@ fn run_harvest(work_dir: &Path, corpus_dir: &Path) -> Result<(), Box<dyn std::er
         }
     }
 
-    // The expected discard count is zero, and a non-zero one is a fact about
-    // the machine rather than noise to absorb. Say so with an exit code.
+    // The expected discard count is zero; a non-zero one is an exit code.
     let discards: usize = harvested.batches.iter().map(|b| b.discards).sum();
     if discards == 0 {
         Ok(())
@@ -562,8 +543,8 @@ fn boot_script(
     config: &Configuration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out_dir)?;
-    // MAME resolves both paths against its own working directory, which is not
-    // ours: absolute paths are what make the capture reproducible.
+    // MAME resolves both paths against its own working directory: absolute
+    // paths make the capture reproducible.
     let absolute = std::path::absolute(out_dir)?;
     let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
     let trace_file = format!("{dir}/{}.tr", config.artefact("boot"));
@@ -580,8 +561,8 @@ fn boot_script(
         &boot::runner_script(&script_file, &trace_file, cart.as_deref()),
     )?;
     std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755))?;
-    // Beside the capture, and before it: MAME's trace cannot say what machine
-    // produced it, so this is what stops it being compared against another.
+    // Beside the capture, and before it: the sidecar says what machine produced
+    // the trace.
     let sidecar = Fingerprint::sidecar_of(Path::new(&trace_file));
     config.fingerprint().write(&sidecar)?;
 
@@ -593,8 +574,7 @@ fn boot_script(
 
 /// The cartridge image's absolute path, for MAME's command line.
 ///
-/// MAME resolves it against `MAME_HOME`, which is not our working directory,
-/// so a relative path would either miss or find the wrong file.
+/// MAME resolves it against `MAME_HOME`, which is not our working directory.
 fn cartridge_path(config: &Configuration) -> Result<Option<String>, Box<dyn std::error::Error>> {
     let Some(image) = &config.cartridge else {
         return Ok(None);
@@ -674,8 +654,7 @@ fn run_window(
     }
 
     // The high-water mark only moves when the window agreed all the way
-    // through, and it only ever moves *forward*: a window that ended before
-    // the mark proved something already proved.
+    // through, and only forward.
     match run.window.outcome.divergence {
         Divergence::ReferenceExhausted if run.window.end > verified_through => println!(
             "\nverified through cycle {} — raise VERIFIED_THROUGH_CYCLE to it",
@@ -709,9 +688,7 @@ fn run_boot(
         );
     }
 
-    // One division, no false positives: no 6809 instruction costs fewer than
-    // two cycles, so a lower mean means something is miscounting rather than
-    // that the machine is fast.
+    // No 6809 instruction costs fewer than two cycles.
     if let Some(rate) = run.outcome.implausible_cycle_rate() {
         return Err(format!(
             "{rate:.2} cycles per instruction, and no 6809 averages under \
@@ -724,10 +701,6 @@ fn run_boot(
 }
 
 /// Everything the `pen` command takes.
-///
-/// A struct rather than a variant's fields so that the dispatch stays one
-/// line: what the pen does is a sequence, and a sequence needs more knobs than
-/// a `match` arm can carry legibly.
 #[derive(Debug, clap::Args)]
 struct PenOptions {
     #[arg(long, default_value = "roms/to770.zip")]
@@ -753,9 +726,9 @@ struct PenOptions {
     after: u64,
     /// Move the pen here afterwards and keep running.
     ///
-    /// The menu's second entry is chosen by pointing at its box; what is
-    /// behind it is the monitor's calibration routine, which draws a target at
-    /// `158,100` and wants the pen on it. One aim cannot show both.
+    /// The menu's second entry is chosen by pointing at its box; what is behind
+    /// it is the monitor's calibration routine, which draws a target at
+    /// `158,100` and wants the pen on it.
     #[arg(long, value_name = "X,Y", value_parser = parse_point)]
     then: Option<(u16, u16)>,
     /// How long to run after that move.
@@ -768,10 +741,8 @@ struct PenOptions {
 
 /// A point of the picture on a command line, as `X,Y` in decimal.
 ///
-/// Refused rather than clamped if it is not on the picture: aiming a light pen
-/// at the border is a thing you can do, and `to7-core` calls it aiming at
-/// nothing — but writing `--at 400,300` and getting the bottom-right corner
-/// would be the tool guessing.
+/// Refused if it is not on the picture: `--at 400,300` is not clamped to the
+/// corner.
 fn parse_point(text: &str) -> Result<(u16, u16), String> {
     let (x, y) = text
         .split_once(',')
@@ -805,12 +776,10 @@ fn video_script(
     config: &Configuration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // A configuration's dumps live apart from another's, and the sidecar goes
-    // in with them: eight kilobytes named `vram-forme.bin` say nothing about
-    // the machine that produced them.
+    // in with them.
     let dumps = video::dumps_dir(out_dir, config);
     std::fs::create_dir_all(&dumps)?;
-    // MAME resolves every path against its own working directory, which is not
-    // ours: absolute paths are what make the capture reproducible.
+    // MAME resolves every path against its own working directory.
     let absolute = std::path::absolute(&dumps)?;
     let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
     let script_file = format!("{dir}/video.dbg");
@@ -820,9 +789,7 @@ fn video_script(
         pc,
         ceiling: video::DEFAULT_ANCHOR_CEILING,
     });
-    // Beside the dumps rather than on the command line of the comparison: an
-    // anchor the two halves disagreed about would produce two screens taken
-    // from different places and no complaint at all.
+    // Beside the dumps, not on the command line of the comparison.
     let anchor_file = dumps.join(video::ANCHOR_PC_FILE);
     match anchor {
         Some(a) => write(&anchor_file, &format!("{:04X}\n", a.pc))?,
@@ -879,12 +846,10 @@ fn run_video(
     let roms = romset::load(romset)?;
     let dumps_dir = &video::dumps_dir(dumps_dir, config);
 
-    // `--at-cycle` renders without comparing, which is what the settle hunt
-    // and a quick look need. Without it the capture decides the cycle: there
-    // is nothing to compare against at a cycle MAME was not stopped at.
+    // `--at-cycle` renders without comparing. Without it the capture decides the
+    // cycle.
     let capture = if at_cycle.is_none() {
-        // Only a comparison can be poisoned by the wrong capture. Rendering at
-        // a chosen cycle reads no dumps, so it asks nothing of them.
+        // Only a comparison reads the dumps.
         Fingerprint::check(
             dumps_dir,
             &Fingerprint::sidecar_in(dumps_dir, video::CAPTURE_STEM),
@@ -896,10 +861,8 @@ fn run_video(
     };
     let cycle = at_cycle.unwrap_or_else(|| capture.as_ref().expect("read above").cycle);
 
-    // An anchored capture is not compared at a cycle count. It is compared at
-    // a distance past an address both machines reached, because with a key
-    // held the cycle counts cannot line up: MAME's key goes down when a hand
-    // decides and ours at the reset. See `video::debugscript`.
+    // An anchored capture is compared at a distance past an address both
+    // machines reached, not at a cycle count. See `video::debugscript`.
     let anchor = video::read_anchor_pc(dumps_dir)?;
     let ran = our_run(
         &roms,
@@ -933,12 +896,8 @@ fn run_video(
     if let Some(capture) = &capture {
         print!("{}", video::compare(&ran.machine, capture).report());
         // The beam and the MC6846's timer are functions of the absolute cycle,
-        // and an anchored pair is at two different absolute cycles **by
-        // construction**: the key went down at the reset on our side and when
-        // a hand decided on MAME's. Comparing them here would report a
-        // disagreement that is the anchoring rather than the machine. The
-        // beam is checked where it can be — in a capture taken at a cycle
-        // both machines were run to, which is every capture without a key.
+        // and an anchored pair is at two different absolute cycles by
+        // construction, so they are not compared here.
         if anchor.is_some() {
             println!("the beam and the MC6846 are not compared here:");
             println!("  an anchored pair is at two different absolute cycles on purpose,");
@@ -966,14 +925,9 @@ fn run_video(
     Ok(())
 }
 
-/// Our machine's half of a video comparison: to a cycle, or past an anchor.
-///
-/// The two are not variations on one thing. A capture without a key held is
-/// taken at an absolute cycle, and landing on it is itself a check. A capture
-/// with one is taken a fixed distance past an address both machines reached,
-/// because a human decided when MAME's key went down; see
-/// `video::debugscript`. Half an anchored capture — an address without a cycle
-/// or the reverse — is refused rather than silently treated as the other kind.
+/// Our machine's half of a video comparison: to a cycle, or past an anchor. Half
+/// an anchored capture — an address without a cycle or the reverse — is
+/// refused.
 fn our_run(
     roms: &romset::Roms,
     config: &Configuration,
@@ -1025,35 +979,13 @@ fn our_run(
 }
 
 /// How far our machine may run looking for the anchor before giving up.
-///
-/// Generous: BASIC's cold start is a little over a million cycles in with the
-/// key held from reset, and the point of the bound is only that a machine
-/// which will never reach the anchor stops and says so.
 const ANCHOR_SEARCH_LIMIT: u64 = 20_000_000;
 
-/// Where the beam is, ours against MAME's.
-///
-/// **This is the only external check there is on the frame clock's phase.**
-/// The geometry — 64 cycles a line, 312 lines, the two `INIT` edges — is
-/// arithmetic and is tested as arithmetic. Whether our frame *starts* where
-/// MAME's does is a different question, and only the oracle can answer it: our
-/// origin is the CPU's reset and MAME's is its screen's vertical blank, and
-/// nothing makes the two coincide by construction.
-///
-/// # Why the answer is a search and not a subtraction
-///
-/// The two counts cannot be compared directly. `count` is
-/// `line * 320 + column * 8` with 64 columns to a line, so it **falls** by 184
-/// at every line boundary — and it runs past 100 000, while the chip reports
-/// sixteen bits, so the high byte is truncated and the value cannot be turned
-/// back into a position at all. A difference of one cycle can read as 184
-/// pixels, or as 53 768.
-///
-/// So the question asked here is the one that has an answer: **how far would
-/// our clock have to move for all four registers to read what MAME's read?**
-/// A window of one line either way is searched, which is enough for a phase
-/// error and not enough to find a coincidence — the four bytes carry the line,
-/// the column, and two flags.
+/// Where the beam is, ours against MAME's: the question asked is how far our
+/// clock would have to move for all four registers to read what MAME's read.
+/// A window of one line either way is searched. `count` is
+/// `line * 320 + column * 8` with 64 columns to a line, and the chip reports
+/// sixteen bits. See `docs/to7-dev-tools.md`.
 fn report_the_beam(machine: &to7_core::Machine, theirs: &[u8]) {
     let ours: Vec<u8> = (0..4).map(|reg| machine.peek(0xE7E4 + reg)).collect();
     if ours == theirs {
@@ -1092,16 +1024,12 @@ fn report_the_beam(machine: &to7_core::Machine, theirs: &[u8]) {
     }
 }
 
-/// The MC6846's register file, ours against MAME's.
-///
-/// A cross-check rather than the measurement: the port drives the video page
-/// and the border, so a disagreement here explains a disagreement in the
-/// pages, and agreement says the two machines are looking at the same screen.
+/// The MC6846's register file, ours against MAME's: a cross-check, since the
+/// port drives the video page and the border.
 fn report_the_mc6846(machine: &to7_core::Machine, theirs: &[u8]) {
-    // `peek`, not `read`: MAME's debugger dumps with side effects disabled,
-    // and reading this chip's counter can acknowledge its timer. Through the
-    // machine rather than the chip, so that the port's input pins — the light
-    // pen's button — are the ones the machine is driving.
+    // `peek`, not `read`: MAME's debugger dumps with side effects disabled.
+    // Through the machine, so that the port's input pins
+    // are the ones the machine is driving.
     let ours: Vec<u8> = (0..8u16).map(|reg| machine.peek(0xE7C0 + reg)).collect();
     if ours == theirs {
         println!("the MC6846's eight registers agree, the port among them");
@@ -1132,14 +1060,13 @@ fn chosen(name: Option<&str>) -> Result<Vec<probe::Probe>, Box<dyn std::error::E
 
 fn probe_script(out_dir: &Path, name: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out_dir)?;
-    // MAME resolves every path against its own working directory, not ours.
+    // MAME resolves every path against its own working directory.
     let absolute = std::path::absolute(out_dir)?;
     let dir = absolute.to_str().ok_or("the output path is not UTF-8")?;
 
     for p in chosen(name)? {
-        // The tape goes beside the scripts, and it is written rather than
-        // committed: a synthetic image is built from the block format every
-        // time, and a real one would be somebody's copyright.
+        // The tape goes beside the scripts, and it is built from the block
+        // format every time.
         if p.needs_cassette {
             let image = out_dir.join(probe::image_name(&p));
             std::fs::write(&image, probe::cassette_image())?;
@@ -1171,9 +1098,7 @@ fn run_probes(
         match probe::read_capture(&p, dumps_dir) {
             Err(e) => println!("  no capture to compare against: {e}"),
             Ok(capture) => {
-                // A scan is read back on both sides, and MAME's is the half
-                // that can contradict the table: ours can only ever agree with
-                // it, because ours is built from it.
+                // A scan is read back on both sides.
                 if p.shape == probe::Shape::Scan {
                     print!("{}", probe::scan_report(&p, &capture.buffer, "MAME's"));
                 }
@@ -1243,10 +1168,8 @@ fn run_probes(
                             "  first at offset {offset}: ours ${ours:02X}, MAME's ${theirs:02X}"
                         );
                     }
-                    // Eight counts is one cycle, so a constant drift here is
-                    // the instruction-boundary catch-up and not a misplaced
-                    // edge. Saying so is the difference between a report that
-                    // names a cause and one that names a symptom.
+                    // Eight counts is one cycle, so a constant drift here is the
+                    // instruction-boundary catch-up.
                     for (i, ours, theirs) in &c.count_drift {
                         let delta = i32::from(*ours) - i32::from(*theirs);
                         println!(
@@ -1272,9 +1195,8 @@ fn point_the_pen(options: &PenOptions) -> Result<(), Box<dyn std::error::Error>>
     let config = Configuration::from_cartridge(options.cartridge.as_deref())?;
 
     // `parse_point` has already refused anything off the picture, so a `None`
-    // is a pen deliberately aimed at nothing. The second move is dropped
-    // entirely when there is no `--then`, so leaving it off means one move
-    // rather than a move to nowhere.
+    // is a pen aimed at nothing. The second move is dropped when there is no
+    // `--then`.
     let point = |at: Option<(u16, u16)>| at.and_then(|(x, y)| to7_core::frame::Point::new(x, y));
     let mut moves = vec![pen::Move {
         at: point(options.at),

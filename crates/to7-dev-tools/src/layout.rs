@@ -19,15 +19,14 @@
 //!
 //! *The instruction under test* never writes above `$700B`. *A prologue* may
 //! write `$700C-$700D` and nothing else: the control sweep's indirect `JMP` and
-//! `JSR` store the landing address there (`sty <$0C`) so that the postbyte has a
-//! pointer that follows the case, and nothing else in a batch reads or writes
-//! that word. `$700E-$700F` is touched by nothing at all, prologues included, so
-//! the fixed pointer planted at the start of a batch survives the whole run.
+//! `JSR` store the landing address there (`sty <$0C`). `$700E-$700F` is written
+//! by nothing, prologues included.
 //!
 //! Everything outside `$6000-$9FFF` is off limits: `$4000-$5FFF` is video RAM,
-//! `$A000-$DFFF` is banked, `$E7C0-$E7FF` is the MC6846 and the two PIAs — a
-//! read there has side effects a `FlatBus` replay cannot reproduce — and
+//! `$A000-$DFFF` is banked, `$E7C0-$E7FF` is the MC6846 and the two PIAs, and
 //! `$F000-$FFFF` is the monitor ROM.
+//!
+//! The reasoning behind the map is in `docs/corpus-from-mame.md`.
 
 use core::ops::RangeInclusive;
 
@@ -50,46 +49,31 @@ pub const SCRATCH: RangeInclusive<u16> = 0x7000..=0x700F;
 
 /// Where operands live.
 ///
-/// Twelve bytes rather than the whole window, because the top four are spoken
-/// for: `$700C-$700D` is [`CARRIER`], which only a prologue writes, and
-/// `$700E-$700F` holds the indirect pointer. `PSHS` with `S` at `$700C` writes exactly this range, which is
-/// what fixes its lower bound.
+/// Twelve bytes: `$700C-$700D` is [`CARRIER`] and `$700E-$700F` holds the
+/// indirect pointer. `PSHS` with `S` at `$700C` writes exactly this range.
 pub const OPERANDS: RangeInclusive<u16> = 0x7000..=0x700B;
 
 /// Where the address a memory operand names is drawn from.
 ///
-/// Narrower than [`OPERANDS`] on purpose, leaving four bytes of headroom at
-/// the bottom: `,--X` subtracts before it accesses, so a register may sit two
-/// bytes below the address it reaches. The headroom is inside the logged
-/// window rather than outside it.
+/// Four bytes narrower than [`OPERANDS`] at the bottom: `,--X` subtracts before
+/// it accesses, so a register may sit two bytes below the address it reaches.
 pub const TARGETS: RangeInclusive<u16> = 0x7004..=0x700B;
 
 /// The word the indirect indexed modes dereference.
 ///
-/// An indirect postbyte reads two bytes of scratch and goes wherever they
-/// point. With random scratch that lands anywhere, including the ROM and the
-/// PIAs at `$E7C0`, so the pointer cannot be left to chance — but it cannot
-/// simply be planted at generation time either, because a store in an earlier
-/// case would overwrite it before a later case reads it.
-///
-/// So it lives above [`OPERANDS`], where **nothing in a batch ever writes**:
-/// eight-bit writes stop at `$700B`, sixteen-bit ones at `$700A`, a full
-/// `PSHS` writes `$7000-$700B`, and a prologue writes `$700C-$700D` and no
-/// further. Planted once at batch start, it survives the whole run.
+/// It lives above [`OPERANDS`], where nothing in a batch writes: eight-bit
+/// writes stop at `$700B`, sixteen-bit ones at `$700A`, a full `PSHS` writes
+/// `$7000-$700B`, and a prologue writes `$700C-$700D` and no further.
 /// [`crate::batch`] asserts that.
 pub const POINTER: u16 = 0x700E;
 
 /// The word a prologue writes: `$700C-$700D`.
 ///
-/// An indirect `JMP` or `JSR` needs a pointer that holds *this case's* landing
-/// address, and the fixed pointer at [`POINTER`] cannot, because the landing
-/// differs from one case to the next. So the frame puts the landing in a spare
-/// index register and a prologue stores it here; the case's postbyte points at
-/// it. This is the one place the rule "nothing writes above `$700B`" bends, and
-/// it bends for a prologue only: the instruction under test still never does.
-///
-/// A prologue's `STY` sets `N`, `Z` and `V`. That is harmless and looks like a
-/// bug: a case's "before" state is the trace line taken *after* the prologue.
+/// An indirect `JMP` or `JSR` finds its landing address here: the frame puts
+/// the landing in a spare index register, a prologue stores it, and the case's
+/// postbyte points at it. Only a prologue writes it. A prologue's `STY` sets
+/// `N`, `Z` and `V`; a case's "before" state is the trace line taken after the
+/// prologue.
 pub const CARRIER: u16 = 0x700C;
 
 /// Where `S` may be put for a call, so that the two bytes it pushes land at
@@ -119,10 +103,8 @@ pub const DP: u8 = (*SCRATCH.start() >> 8) as u8;
 
 /// `E`, `F` and `I`.
 ///
-/// `E` because the trampoline's `RTI` pulls three bytes instead of twelve
-/// without it, and the run derails on the spot. `F` and `I` because an
-/// interrupt landing between two traced lines corrupts a case — the monitor
-/// never runs so nothing should raise one, but the mask costs nothing.
+/// `E` makes the trampoline's `RTI` pull twelve bytes; `F` and `I` mask the
+/// interrupts.
 pub const CC_FLOOR: u8 = 0b1101_0000;
 
 /// The flags a generated `CC` may vary: `H`, `N`, `Z`, `V`, `C`.
@@ -130,9 +112,8 @@ pub const CC_RANDOM: u8 = 0b0010_1111;
 
 /// The highest address an operand `width` bytes wide may be given.
 ///
-/// A word operand spans two bytes, so it has to start one lower than a byte
-/// operand may. Getting this wrong writes a byte the corpus does not record,
-/// which is the failure mode that does not announce itself.
+/// A word operand spans two bytes, so it starts one lower than a byte operand
+/// may.
 #[must_use]
 pub const fn last_target(width: u16) -> u16 {
     *TARGETS.end() - (width - 1)
@@ -148,15 +129,12 @@ pub const fn scratch_len() -> usize {
 mod tests {
     use super::*;
 
-    /// The pointer is only usable because nothing writes to it. Everything
-    /// that can write is bounded by `OPERANDS`, so this is the one comparison
-    /// that keeps the whole indirect scheme honest.
+    /// Everything that can write is bounded by `OPERANDS`, below the pointer.
     #[test]
     fn nothing_that_can_be_written_reaches_the_pointer() {
         assert!(*OPERANDS.end() < POINTER);
         assert!(STACK_TOP > *OPERANDS.end());
-        // The carrier sits between the operands and the pointer, and a
-        // prologue's two bytes end exactly where the pointer begins.
+        // The carrier sits between the operands and the pointer.
         assert_eq!(CARRIER, *OPERANDS.end() + 1);
         assert_eq!(CARRIER + 2, POINTER);
         assert!(SCRATCH.contains(&POINTER));

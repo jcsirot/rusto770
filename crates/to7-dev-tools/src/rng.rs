@@ -1,10 +1,7 @@
 //! A hand-rolled `SplitMix64`.
 //!
-//! The corpus has to be reproducible in five years, and that means not
-//! depending on a crate's sampling algorithm staying the same. Sixteen lines
-//! of arithmetic frozen here are worth more than a dependency: regenerating
-//! the corpus from the same seed must produce byte-identical JSON, and the
-//! only way to promise that is to own the generator.
+//! Regenerating the corpus from the same seed produces byte-identical JSON.
+//! The design notes are in `docs/to7-dev-tools.md`.
 
 /// `SplitMix64`, as published by Steele, Lea and Flood.
 #[derive(Debug, Clone)]
@@ -35,9 +32,7 @@ impl SplitMix64 {
 
     /// A value in `0..n`.
     ///
-    /// Modulo, with the bias that implies. The bias is irrelevant here: `n` is
-    /// never more than a few dozen, and nothing in the corpus depends on the
-    /// distribution being uniform — only on it being varied and reproducible.
+    /// Modulo, with the bias that implies.
     ///
     /// # Panics
     ///
@@ -49,17 +44,6 @@ impl SplitMix64 {
 }
 
 /// Shuffles in place, Fisher-Yates.
-///
-/// The sweep needs this because the opcode table is not a random order: the
-/// read-modify-writes sit together at the bottom of page one, so every `CLR`
-/// case runs before every `TST` one. `CLR` zeroes its operand byte, and the
-/// window is never re-randomised inside a batch — so an unshuffled sweep hands
-/// a long tail of cases nothing but zeros to work on, and `ADDA <$07` with a
-/// zero operand tests very little.
-///
-/// Shuffling scatters the stores and pushes, whose operands are register
-/// values, among the instructions that read, and the window stays varied for
-/// the whole run.
 pub fn shuffle<T>(rng: &mut SplitMix64, items: &mut [T]) {
     for i in (1..items.len()).rev() {
         let j = rng.below(i as u32 + 1) as usize;
@@ -71,8 +55,7 @@ pub fn shuffle<T>(rng: &mut SplitMix64, items: &mut [T]) {
 mod tests {
     use super::*;
 
-    /// The reference vector: `SplitMix64` seeded with zero. If this ever
-    /// changes, every committed corpus stops being reproducible.
+    /// The reference vector: `SplitMix64` seeded with zero.
     #[test]
     fn the_published_reference_vector_still_holds() {
         let mut rng = SplitMix64::new(0);

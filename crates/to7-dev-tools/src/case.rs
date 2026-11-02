@@ -11,34 +11,22 @@
 //!
 //! `LDS` points at a twelve-byte interrupt frame and `RTI` pulls `CC`, `A`,
 //! `B`, `DP`, `X`, `Y`, `U` and `PC` out of it in one go, landing on the next
-//! case. Two instructions set the entire machine, so a case costs two traced
-//! lines instead of seven and there is no setup code whose correctness
-//! matters.
-//!
-//! Two variations exist, and both are there because something would otherwise
-//! derail the whole run — see [`Case::prologue`] and [`Case::guard`].
+//! case. A case costs two traced lines. The two variations are
+//! [`Case::prologue`] and [`Case::guard`].
 //!
 //! # Control flow
 //!
-//! A case that moves `PC` has no single place to land, so it has a *set* of
-//! them: see [`Control`] and `crate::batch`. The instruction's target is a label
-//! the layout decides, written `@L` in [`Case::body`] and resolved when the
-//! batch is assembled; whatever the frame must set to reach it is a [`Fixup`].
+//! A case that moves `PC` has a *set* of landings: see [`Control`] and
+//! `crate::batch`. The instruction's target is a label the layout decides,
+//! written `@L` in [`Case::body`] and resolved when the batch is assembled;
+//! whatever the frame must set to reach it is a [`Fixup`].
 //!
-//! # Addresses are computed, not hoped for
+//! # Addresses
 //!
 //! Every case carries the complete set of addresses its instruction will read
-//! or write, built **constructively**: the target address is chosen first, and
-//! the register value and offset that reach it are derived from it. That is an
-//! assertion about addresses, not about results, so it does not predict
-//! anything the trace is meant to tell us.
-//!
-//! It matters because the two ways of getting it wrong are not symmetric. An
-//! address read outside the window holds a value the replay's `FlatBus` does
-//! not have, and the case fails for no reason — annoying, and loud. An address
-//! *written* outside the window is a change MAME made that the corpus cannot
-//! record, so a real difference goes undetected. That one is silent, and it is
-//! the one this module exists to prevent.
+//! or write, built constructively: the target address is chosen first, and
+//! the register value and offset that reach it are derived from it. The reasons
+//! are in `docs/corpus-from-mame.md`.
 
 use m6809::{AddrMode, Mnemonic};
 
@@ -65,9 +53,7 @@ impl Frame {
     /// The frame that closes a batch.
     ///
     /// It belongs to no case: the last trampoline pulls it to land on the halt
-    /// instruction the debugger script breaks on. Its registers are never
-    /// read, but `CC` still carries `E`, `F` and `I` so that nothing about a
-    /// generated frame is ever an exception.
+    /// instruction. Its `CC` carries `E`, `F` and `I`.
     pub const CLOSING: Self = Self {
         cc: CC_FLOOR,
         a: 0,
@@ -128,10 +114,7 @@ impl Reg {
 
 /// The register that carries the landing address to the carrier word.
 ///
-/// **Never the index register**: the index register is already spoken for, and
-/// the postbyte reads it *after* the prologue has run, so a carrier that was
-/// also the index would have to hold two values at once. `Y`, and `U` when `Y`
-/// is the index.
+/// `Y`, or `U` when `Y` is the index register; never the index register.
 #[must_use]
 pub const fn carrier(index: Reg) -> Reg {
     match index {
@@ -140,11 +123,10 @@ pub const fn carrier(index: Reg) -> Reg {
     }
 }
 
-/// Something the frame has to set that depends on where a landing ended up,
-/// and that therefore cannot be known until the batch has been assembled once.
+/// Something the frame has to set that depends on where a landing ended up.
 ///
-/// Frames live in a separate `org` from the code, so changing their content
-/// moves no code: assemble, read the symbols, fill the frames, assemble again.
+/// The batch is assembled once, the symbols read, the frames filled in, and the
+/// batch assembled again; frames live in a separate `org` from the code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fixup {
     /// The register becomes the landing address plus a delta.
@@ -217,32 +199,16 @@ pub struct Case {
     /// `"LDA indexed #7 (,X++)"`.
     pub name: String,
     pub frame: Frame,
-    /// One instruction that runs *before* the case, with the frame's registers.
+    /// One instruction that runs before the case, with the frame's registers.
     ///
-    /// `PSHS` and `PULS` need `S` inside the scratch window, and `S` is the one
-    /// register a frame cannot choose — after the `RTI` it is whatever the
-    /// frame layout leaves, which is out among the frames. A `PSHS` from there
-    /// would write twelve bytes the corpus cannot see, straight through the
-    /// frames of later cases.
-    ///
-    /// So for those cases the frame's `PC` points one instruction earlier, at
-    /// an `LDS` that puts `S` where it belongs. It is still not setup code
-    /// whose correctness matters: if the `LDS` were wrong the trace would say
-    /// so, and the case would remain valid — it would merely test a state
-    /// nobody intended.
-    ///
-    /// Several, in order, for an indirect `JSR`: it needs `S` and it needs the
-    /// carrier word.
+    /// For `PSHS` and `PULS` it is an `LDS` that puts `S` in the scratch window,
+    /// and the frame's `PC` points at it. Several, in order, for an indirect
+    /// `JSR`: it needs `S` and the carrier word.
     pub prologue: Vec<Prologue>,
     /// The instruction under test, as the assembler will read it.
     pub body: String,
-    /// Whether the trampoline needs an `ORCC #$D0` before its `RTI`.
-    ///
-    /// `PULS CC` takes its new `CC` from the scratch window, which holds
-    /// whatever earlier cases left there. If that byte has `E` clear, the
-    /// trampoline's `RTI` pulls three bytes instead of twelve and the run is
-    /// over. Everywhere else the value flowing into `CC` is one this module
-    /// chose, and it is chosen with `E`, `F` and `I` set.
+    /// Whether the trampoline needs an `ORCC #$D0` before its `RTI`: `PULS CC`
+    /// takes its new `CC` from the scratch window.
     pub guard: bool,
     /// What the frame sets once the landing's address is known. Empty for every
     /// case that does not move `PC`.
@@ -251,18 +217,15 @@ pub struct Case {
     pub control: Option<Control>,
     /// Every address the instruction reads or writes.
     pub touched: Vec<u16>,
-    /// The subset it writes. Kept apart because the pointer at `$700E` is only
-    /// safe for as long as the instruction writes nothing above `$700B` and a
-    /// prologue nothing above `$700D`.
+    /// The subset it writes.
     pub written: Vec<u16>,
 }
 
 impl Case {
     /// How many bytes the instruction itself encodes to.
     ///
-    /// Used to lay a batch out before assembling it; [`crate::batch`] then
-    /// checks the assembler agrees. A prediction that is never confronted is
-    /// how a layout quietly goes wrong.
+    /// Used to lay a batch out before assembling it; [`crate::batch`] checks
+    /// the assembler agrees.
     #[must_use]
     pub fn encoded_len(&self) -> u16 {
         let prefix = u16::from(self.op.prefix().is_some());
@@ -385,9 +348,8 @@ pub fn build(rng: &mut SplitMix64, op: Op, index: u32) -> Case {
 
 /// Builds one case for a branch, jump or call.
 ///
-/// The frame is drawn as it is for every other case, `CC` included: whether a
-/// conditional branch is taken is **recorded** from the trace, not chosen here.
-/// With `N`, `Z`, `V` and `C` random most conditions go about half and half.
+/// The frame is drawn as it is for every other case, `CC` included; whether a
+/// conditional branch is taken is recorded from the trace.
 ///
 /// `RTS` has no case of its own. It is the target of every call and runs as the
 /// next instruction after it, so its "before" is the call's "after": the layout
@@ -422,9 +384,8 @@ pub fn build_control(rng: &mut SplitMix64, op: Op, index: u32) -> Case {
         written: Vec::new(),
     };
 
-    // A call pushes two bytes onto `S`, and after the `RTI` `S` is out among the
-    // frames: those two bytes would land where the corpus cannot see them. The
-    // same prologue `PSHS` uses puts `S` in the window.
+    // A call pushes two bytes onto `S`; the prologue `PSHS` uses puts `S` in the
+    // window.
     let mut return_reads = Vec::new();
     if call {
         let span = u32::from(CALL_STACK.end() - CALL_STACK.start() + 1);
@@ -500,11 +461,7 @@ fn written(addr: u16, shape: Shape) -> Vec<u16> {
     }
 }
 
-/// An immediate operand.
-///
-/// `ANDCC` is the one that needs watching: it can only clear bits, and
-/// clearing `E` costs the run — the trampoline's `RTI` would pull three bytes
-/// instead of twelve. `ORCC` only sets bits and is safe as it comes.
+/// An immediate operand. `ANDCC`'s operand keeps `E`, `F` and `I` set.
 fn immediate(rng: &mut SplitMix64, op: Op, shape: Shape) -> String {
     match op.mnemonic {
         Mnemonic::Andcc => format!("#${:02X}", rng.next_u8() | CC_FLOOR),
@@ -518,12 +475,9 @@ fn immediate(rng: &mut SplitMix64, op: Op, shape: Shape) -> String {
 /// The indexed forms the sweep uses, cycled through so that every opcode with
 /// an indexed mode meets all of them.
 ///
-/// `PcRel8` is absent here and that is a limitation rather than an oversight:
-/// the program lives in `$6000-$6FFF` and the scratch window is at `$7000`, four
-/// kilobytes away, well out of reach of a signed byte. `indexed_ea.rs` covers
-/// the eight-bit PC-relative decoding exhaustively; what the corpus adds is
-/// the effective-address arithmetic, and `PcRel16` walks the same path. The
-/// control sweep does cover it, for `JMP` and `JSR`: see [`JUMP_FORMS`].
+/// `PcRel8` is absent: the program is in `$6000-$6FFF` and the scratch window
+/// at `$7000`, out of reach of a signed byte. `JMP` and `JSR` have it: see
+/// [`JUMP_FORMS`].
 const FORMS: [Form; 20] = [
     Form::NoOffset,
     Form::Offset5,
@@ -577,8 +531,7 @@ enum Form {
 /// The forms `JMP` and `JSR` cycle through: the twenty above, plus the
 /// eight-bit PC-relative one the window could never reach.
 ///
-/// `S` is not an index register in any of them, and cannot be: it is not
-/// chosen by the frame, and for `JSR` it is also the stack the push goes to.
+/// `S` is not an index register in any of them.
 const JUMP_FORMS: [Form; 21] = [
     Form::NoOffset,
     Form::Offset5,
@@ -650,8 +603,6 @@ impl Anchor {
 
 /// Builds an indexed operand that reaches its goal, and sets whichever
 /// register it needs.
-// One arm per form, as in the dispatcher: being able to grep for a form and land
-// on the line that decides it is worth more than the length costs.
 #[allow(clippy::too_many_lines)]
 fn indexed(
     rng: &mut SplitMix64,
@@ -805,9 +756,7 @@ fn bracket(indirect: bool, operand: String) -> String {
 }
 
 /// The registers a push or pull postbyte may name, in stacking order.
-///
-/// `PC` is absent from pulls and present in pushes: pulling it is a jump, and
-/// the trampoline after the case depends on the instruction falling through.
+/// `PC` is absent from pulls: pulling it is a jump.
 const STACKABLE: [(&str, u16); 8] = [
     ("cc", 1),
     ("a", 1),
@@ -868,10 +817,7 @@ fn register_list(rng: &mut SplitMix64, op: Op, frame: &mut Frame, case: &mut Cas
 }
 
 /// The 6809's register-pair postbyte, as `TFR` and `EXG` spell it.
-///
-/// `PC` is absent: `TFR X,PC` is a jump, and the trampoline depends on the
-/// instruction falling through. The pair must also be same-width or `m6809`
-/// traps it, which is why the two halves never mix.
+/// `PC` is absent: `TFR X,PC` is a jump. The pair is same-width.
 const WORD_REGS: [&str; 5] = ["d", "x", "y", "u", "s"];
 const BYTE_REGS: [&str; 4] = ["a", "b", "cc", "dp"];
 
@@ -942,9 +888,7 @@ mod tests {
         cases
     }
 
-    /// The window is the only memory the corpus can see. An address outside it
-    /// is a case that fails for no reason at best, and a change MAME made that
-    /// the corpus never records at worst.
+    /// Every address a case touches is inside the scratch window.
     #[test]
     fn every_address_every_case_touches_is_inside_the_window() {
         for case in sweep(32) {
@@ -958,8 +902,8 @@ mod tests {
         }
     }
 
-    /// The indirect pointer only works because nothing overwrites it. Every
-    /// write in the whole sweep has to stay below it -- the prologues' too.
+    /// Every write in the whole sweep, prologues included, stays below the
+    /// pointer.
     #[test]
     fn nothing_in_the_whole_sweep_writes_to_the_indirect_pointer() {
         for case in sweep(32) {

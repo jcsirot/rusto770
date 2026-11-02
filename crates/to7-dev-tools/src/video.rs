@@ -1,30 +1,11 @@
 //! Video RAM against MAME's, and the picture it makes.
 //!
-//! # Why the screen is a cheap check on everything
+//! The bytes are compared mechanically: [`compare`] says how many differ and
+//! where. How those bytes become a picture is `to7_core::video`. [`settle`] runs
+//! our machine alone and reports when video RAM stops changing, which picks the
+//! cycle the capture is taken at.
 //!
-//! Video RAM is 16 KB, and every byte in it is the product of the memory map,
-//! the page switching, the MC6846's port, both PIAs and every instruction that
-//! ran. Comparing it against MAME at a chosen cycle is therefore a dense check
-//! on *all* of that up to that cycle — sixteen kilobytes instead of the
-//! hundreds of megabytes of trace the same stretch would cost, most of it
-//! delay loops.
-//!
-//! # Two questions, kept apart
-//!
-//! **What the machine computed** is the bytes, and they are compared
-//! mechanically: [`compare`] says how many differ and where. **How those bytes
-//! become a picture** is `to7_core::video`, checked by unit tests on the
-//! encoding and by a human looking at a PNG.
-//!
-//! Merging the two would hide which half is wrong: a bad nibble order and a
-//! bad screen look identical if a rendered image is all that is compared.
-//!
-//! # Finding the moment rather than guessing it
-//!
-//! The verified window ends deep in the monitor's initialisation and nothing
-//! says whether anything has been drawn by then. [`settle`] runs our machine
-//! alone — no MAME, no trace, a few seconds — and reports when video RAM stops
-//! changing. That is what picks the cycle the capture is taken at.
+//! The design notes are in `docs/to7-dev-tools.md`.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -38,16 +19,10 @@ use to7_files::Roms;
 use crate::boot::{Gtime, MAME_RESET_CHARGE};
 use crate::config::Configuration;
 
-/// The `gtime` a video capture is taken at.
-///
-/// Chosen with [`settle`] rather than guessed: it is comfortably past the
-/// cycle at which our machine stops writing to video RAM during the boot. See
-/// this crate's `README.md` for the run it came from.
-///
-/// As everywhere else in this crate, the number is `gtime`'s argument and not
-/// a cycle count — `boot::debugscript` explains why the bound cannot be a
-/// cycle. **The capture is identified by the cycle MAME records in
-/// [`CYCLE_FILE`]**, not by this.
+/// The `gtime` a video capture is taken at: past the cycle at which our machine
+/// stops writing to video RAM during the boot (see [`settle`]). The capture is
+/// identified by the cycle MAME records in [`CYCLE_FILE`], not by this. See this
+/// crate's `README.md` for the run it came from.
 pub const DEFAULT_GTIME: Gtime = 800;
 
 /// MAME's dump of the *forme* page, the one bit 0 of the port selects when set.
@@ -62,41 +37,30 @@ pub const CYCLE_FILE: &str = "vram.cycle";
 /// MAME's MC6846 register file at the same moment, `$E7C0-$E7C7`.
 pub const IO_DUMP: &str = "vram-mc6846.bin";
 
-/// The cycle the machine reached the anchor at, for an anchored capture.
-///
-/// Present only when the capture was taken from an anchor rather than from an
-/// absolute cycle; see [`debugscript`].
+/// The cycle the machine reached the anchor at, for an anchored capture; see
+/// [`debugscript`].
 pub const ANCHOR_CYCLE_FILE: &str = "anchor.cycle";
 
-/// Where the anchor is, written beside the dumps by the script generator so
-/// that the comparison cannot be run against a different one.
+/// Where the anchor is, written beside the dumps by the script generator.
 pub const ANCHOR_PC_FILE: &str = "anchor.pc";
 
 /// MAME's gate array at the same moment, `$E7E4-$E7E7`: where its beam is.
-///
-/// The one thing in the machine that moves without the CPU touching it, and
-/// therefore the only external check there is on the frame clock's **phase**.
-/// The geometry can be tested against arithmetic; where the beam is at a given
-/// cycle can only be asked of the oracle.
 pub const BEAM_DUMP: &str = "beam.bin";
 
 /// Where an anchored capture starts measuring from.
 ///
-/// The `pc` is an address the machine only reaches once the key has been seen
-/// — BASIC's cold start, for the capture this was built for. The ceiling is
-/// how long MAME may wait there for a human, in `gtime`'s units; a run nobody
-/// pressed a key in ends at it, dumps the monitor's own screen, and is caught
-/// by the comparison rather than hanging.
+/// The `pc` is an address the machine only reaches once the key has been seen —
+/// BASIC's cold start. The ceiling is how long MAME may wait there for a human,
+/// in `gtime`'s units; a run nobody pressed a key in ends at it and dumps the
+/// monitor's own screen.
 #[derive(Debug, Clone, Copy)]
 pub struct Anchor {
     pub pc: u16,
     pub ceiling: Gtime,
 }
 
-/// How long MAME waits at the anchor for somebody to press the key.
-///
-/// `gtime`'s argument, so this is emulated milliseconds and the run is
-/// throttled — half a minute of somebody's actual time.
+/// How long MAME waits at the anchor for somebody to press the key, in
+/// `gtime`'s units (emulated milliseconds, throttled).
 pub const DEFAULT_ANCHOR_CEILING: Gtime = 30_000;
 
 /// Which of the two pages.
@@ -123,54 +87,21 @@ impl Page {
 
 /// The debugger script that dumps both video pages out of MAME.
 ///
-/// # Only one page is visible at a time
+/// The window at `$4000-$5FFF` shows one 8 KB page, so the script forces bit 0
+/// of the MC6846's port either way and saves twice, which labels the two dumps.
+/// The MC6846's registers and the gate array's are dumped first, so the port's
+/// real value at the capture point survives in [`IO_DUMP`]. The cycle the dumps
+/// were taken at is recorded after them, by a one-line trace around a single
+/// `step`, so that the `step` cannot change what they hold; poking the port
+/// costs no cycles.
 ///
-/// The window at `$4000-$5FFF` shows one 8 KB page, so a single `save` can
-/// only ever produce half the video RAM. The script forces bit 0 of the
-/// MC6846's port either way and saves twice, which also **labels** the two
-/// dumps: the page saved is the one that bit selected, not "whichever was
-/// showing".
-///
-/// **Writing to an I/O register during a capture is deliberate here**, and it
-/// is the kind of thing that should otherwise raise an eyebrow. It is safe
-/// because the run is over: `gtime` has already stopped the machine, nothing
-/// continues from this point, and the script quits. Everything that could be
-/// read *before* the perturbation is read before it — the MC6846's own
-/// registers are dumped first, so the port's real value at the capture point
-/// survives in [`IO_DUMP`].
-///
-/// # The cycle the dumps were taken at
-///
-/// A capture is identified by a cycle count, and `gtime`'s argument is not
-/// one — `boot::debugscript` explains at length why the bound cannot be a
-/// cycle. So the script asks the machine: a one-line trace around a single
-/// `step` records `totalcycles` as it stood when the debugger stopped.
-///
-/// It comes **after** the dumps for a reason. That `step` executes an
-/// instruction, and an instruction can write to video RAM; taken first, it
-/// would leave the dumps one instruction past the cycle they claim. Poking the
-/// port costs no cycles, so the recorded count is still the one the dumps were
-/// taken at.
-///
-/// A condition containing `=` aborts a MAME debugger script outright, which is
-/// why nothing here is conditional. `b@... = ...` is an assignment and a
-/// command, not a condition, and is what the corpus scripts already use.
 /// # An anchored capture waits for the human
 ///
-/// A capture with a key held cannot use an absolute cycle. The key is a hand
-/// on MAME's side and a field on ours, so the two runs reach the same state at
-/// different times — and worse, MAME's debugger window takes the focus at
-/// startup, so the machine window may not even be able to receive the key
-/// until somebody clicks it. Both are the same problem the keyboard probe
-/// has, and they take the same answer: **put the waiting outside the
-/// measurement.**
-///
-/// So the script breaks on an anchor — an address the machine only reaches
-/// once the key has been seen — records the cycle it got there, and only then
-/// runs the fixed stretch that the dumps are taken at the end of. The tool
-/// runs *our* machine to the same anchor and then the same number of cycles,
-/// which MAME's two cycle files give it exactly. Whenever the human pressed
-/// the key, both sides dump the same distance past the same event.
+/// The script breaks on an anchor — an address the machine only reaches once the
+/// key has been seen — records the cycle it got there, and then runs the fixed
+/// stretch the dumps are taken at the end of. The tool runs our machine to the
+/// same anchor and then the same number of cycles, which MAME's two cycle files
+/// give it exactly.
 #[must_use]
 pub fn debugscript(dir: &str, gtime: Gtime, anchor: Option<Anchor>) -> String {
     let wait = anchor.map_or_else(String::new, |anchor| {
@@ -227,10 +158,8 @@ pub fn runner(
     anchored: bool,
 ) -> String {
     let cart = crate::config::mame_cart_argument(cartridge);
-    // A capture with a key held needs a human, and a human needs the machine
-    // to run at its own speed with a window to type into. The same trade the
-    // keyboard probe's runner makes, for the same reason — see
-    // `crate::probe::runner`.
+    // A capture with a key held runs at the machine's own speed with a window
+    // to type into, as the keyboard probe's runner does.
     let (speed, video) = if held.is_empty() {
         (" -nothrottle", "none")
     } else {
@@ -287,29 +216,20 @@ pub struct Capture {
     /// The cycle the dumps were taken at, on MAME's counter.
     pub cycle: u64,
     /// The MC6846's eight registers at that moment, before the script poked
-    /// the port. `None` if the dump is not there — it is a cross-check, not
-    /// something the comparison needs.
+    /// the port. `None` if the dump is not there.
     pub mc6846: Option<Vec<u8>>,
-    /// The gate array's four beam registers at that moment. `None` for a
-    /// capture taken before milestone 5 added them, which is why this is an
-    /// option rather than a required file.
+    /// The gate array's four beam registers at that moment. `None` if the dump
+    /// is not there.
     pub beam: Option<Vec<u8>>,
     /// The cycle the machine reached the anchor at, for an anchored capture,
     /// and `None` for one taken at an absolute cycle.
     ///
-    /// What the comparison uses is `cycle - anchor`: the distance past an
-    /// event both machines reached, rather than a cycle count neither of them
-    /// can be held to when a human decides when the key goes down.
+    /// What the comparison uses is `cycle - anchor`.
     pub anchor: Option<u64>,
 }
 
-/// Where a configuration's dumps live under `base`.
-///
-/// The empty slot keeps `base` itself, so every capture taken before there was
-/// anything to put in the slot stays where it is; a cartridge gets a
-/// subdirectory of its own. Two configurations writing over each other's dumps
-/// is the failure this prevents, and the sidecar beside them is what catches
-/// it when a directory is copied by hand.
+/// Where a configuration's dumps live under `base`: the empty slot keeps `base`
+/// itself, and a cartridge gets a subdirectory of its own.
 #[must_use]
 pub fn dumps_dir(base: &Path, configuration: &Configuration) -> std::path::PathBuf {
     match configuration.cartridge {
@@ -326,8 +246,7 @@ pub const CAPTURE_STEM: &str = "capture";
 #[must_use]
 pub fn artefacts(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut wanted = vec![FORME_DUMP, COULEUR_DUMP, CYCLE_FILE];
-    // An anchored capture has one more file, and a run that never reached the
-    // anchor is exactly the run that leaves it out.
+    // An anchored capture has one more file.
     if dir.join(ANCHOR_PC_FILE).exists() {
         wanted.push(ANCHOR_CYCLE_FILE);
     }
@@ -367,8 +286,7 @@ pub fn read_capture(dir: &Path) -> Result<Capture, Box<dyn std::error::Error>> {
             .map_err(|e| format!("{}: {e}", path.display()))?)
     };
     let cycle = cycle_in(CYCLE_FILE)?;
-    // Absent for every capture taken at an absolute cycle, which is all of
-    // them until a key was held.
+    // Absent for every capture taken at an absolute cycle.
     let anchor = dir
         .join(ANCHOR_CYCLE_FILE)
         .exists()
@@ -396,8 +314,7 @@ pub struct Ran {
     pub instructions: usize,
     /// What stopped it early, if anything did.
     pub trap: Option<Trap>,
-    /// Cycles burned by a `CWAI` or a `SYNC` with nothing to wake it. Not an
-    /// error, and worth saying: this machine has no timer and no 50 Hz signal.
+    /// Cycles burned by a `CWAI` or a `SYNC` with nothing to wake it.
     pub idle_cycles: u64,
 }
 
@@ -412,10 +329,7 @@ struct Running {
 impl Running {
     fn new(roms: &Roms, cartridge: Option<Cartridge>, held: &[Key]) -> Self {
         let mut machine = Machine::with_cartridge(&roms.monitor, &roms.mc6846, cartridge);
-        // Before the reset, and never released. Holding a key from reset
-        // rather than pressing it at a chosen moment is what sidesteps the
-        // synchronisation problem entirely: a key that was always down needs
-        // no timing at all, on either machine.
+        // Before the reset, and never released.
         for key in held {
             machine.set_key(*key, true);
         }
@@ -427,10 +341,7 @@ impl Running {
         }
     }
 
-    /// Where we are on MAME's counter.
-    ///
-    /// MAME charges the reset sequence and `Cpu::reset` charges nothing, so
-    /// the two clocks are offset by [`MAME_RESET_CHARGE`] for ever.
+    /// Where we are on MAME's counter: ours plus [`MAME_RESET_CHARGE`].
     const fn cycles(&self) -> u64 {
         self.system.cpu().cycles + MAME_RESET_CHARGE
     }
@@ -449,12 +360,9 @@ impl Running {
         }
     }
 
-    /// Runs until the clock reaches `target`, or until the CPU traps.
-    ///
-    /// Stopping *at or after* the target is what MAME's own break does:
-    /// instructions are indivisible, so both machines stop on the boundary
-    /// after the last instruction that started before the mark. If the two
-    /// agree, it is the same boundary.
+    /// Runs until the clock reaches `target`, or until the CPU traps. It stops at
+    /// or after the target, on an instruction boundary, as MAME's own break
+    /// does.
     fn advance_to(&mut self, target: u64) {
         while self.trap.is_none() && self.cycles() < target {
             self.step();
@@ -476,12 +384,8 @@ pub fn run_to_cycle(roms: &Roms, cartridge: Option<Cartridge>, held: &[Key], tar
     }
 }
 
-/// The anchor address a capture was taken from, if it was taken from one.
-///
-/// Read from beside the dumps rather than given again on the comparison's
-/// command line: two halves that disagreed about the anchor would produce two
-/// screens taken from different places and no complaint at all.
-///
+/// The anchor address a capture was taken from, if it was taken from one, read
+/// from beside the dumps.
 /// # Errors
 ///
 /// If the file is there and is not an address.
@@ -502,16 +406,10 @@ pub fn read_anchor_pc(dir: &Path) -> Result<Option<u16>, Box<dyn std::error::Err
     Ok(Some(pc))
 }
 
-/// Runs our machine to `anchor`, then `then` cycles further.
+/// Runs our machine to `anchor`, then `then` cycles further: the mirror of what
+/// the anchored debugger script does to MAME.
 ///
-/// The mirror of what the anchored debugger script does to MAME, and the
-/// reason it exists is the same: a run with a key held cannot be compared at
-/// an absolute cycle, because the key goes down when a hand decides on one
-/// side and at the reset on the other. Measured from the anchor, the two are
-/// comparable again.
-///
-/// `giving_up_at` bounds the search for the anchor so that a machine that
-/// never reaches it stops rather than running for ever; the report says which
+/// `giving_up_at` bounds the search for the anchor; the report says which
 /// happened.
 #[must_use]
 pub fn run_to_anchor(
@@ -549,8 +447,7 @@ pub fn run_to_anchor(
 /// An anchored run: where the anchor was reached, and the run itself.
 #[derive(Debug)]
 pub struct Anchored {
-    /// The cycle our machine reached the anchor at, or `None` if it never
-    /// did — which means the key never had the effect the anchor stands for.
+    /// The cycle our machine reached the anchor at, or `None` if it never did.
     pub anchor: Option<u64>,
     pub ran: Ran,
 }
@@ -576,15 +473,11 @@ pub struct Settled {
     pub trap: Option<Trap>,
 }
 
-/// What every byte of RAM holds at power-on. `to7-core` dumped it from MAME;
-/// here it only separates "written" from "untouched" in a report.
+/// What every byte of RAM holds at power-on, dumped from MAME by `to7-core`.
 const RAM_AT_POWER_ON: u8 = 0xFF;
 
-/// Runs our machine alone and reports when video RAM stops changing.
-///
-/// No MAME, no trace, nothing written to disk. This is what chooses the cycle
-/// a capture is taken at, instead of a guess that would be discovered to be
-/// wrong only after a MAME run.
+/// Runs our machine alone and reports when video RAM stops changing. No MAME,
+/// no trace, nothing written to disk.
 #[must_use]
 pub fn settle(
     roms: &Roms,
@@ -662,11 +555,8 @@ impl Settled {
 
 // ============================================== the comparison
 
-/// How the differences on one page are laid out.
-///
-/// Thresholds for *reading* a report, not for deciding anything: a hundred
-/// differences on one line is a different bug from a hundred scattered over
-/// the screen, and this says which one is being looked at.
+/// How the differences on one page are laid out: thresholds for reading a
+/// report, not for deciding anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Spread {
     /// Nothing differs.
@@ -737,8 +627,7 @@ impl Comparison {
     /// The report, which says *where* rather than dumping 16 KB.
     #[must_use]
     pub fn report(&self) -> String {
-        // On its own line and always spelled the same way, so a build log can
-        // be grepped for it.
+        // On its own line and always spelled the same way.
         let mut s = format!(
             "video RAM: {} of {} bytes match at cycle {}\n",
             self.matched(),
@@ -891,8 +780,7 @@ mod tests {
         assert!(c.report().contains("all 8192 bytes identical"));
     }
 
-    /// The report has to say *where*, and where means a line and a byte within
-    /// it, not just an offset.
+    /// The report says where: a line and a byte within it.
     #[test]
     fn the_first_difference_is_reported_in_screen_coordinates() {
         let mut ours = page(0x00);
@@ -909,8 +797,8 @@ mod tests {
         assert!(report.contains("pixels 88-95"), "{report}");
     }
 
-    /// A hundred differences on one line and a hundred scattered are different
-    /// bugs, and the report must not make them look alike.
+    /// A hundred differences on one line and a hundred scattered are
+    /// classified differently.
     #[test]
     fn a_solid_run_and_a_scattering_are_told_apart() {
         let mut solid = page(0x00);
@@ -929,9 +817,8 @@ mod tests {
         assert_eq!(c.lines, 40, "one per line touched");
     }
 
-    /// 8000 of a page's 8192 bytes reach the screen. A difference in the tail
-    /// is real and invisible, and saying so is the difference between "the
-    /// picture is wrong" and "the picture is right and something else is not".
+    /// 8000 of a page's 8192 bytes reach the screen; a difference in the tail
+    /// is reported as such.
     #[test]
     fn differences_past_the_last_scanned_byte_are_counted_separately() {
         let mut ours = page(0x00);
@@ -946,8 +833,8 @@ mod tests {
         assert!(c.report().contains("never scans"));
     }
 
-    /// The script must dump the pages in a labelled order, and it must read
-    /// the chip's registers before it perturbs the port.
+    /// The script dumps the pages in a labelled order and reads the chip's
+    /// registers before it perturbs the port.
     #[test]
     fn the_capture_script_reads_the_port_before_it_pokes_it() {
         let script = debugscript("/w", 700, None);
@@ -968,8 +855,7 @@ mod tests {
 
     /// An anchored script waits at the anchor first, records the cycle it got
     /// there, and only then runs the stretch the dumps are taken at the end
-    /// of. In that order: a `gtime` before the breakpoint would run past the
-    /// anchor before anything was armed.
+    /// of.
     #[test]
     fn an_anchored_script_breaks_before_it_runs_and_records_where_it_broke() {
         let script = debugscript(
@@ -997,8 +883,7 @@ mod tests {
             "the breakpoint is cleared, or the run past it stops at once"
         );
 
-        // And an unanchored script is exactly what it was before anchors
-        // existed.
+        // And an unanchored script has no anchor.
         let plain = debugscript("/w", 700, None);
         assert!(!plain.contains("bp 0x"), "no breakpoint without an anchor");
         assert!(!plain.contains(ANCHOR_CYCLE_FILE));

@@ -1,22 +1,15 @@
 //! Running a machine of ours to produce the same kind of trace MAME does.
 //!
-//! **Generic over [`Bus`]**, which is the part of this that outlived milestone
-//! 0: the stand-in machine it was written against is gone, `to7-core` took its
-//! place, and nothing in this module noticed.
+//! Generic over [`Bus`].
 //!
-//! # One line per instruction, not per step
+//! # One line per instruction
 //!
-//! MAME traces *executed instructions*. An interrupt's vector fetch is not one
-//! and produces no line at all; its cost shows up as a larger cycle delta
-//! before the handler's first instruction. A step of ours either executes an
-//! instruction or takes an interrupt or burns a wait cycle, and only the first
-//! emits a line — which is what [`m6809::StepKind`] exists to say. Get this
-//! backwards and the two traces slip by one line at the first interrupt and
-//! never recover, with the comparator blaming the wrong instruction from then
-//! on.
+//! A step either executes an instruction, takes an interrupt or burns a wait
+//! cycle, and only an instruction emits a line, as in MAME's trace
+//! ([`m6809::StepKind`] says which). The cycles an interrupt or a wait costs
+//! land in the next line's cycle delta.
 //!
-//! Nothing at milestone 0 can raise an interrupt: the stand-in has no
-//! peripheral. This is here for the milestone that does.
+//! The design notes are in `docs/to7-dev-tools.md`.
 
 use std::ops::RangeInclusive;
 
@@ -27,21 +20,15 @@ use crate::trace::TraceLine;
 
 /// The block the TO7/70's peripherals answer in.
 ///
-/// Only used to make a divergence report say "this instruction touched a
-/// peripheral". Nothing here decodes anything.
+/// Used by the divergence report to say that an instruction touched a
+/// peripheral. Nothing here decodes anything.
 pub const PERIPHERALS: RangeInclusive<u16> = 0xE7C0..=0xE7FF;
 
 /// A bus that notes where an instruction went.
 ///
-/// It exists for two lines of the divergence report. **Where the value came
-/// from** — the last address read — names the region of the map that is
-/// missing, and **which peripheral was touched recently** explains the
-/// divergences that are not at the address they happen at: the monitor flips a
-/// bank bit and the read that comes back wrong is several instructions later.
-///
-/// The three interrupt lines are delegated untouched, and so is the clock: a
-/// wrapper that swallowed either would be a trap set for the milestone that
-/// uses it. The milestone that raises an interrupt is this one.
+/// It records the last address read and the last peripheral address touched
+/// by each traced instruction, for the divergence report. The three interrupt
+/// lines and the clock are delegated untouched.
 #[derive(Debug)]
 pub struct Watched<B> {
     inner: B,
@@ -102,8 +89,7 @@ impl<B: Bus> Bus for Watched<B> {
 }
 
 impl<B: Clocked> Clocked for Watched<B> {
-    /// Straight through. Watching a bus must not change what it is told about
-    /// the clock.
+    /// Passes the cycles straight through.
     fn tick(&mut self, cycles: u32) {
         self.inner.tick(cycles);
     }
@@ -111,10 +97,9 @@ impl<B: Clocked> Clocked for Watched<B> {
 
 /// How many steps in a row may fetch nothing before the run is called stuck.
 ///
-/// A `CWAI` or a `SYNC` waits for an interrupt line, and a machine with no
-/// peripheral has none to give: without this the iterator spins for ever
-/// burning wait cycles. Generous enough that no real wake-up delay reaches it —
-/// a TO7/70 frame is 20 000 cycles — and finite, which is the point.
+/// A `CWAI` or a `SYNC` that nothing wakes burns wait cycles; reaching this
+/// limit ends the run with [`Trace::stalled`] set. A TO7/70 frame is 20 000
+/// cycles.
 const STALL_LIMIT: usize = 1_000_000;
 
 /// A machine executing instructions, one trace line at a time.
@@ -134,9 +119,7 @@ impl<'a, B: Bus + Clocked> Trace<'a, B> {
     /// Traces at most `limit` instructions from wherever the machine currently
     /// is.
     ///
-    /// It takes a [`System`] and not a CPU and a bus, because a trace of a
-    /// machine whose peripherals never advanced would be a trace of a
-    /// different machine.
+    /// It takes a [`System`], so every step also advances the peripherals.
     pub fn new(system: &'a mut System<Watched<B>>, limit: usize) -> Self {
         Self {
             system,
@@ -170,9 +153,7 @@ impl<B: Bus + Clocked> Iterator for Trace<'_, B> {
 
         for _ in 0..STALL_LIMIT {
             // The state going into this step, which for an instruction is what
-            // MAME's line records. Interrupt and idle steps fall through, so
-            // whatever they cost lands in the *next* line's cycle delta —
-            // again like MAME.
+            // MAME's line records.
             let cpu = self.system.cpu();
             let mut line = TraceLine {
                 cycles: cpu.cycles,
@@ -203,7 +184,7 @@ impl<B: Bus + Clocked> Iterator for Trace<'_, B> {
                     self.remaining -= 1;
                     return Some(line);
                 }
-                // An interrupt or a wait cycle. No line, by design.
+                // An interrupt or a wait cycle: no line.
                 Ok(_) => {}
             }
         }
@@ -222,9 +203,7 @@ mod tests {
 
     /// A flat memory with an `IRQ` line a test can hold down.
     ///
-    /// It counts the cycles it is ticked with, which is not what these tests
-    /// are about — but a bus that did not implement [`Clocked`] could not be
-    /// put in a [`System`] at all, and that is the point of the trait.
+    /// It counts the cycles it is ticked with.
     #[derive(Debug)]
     struct Wired {
         mem: FlatBus,
@@ -252,9 +231,8 @@ mod tests {
         }
     }
 
-    /// The desynchronisation this whole module is shaped around: MAME emits no
-    /// line for a vector fetch, so neither may we — and what it cost has to
-    /// show up in the next line's cycle delta instead.
+    /// An interrupt's vector fetch emits no line, and its cycles show up in the
+    /// next line's cycle delta.
     #[test]
     fn an_interrupt_emits_no_line_and_its_cost_lands_in_the_next_one() {
         let mut mem = FlatBus::new();
@@ -269,8 +247,7 @@ mod tests {
 
         let mut cpu = Cpu::new();
         cpu.pc = 0x1000;
-        // A stack somewhere harmless: at zero the frame would wrap into the
-        // vectors and the interrupt would fetch the bytes it just pushed.
+        // The stack is clear of the vectors.
         cpu.s = 0x4000;
         cpu.cc.clear(m6809::Ccr::I);
         let mut system = System::with_cpu(cpu, bus);
@@ -281,13 +258,12 @@ mod tests {
         assert_eq!(lines[0].pc, 0x2000, "the handler's first instruction");
         assert_eq!(
             lines[0].cycles, 19,
-            "the sequence's cycles are already spent when the handler's line is \
-             written, which is exactly how they reach MAME's delta"
+            "the sequence's cycles are spent before the handler's line is written"
         );
     }
 
-    /// Without this the tool spins for ever on a machine that has no
-    /// peripheral to raise the line the monitor is waiting for.
+    /// A `SYNC` with no interrupt line to wake it ends the run with `stalled`
+    /// set.
     #[test]
     fn a_sync_nothing_can_wake_ends_the_run_instead_of_spinning() {
         let mut mem = FlatBus::new();
@@ -309,9 +285,7 @@ mod tests {
         assert!(trace.trap().is_none(), "stalling is not trapping");
     }
 
-    /// Even the steps that emit no line advance the machine. A `SYNC` burning
-    /// wait cycles must still be handing them to the peripherals, or a program
-    /// waiting for a timer would wait for ever.
+    /// The steps that emit no line still tick the machine.
     #[test]
     fn the_steps_that_emit_no_line_still_tick_the_machine() {
         let mut mem = FlatBus::new();
@@ -331,8 +305,7 @@ mod tests {
         assert_eq!(
             bus.into_inner().ticked,
             cpu.cycles,
-            "every cycle the CPU charged reached the machine, wait cycles and \
-             all"
+            "every cycle the CPU charged reached the machine"
         );
     }
 }
