@@ -25,12 +25,13 @@ the things about MAME's debugger that cost time to find out.
 
 The crate is for the project's developers and nothing ships it. It is not
 `no_std` and takes dependencies freely; `to7-tools` is the crate people install.
-Every tool in it asks the same oracle, MAME's `to770` driver, a different
+The differential tools ask the same oracle, MAME's `to770` driver, a different
 question: the corpus asks what one instruction does, the boot comparator asks
 whether we run the monitor's boot the way MAME does, the video comparison asks
 whether the sixteen kilobytes of video RAM agree at a cycle, and the probes ask
-the hardware a question of our own. The oracle is not an authority (see
-CLAUDE.md for the order of sources): it is what differential testing needs.
+the hardware a question of our own. The light-pen tool (`Pen`) runs with no MAME
+and no comparison. The oracle is not an authority (see CLAUDE.md for the order
+of sources): it is what differential testing needs.
 
 **Nothing in it computes an expected result.** The corpus is harvested, every
 comparison is against a number MAME produced, and a bug in a generator can only
@@ -219,14 +220,8 @@ test tool does not justify one.
 **The number is the progress meter.** It says how many instructions of the
 monitor's boot we execute identically to MAME, and where it stops says what to
 build next: if we diverge because the monitor read `$E7C3`, the MC6846 is what
-is missing. The early record shows it. The stand-in machine of flat RAM reached
-31 379 and stopped where the monitor flipped the video page through the
-MC6846's port and read back a byte the other page held; the memory map with
-both video pages reached 47 335 and stopped on a read of `$E7C8`, the system
-PIA, scanning the keyboard; with the two PIAs it reached 312 287, 4.10 cycles
-per instruction, and nothing diverged any more. That capture ends inside a delay
-loop at `$F1C3` with 262 iterations to run, which is as much as the evidence
-supports.
+is missing. The scores reached so far, and what each stop pointed at, are in
+[verification.md](verification.md#boot-trace).
 
 **The first instruction is nobody's.** MAME does not trace the first
 instruction it executes once the debugger lets it go: the reset vector is

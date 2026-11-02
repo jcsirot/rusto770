@@ -37,7 +37,6 @@ fn the_basic_cartridge_boot_score_does_not_go_backwards() {
 }
 
 /// One configuration's score, against the capture that belongs to it.
-/// One configuration's score, against the capture that belongs to it.
 ///
 /// A capture shorter than the one the record came from scores lower without
 /// anything being wrong, and skips with a message saying so. A real regression
